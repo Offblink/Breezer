@@ -1,0 +1,45 @@
+{
+    "activeTab": 0,
+    "findVisible": false,
+    "maximized": false,
+    "openWindows": [
+        [
+            106,
+            36,
+            1280,
+            820
+        ]
+    ],
+    "statusText": "",
+    "tabs": [
+        {
+            "active": true,
+            "canGoBack": false,
+            "canGoForward": false,
+            "engineReady": true,
+            "errorCode": 0,
+            "errorCrashed": false,
+            "errorIsProxy": true,
+            "errorUrl": "http://probe.invalid/index.html",
+            "hasEngine": true,
+            "id": 1,
+            "internal": "error",
+            "loading": false,
+            "navEvents": [
+                "0:0:http://probe.invalid/index.html"
+            ],
+            "playingAudio": false,
+            "suspended": false,
+            "title": "无法访问此网站",
+            "url": "http://probe.invalid/index.html",
+            "visible": false
+        }
+    ],
+    "timestamp": "2026-12-24T17:40:35",
+    "window": [
+        106,
+        36,
+        1280,
+        820
+    ]
+}

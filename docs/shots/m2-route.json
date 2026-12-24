@@ -1,0 +1,81 @@
+{
+    "content": {
+        "controllerBounds": [
+            0,
+            144,
+            1920,
+            1086
+        ],
+        "logical": [
+            0,
+            96,
+            1280,
+            724
+        ],
+        "physical": [
+            0,
+            144,
+            1920,
+            1086
+        ]
+    },
+    "navigation": {
+        "success": true,
+        "webErrorStatus": 0
+    },
+    "ok": true,
+    "probe": "route",
+    "result": {
+        "href": "http://route.test/index.html",
+        "pending": true,
+        "title": "Tender M2 Test Page"
+    },
+    "routeDir": "C:/tmp/scratch/tenderbrowser-m2/site",
+    "routeHost": "route.test",
+    "routeLog": [
+        {
+            "contentLength": 1877,
+            "method": "GET",
+            "path": "/index.html",
+            "range": "",
+            "resourceContext": 1,
+            "status": 200,
+            "url": "http://route.test/index.html"
+        },
+        {
+            "contentLength": 164,
+            "method": "GET",
+            "path": "/pixel.svg",
+            "range": "",
+            "resourceContext": 3,
+            "status": 200,
+            "url": "http://route.test/pixel.svg"
+        },
+        {
+            "contentLength": 13,
+            "method": "GET",
+            "path": "/favicon.ico",
+            "range": "",
+            "resourceContext": 16,
+            "status": 404,
+            "url": "http://route.test/favicon.ico"
+        }
+    ],
+    "runtime": "159.0.4402.78",
+    "timestamp": "2026-12-24T17:40:49",
+    "url": "http://route.test/index.html",
+    "window": {
+        "devicePixelRatio": 1.5,
+        "geometryLogical": [
+            106,
+            36,
+            1280,
+            820
+        ],
+        "physicalSize": [
+            1920,
+            1230
+        ],
+        "visible": true
+    }
+}

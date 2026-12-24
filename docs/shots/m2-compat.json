@@ -1,0 +1,95 @@
+{
+    "content": {
+        "controllerBounds": [
+            0,
+            144,
+            1920,
+            1086
+        ],
+        "logical": [
+            0,
+            96,
+            1280,
+            724
+        ],
+        "physical": [
+            0,
+            144,
+            1920,
+            1086
+        ]
+    },
+    "navigation": {
+        "success": true,
+        "webErrorStatus": 0
+    },
+    "ok": true,
+    "probe": "compat",
+    "result": {
+        "canAv1": "probably",
+        "canHevc": "probably",
+        "canMp4Aac": "probably",
+        "canMp4Avc": "probably",
+        "canMp4AvcAac": "probably",
+        "canMp4AvcHigh": "probably",
+        "canWebmOpus": "probably",
+        "canWebmVp9": "probably",
+        "devicePixelRatio": 1.5,
+        "hasBroadcastChannel": true,
+        "hasCaches": false,
+        "hasFileSystemAccess": false,
+        "hasGetDisplayMedia": false,
+        "hasIndexedDB": true,
+        "hasMS": true,
+        "hasMediaDevices": false,
+        "hasRTCPeerConnection": true,
+        "hasServiceWorker": false,
+        "hasWasm": true,
+        "hasWebAuthn": false,
+        "hasWebGL": true,
+        "hasWebGL2": true,
+        "hasWebGPU": false,
+        "innerHeight": 724,
+        "innerWidth": 1280,
+        "languages": [
+            "zh-CN",
+            "en",
+            "en-GB",
+            "en-US"
+        ],
+        "msAac": true,
+        "msAv1": true,
+        "msAvc": true,
+        "msAvcHigh": true,
+        "msMp4": true,
+        "msVp9": true,
+        "platform": "Win32",
+        "screen": {
+            "availHeight": 894,
+            "availWidth": 1494,
+            "colorDepth": 24,
+            "height": 934,
+            "width": 1494
+        },
+        "secureContext": false,
+        "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+        "url": "about:blank"
+    },
+    "runtime": "159.0.4402.78",
+    "timestamp": "2026-12-24T17:40:43",
+    "url": "about:blank",
+    "window": {
+        "devicePixelRatio": 1.5,
+        "geometryLogical": [
+            106,
+            36,
+            1280,
+            820
+        ],
+        "physicalSize": [
+            1920,
+            1230
+        ],
+        "visible": true
+    }
+}

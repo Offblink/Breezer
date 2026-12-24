@@ -1,0 +1,45 @@
+{
+    "activeTab": 0,
+    "findVisible": false,
+    "maximized": false,
+    "openWindows": [
+        [
+            106,
+            36,
+            1280,
+            820
+        ]
+    ],
+    "statusText": "已阻止弹窗",
+    "tabs": [
+        {
+            "active": true,
+            "canGoBack": false,
+            "canGoForward": false,
+            "engineReady": true,
+            "errorCode": 0,
+            "errorCrashed": false,
+            "errorIsProxy": false,
+            "errorUrl": "",
+            "hasEngine": true,
+            "id": 1,
+            "internal": "",
+            "loading": false,
+            "navEvents": [
+                "1:0:http://127.0.0.1:8766/popup-auto.html"
+            ],
+            "playingAudio": false,
+            "suspended": false,
+            "title": "Auto Popup",
+            "url": "http://127.0.0.1:8766/popup-auto.html",
+            "visible": true
+        }
+    ],
+    "timestamp": "2026-12-24T17:40:20",
+    "window": [
+        106,
+        36,
+        1280,
+        820
+    ]
+}

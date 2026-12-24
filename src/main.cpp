@@ -118,6 +118,18 @@ int main(int argc, char **argv)
 
     const QCommandLineOption openUrlOpt(QStringLiteral("open-url"),
                                         QStringLiteral("Open URL on launch"), QStringLiteral("url"));
+    const QCommandLineOption newTabOpt(QStringLiteral("new-tab"),
+                                       QStringLiteral("Open an extra background tab URL on launch"),
+                                       QStringLiteral("url"));
+    const QCommandLineOption tabsProbeOpt(QStringLiteral("tabs-probe"),
+                                          QStringLiteral("Write tabs/suspend state JSON and exit"),
+                                          QStringLiteral("file"));
+    const QCommandLineOption tabsProbeDelayOpt(QStringLiteral("tabs-probe-delay"),
+                                               QStringLiteral("Delay before --tabs-probe (ms)"),
+                                               QStringLiteral("ms"));
+    const QCommandLineOption suspendDelayOpt(QStringLiteral("suspend-delay"),
+                                             QStringLiteral("Background tab suspend delay (ms, default 300000)"),
+                                             QStringLiteral("ms"));
     const QCommandLineOption compatProbeOpt(QStringLiteral("compat-probe"),
                                             QStringLiteral("Run codec/API compat probe, write JSON, exit"),
                                             QStringLiteral("file"));
@@ -199,6 +211,10 @@ int main(int argc, char **argv)
                                         QStringLiteral("n"));
 
     parser.addOption(openUrlOpt);
+    parser.addOption(newTabOpt);
+    parser.addOption(tabsProbeOpt);
+    parser.addOption(tabsProbeDelayOpt);
+    parser.addOption(suspendDelayOpt);
     parser.addOption(routeProbeOpt);
     parser.addOption(routeHostOpt);
     parser.addOption(routeDirOpt);
@@ -239,6 +255,14 @@ int main(int argc, char **argv)
 
     if (parser.isSet(openUrlOpt))
         options.initialUrl = parser.value(openUrlOpt);
+    if (parser.isSet(newTabOpt))
+        options.extraTabs = parser.values(newTabOpt);
+    if (parser.isSet(tabsProbeOpt))
+        options.tabsProbeFile = QDir::cleanPath(parser.value(tabsProbeOpt));
+    if (parser.isSet(tabsProbeDelayOpt))
+        options.tabsProbeDelayMs = parser.value(tabsProbeDelayOpt).toInt();
+    if (parser.isSet(suspendDelayOpt))
+        options.suspendDelayMs = parser.value(suspendDelayOpt).toInt();
     if (parser.isSet(compatProbeOpt))
         options.compatProbeFile = QDir::cleanPath(parser.value(compatProbeOpt));
     if (parser.isSet(probeOpt))

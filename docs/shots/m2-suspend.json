@@ -1,0 +1,53 @@
+{
+    "activeTab": 1,
+    "findVisible": false,
+    "maximized": false,
+    "openWindows": [
+        [
+            106,
+            36,
+            1280,
+            820
+        ]
+    ],
+    "statusText": "",
+    "tabs": [
+        {
+            "active": false,
+            "canGoBack": false,
+            "canGoForward": false,
+            "engineReady": true,
+            "hasEngine": true,
+            "id": 1,
+            "internal": "",
+            "loading": false,
+            "playingAudio": false,
+            "suspended": true,
+            "title": "Tender M2 Test Page",
+            "url": "http://127.0.0.1:8766/index.html",
+            "visible": false
+        },
+        {
+            "active": true,
+            "canGoBack": false,
+            "canGoForward": false,
+            "engineReady": true,
+            "hasEngine": true,
+            "id": 2,
+            "internal": "",
+            "loading": false,
+            "playingAudio": false,
+            "suspended": false,
+            "title": "Page Two",
+            "url": "http://127.0.0.1:8766/page2.html",
+            "visible": true
+        }
+    ],
+    "timestamp": "2026-12-24T17:33:37",
+    "window": [
+        106,
+        36,
+        1280,
+        820
+    ]
+}

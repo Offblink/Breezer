@@ -2,10 +2,12 @@
 
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
+#include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
 #include "engine/WebView2Engine.h"
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
@@ -33,6 +35,7 @@
 #include <QWindow>
 
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <windows.h>
 
 namespace {
@@ -180,6 +183,10 @@ QString pageTitle(const QString &page)
         return QStringLiteral("设置");
     if (page == QLatin1String("downloads"))
         return QStringLiteral("下载");
+    if (page == QLatin1String("error"))
+        return QStringLiteral("无法访问此网站");
+    if (page == QLatin1String("view-source"))
+        return QStringLiteral("网页源代码");
     return page;
 }
 
@@ -219,6 +226,60 @@ QString defaultDownloadDir()
     return QDir::cleanPath(dir);
 }
 
+// Process-wide shared state: one WebView2 environment, one SQLite store,
+// multiple browser windows.
+QPointer<WebView2Env> g_env;
+QPointer<BrowserStore> g_store;
+QVector<QPointer<ShellController>> g_windows;
+
+QString sessionFilePath(const QString &configDir)
+{
+    return QDir(configDir).filePath(QStringLiteral("session.json"));
+}
+
+QRect clampGeometryToScreen(const QRect &r)
+{
+    if (!r.isValid() || r.width() < 200 || r.height() < 200)
+        return r;
+    QScreen *screen = QGuiApplication::screenAt(r.center());
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+    if (!screen)
+        return r;
+    const QRect avail = screen->availableGeometry();
+    int w = qMax(760, qMin(r.width(), avail.width()));
+    int h = qMax(480, qMin(r.height(), avail.height()));
+    int x = qMin(qMax(r.x(), avail.left()), avail.right() - w + 1);
+    int y = qMin(qMax(r.y(), avail.top()), avail.bottom() - h + 1);
+    return QRect(x, y, w, h);
+}
+
+void openWithEdge(const QString &url)
+{
+    if (url.isEmpty())
+        return;
+    const QStringList candidates = {
+        QStringLiteral("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
+        QStringLiteral("C:/Program Files/Microsoft/Edge/Application/msedge.exe"),
+    };
+    for (const QString &exe : candidates) {
+        if (QFileInfo::exists(exe)) {
+            QProcess::startDetached(exe, QStringList{url});
+            return;
+        }
+    }
+    const std::wstring wUrl = url.toStdWString();
+    const HINSTANCE h = ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr,
+                                      SW_SHOWNORMAL);
+    Q_UNUSED(h);
+}
+
+void shellOpenExternal(const QString &url)
+{
+    const std::wstring wUrl = url.toStdWString();
+    ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 } // namespace
 
 ShellController::ShellController(const LaunchOptions &options, QObject *parent)
@@ -240,13 +301,29 @@ ShellController::~ShellController()
 
 bool ShellController::start()
 {
-    m_store = new BrowserStore(this);
-    QString storeError;
-    if (!m_store->open(QDir(m_options.configDir).filePath(QStringLiteral("browser.db")), &storeError))
-        qWarning().noquote() << "TenderBrowser: store open failed:" << storeError;
+    const bool probeMode = !m_options.compatProbeFile.isEmpty() || !m_options.probeFile.isEmpty()
+        || !m_options.tabsProbeFile.isEmpty() || !m_options.evalFile.isEmpty()
+        || !m_options.routeProbeFile.isEmpty() || m_options.downloadTest;
+
+    // ---- shared store / settings ----
+    if (!g_store) {
+        g_store = new BrowserStore(qApp);
+        QString storeError;
+        if (!g_store->open(QDir(m_options.configDir).filePath(QStringLiteral("browser.db")),
+                           &storeError))
+            qWarning().noquote() << "TenderBrowser: store open failed:" << storeError;
+    }
+    m_store = g_store;
     m_settings = std::make_unique<QSettings>(
         QDir(m_options.configDir).filePath(QStringLiteral("config.ini")), QSettings::IniFormat);
     loadSettings();
+
+    // Restore the previous session when launching fresh (not probes, no URL).
+    QVector<QJsonObject> otherWindows;
+    if (!m_isChild && m_options.initialUrl.isEmpty() && m_options.restoreUrls.isEmpty()
+        && m_options.extraTabs.isEmpty() && !probeMode && m_restoreSession) {
+        loadSessionInto(&m_options, &otherWindows);
+    }
 
     m_qml = new QQmlApplicationEngine(this);
     m_qml->rootContext()->setContextProperty(QStringLiteral("browser"), this);
@@ -261,7 +338,35 @@ bool ShellController::start()
         return false;
     }
 
+    // ---- initial window geometry ----
+    QRect geom;
+    bool maximized = false;
+    if (m_options.hasRestoreGeometry && m_options.restoreGeometry.isValid()) {
+        geom = clampGeometryToScreen(m_options.restoreGeometry);
+        maximized = m_options.restoreMaximized;
+    } else {
+        const QString saved = m_settings->value(QStringLiteral("window.geometry")).toString();
+        const QStringList parts = saved.split(QLatin1Char(','));
+        if (parts.size() == 4) {
+            geom = QRect(parts[0].toInt(), parts[1].toInt(), parts[2].toInt(), parts[3].toInt());
+            geom = clampGeometryToScreen(geom);
+        }
+        maximized = m_settings->value(QStringLiteral("window.maximized"), false).toBool();
+    }
+    if (!geom.isValid()) {
+        QScreen *screen = QGuiApplication::primaryScreen();
+        const QRect avail = screen ? screen->availableGeometry() : QRect(0, 0, 1920, 1080);
+        const int w = qMin(1280, avail.width());
+        const int h = qMin(820, avail.height());
+        geom = QRect(avail.x() + (avail.width() - w) / 2,
+                     avail.y() + (avail.height() - h) / 2, w, h);
+    }
+    m_window->setGeometry(geom);
+    m_normalGeometry = geom;
     m_window->show();
+    if (maximized)
+        m_window->showMaximized();
+
     const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
     // QML surface draws the 28px corner (same as Tender FileWindow); disable
     // DWM's own 8px rounding and border so no second outline appears.
@@ -276,10 +381,16 @@ bool ShellController::start()
         applyWindowRegion();
     });
     connect(m_window, &QQuickWindow::widthChanged, this, [this](int) {
+        if (m_window && !(m_window->windowStates()
+                          & (Qt::WindowMaximized | Qt::WindowFullScreen)))
+            m_normalGeometry = m_window->geometry();
         applyBounds();
         applyWindowRegion();
     });
     connect(m_window, &QQuickWindow::heightChanged, this, [this](int) {
+        if (m_window && !(m_window->windowStates()
+                          & (Qt::WindowMaximized | Qt::WindowFullScreen)))
+            m_normalGeometry = m_window->geometry();
         applyBounds();
         applyWindowRegion();
     });
@@ -291,6 +402,9 @@ bool ShellController::start()
             emit fullScreenChanged();
         }
     });
+    connect(m_window, &QQuickWindow::closing, this, [this](QQuickCloseEvent *) {
+        onWindowClosing();
+    });
     applyWindowRegion();
 
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
@@ -299,7 +413,12 @@ bool ShellController::start()
                     emit settingsChanged();
             });
 
-    m_env = new WebView2Env(this);
+    // ---- shared WebView2 environment ----
+    if (!g_env) {
+        g_env = new WebView2Env(qApp);
+        g_env->initialize(m_options.userDataDir, m_options.browserArguments);
+    }
+    m_env = g_env;
     connect(m_env, &WebView2Env::ready, this, [this]() {
         m_webView2Version = m_env->runtimeVersion();
         emit webView2VersionChanged();
@@ -308,70 +427,106 @@ bool ShellController::start()
     connect(m_env, &WebView2Env::failed, this, [this](const QString &message) {
         qWarning().noquote() << "TenderBrowser engine error:" << message;
     });
-    m_env->initialize(m_options.userDataDir, m_options.browserArguments);
-
-    // ---- initial tab ----
-    const bool probeMode = !m_options.compatProbeFile.isEmpty() || !m_options.probeFile.isEmpty()
-        || !m_options.evalFile.isEmpty() || !m_options.routeProbeFile.isEmpty()
-        || m_options.downloadTest;
-    QString target = m_options.initialUrl;
-    if (!m_options.routeProbeFile.isEmpty()) {
-        m_pendingRouteProbe = true;
-        m_pendingRouteHost = m_options.routeHost;
-        m_pendingRouteDir = m_options.routeDir;
-        target = QStringLiteral("http://%1/index.html").arg(m_options.routeHost);
+    if (m_env->isReady()) {
+        m_webView2Version = m_env->runtimeVersion();
+        emit webView2VersionChanged();
     }
-    if (m_options.downloadTest) {
-        m_pendingDownloadProbe = true;
-        m_pendingDownloadOutDir = m_options.downloadOutDir;
-        target = m_options.initialUrl;
-    }
-    if (probeMode && target.isEmpty())
-        target = QStringLiteral("about:blank");
 
-    if (target.isEmpty()) {
-        Tab t;
-        t.id = m_nextTabId++;
-        t.internal = QStringLiteral("newtab");
-        t.title = pageTitle(t.internal);
-        m_tabs.append(t);
-        m_activeIndex = 0;
-        updateVisibility();
-        syncActive(true);
+    g_windows.append(this);
+
+    // ---- initial tabs ----
+    if (!m_options.restoreUrls.isEmpty()) {
+        applyRestoredTabs(m_options.restoreUrls, m_options.restoreActiveIndex);
     } else {
-        const QString page = tb::internalPageFromUrl(target);
-        if (!page.isEmpty()) {
+        QString target = m_options.initialUrl;
+        if (!m_options.routeProbeFile.isEmpty()) {
+            m_pendingRouteProbe = true;
+            m_pendingRouteHost = m_options.routeHost;
+            m_pendingRouteDir = m_options.routeDir;
+            target = QStringLiteral("http://%1/index.html").arg(m_options.routeHost);
+        }
+        if (m_options.downloadTest) {
+            m_pendingDownloadProbe = true;
+            m_pendingDownloadOutDir = m_options.downloadOutDir;
+            target = m_options.initialUrl;
+        }
+        if (probeMode && target.isEmpty())
+            target = QStringLiteral("about:blank");
+
+        if (target.isEmpty()) {
             Tab t;
             t.id = m_nextTabId++;
-            t.internal = page;
-            t.url = tb::internalUrlForPage(page);
-            t.title = pageTitle(page);
+            t.internal = QStringLiteral("newtab");
+            t.title = pageTitle(t.internal);
             m_tabs.append(t);
             m_activeIndex = 0;
             updateVisibility();
             syncActive(true);
         } else {
-            Tab t;
-            t.id = m_nextTabId++;
-            t.url = target;
-            t.title = titleForUrl(target);
-            m_tabs.append(t);
-            m_activeIndex = 0;
-            Tab &added = m_tabs.last();
-            WebView2Engine *engine = ensureEngine(added);
-            if (engine)
-                engine->navigate(target);
-            updateVisibility();
-            syncActive(true);
+            const QString page = tb::internalPageFromUrl(target);
+            if (!page.isEmpty() && (page == QLatin1String("newtab")
+                                    || page == QLatin1String("settings")
+                                    || page == QLatin1String("downloads"))) {
+                Tab t;
+                t.id = m_nextTabId++;
+                t.internal = page;
+                t.url = tb::internalUrlForPage(page);
+                t.title = pageTitle(page);
+                m_tabs.append(t);
+                m_activeIndex = 0;
+                updateVisibility();
+                syncActive(true);
+            } else {
+                Tab t;
+                t.id = m_nextTabId++;
+                t.url = target;
+                t.title = titleForUrl(target);
+                m_tabs.append(t);
+                m_activeIndex = 0;
+                Tab &added = m_tabs.last();
+                WebView2Engine *engine = ensureEngine(added);
+                if (engine)
+                    engine->navigate(target);
+                updateVisibility();
+                syncActive(true);
+            }
         }
     }
     applyBounds();
+
+    for (const QString &extra : m_options.extraTabs)
+        newTab(extra);
+
+    // Additional windows from session restore.
+    for (const QJsonObject &w : otherWindows) {
+        QStringList urls;
+        for (const QJsonValue &v : w.value(QStringLiteral("tabs")).toArray()) {
+            const QJsonObject t = v.toObject();
+            QString u = t.value(QStringLiteral("url")).toString();
+            if (u.isEmpty() && t.value(QStringLiteral("internal")).toString() == QLatin1String("newtab"))
+                u = QStringLiteral("tenderbrowser://newtab");
+            if (!u.isEmpty())
+                urls.append(u);
+        }
+        QRect g;
+        if (w.contains(QStringLiteral("geometry"))) {
+            const QJsonArray a = w.value(QStringLiteral("geometry")).toArray();
+            if (a.size() == 4)
+                g = QRect(a[0].toInt(), a[1].toInt(), a[2].toInt(), a[3].toInt());
+        }
+        openNewWindowInternal(QString(), g, w.value(QStringLiteral("maximized")).toBool(),
+                              urls, w.value(QStringLiteral("active")).toInt());
+    }
 
     if (m_options.quitAfterMs > 0) {
         QTimer::singleShot(m_options.quitAfterMs, this, [this]() { finishAndQuit(); });
     }
     if (!m_options.grabFile.isEmpty()) {
         QTimer::singleShot(m_options.grabDelayMs, this, [this]() { runGrab(); });
+    }
+    if (!m_options.tabsProbeFile.isEmpty()) {
+        QTimer::singleShot(qMax(500, m_options.tabsProbeDelayMs), this,
+                           [this]() { runTabsProbe(); });
     }
     return true;
 }
@@ -387,7 +542,7 @@ void ShellController::shutdown()
             t.engine = nullptr;
         }
     }
-    if (m_window)
+    if (m_window && !m_closing)
         m_window->hide();
 }
 
@@ -444,6 +599,7 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         m_pendingDownloadProbe = false;
 
     engine->setAcceleratorHandler([this](int vk, int mods) { return handleVirtualKey(vk, mods); });
+    engine->setSuspendDelayMs(m_options.suspendDelayMs);
 
     connect(engine, &BrowserEngine::urlChanged, this, [this, tabId](const QString &u) {
         Tab *t = tabById(tabId);
@@ -460,6 +616,7 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
             emit urlChanged();
             emit bookmarksChanged();
         }
+        scheduleSessionSave();
     });
     connect(engine, &BrowserEngine::titleChanged, this, [this, tabId](const QString &tt) {
         Tab *t = tabById(tabId);
@@ -469,6 +626,7 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         emit tabsChanged();
         if (t == activeTab())
             emit titleChanged();
+        scheduleSessionSave();
     });
     connect(engine, &BrowserEngine::loadingChanged, this, [this, tabId](bool loading) {
         Tab *t = tabById(tabId);
@@ -493,11 +651,38 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
             [this, tabId](bool ok, int status, const QString &error) {
                 Q_UNUSED(error);
                 Tab *t = tabById(tabId);
-                if (!t || t != activeTab())
+                if (!t)
+                    return;
+                const int generation = ++t->navGeneration;
+                t->navEvents.append(QStringLiteral("%1:%2:%3")
+                                        .arg(ok ? 1 : 0)
+                                        .arg(status)
+                                        .arg(t->url));
+                while (t->navEvents.size() > 12)
+                    t->navEvents.removeFirst();
+                if (!ok && tb::shouldShowErrorPage(status)
+                    && t->internal != QLatin1String("error")) {
+                    if (status == 0) {
+                        // A cancelled initial/blank navigation also reports 0;
+                        // wait briefly for the real WebErrorStatus (9/12/13…)
+                        // before falling back to the generic error page.
+                        QTimer::singleShot(650, this, [this, tabId, generation]() {
+                            Tab *tab = tabById(tabId);
+                            if (!tab || tab->navGeneration != generation)
+                                return;
+                            if (tab->internal.isEmpty() && !tab->url.isEmpty())
+                                setErrorForTab(*tab, 0);
+                        });
+                    } else {
+                        setErrorForTab(*t, status);
+                    }
+                }
+                if (t != activeTab())
                     return;
                 m_lastNavSuccess = ok;
                 m_lastNavError = status;
                 scheduleProbeAfterNavigation();
+                scheduleSessionSave();
             });
     connect(engine, &BrowserEngine::zoomChanged, this, [this, tabId](qreal factor) {
         Tab *t = tabById(tabId);
@@ -508,26 +693,101 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
             emit zoomChanged();
     });
     connect(engine, &BrowserEngine::contextMenuRequested, this,
-            [this, tabId](int x, int y, bool editable, bool hasSelection,
-                          const QString &linkUri) {
-                Q_UNUSED(editable);
-                Q_UNUSED(hasSelection);
-                Q_UNUSED(linkUri);
+            [this, tabId](const QJsonObject &info) {
                 Tab *t = tabById(tabId);
                 if (!t || t != activeTab() || !m_window)
                     return;
                 const QPoint origin = m_window->position()
                     + QPoint(qRound(m_contentLogical.x()), qRound(m_contentLogical.y()));
-                m_contextMenuX = origin.x() + x;
-                m_contextMenuY = origin.y() + y;
+                m_contextMenuX = origin.x() + info.value(QStringLiteral("x")).toInt();
+                m_contextMenuY = origin.y() + info.value(QStringLiteral("y")).toInt();
+                m_contextMenuInfo = info.toVariantMap();
                 m_contextMenuVisible = true;
                 emit contextMenuChanged();
             });
     connect(engine, &BrowserEngine::newWindowRequested, this,
-            [this](const QString &newUrl, bool userInitiated) {
-                if (userInitiated && !newUrl.isEmpty())
+            [this](const QString &newUrl, bool userInitiated, bool prefersWindow) {
+                if (newUrl.isEmpty())
+                    return;
+                if (!userInitiated) {
+                    showStatus(QStringLiteral("已阻止弹窗"));
+                    return;
+                }
+                if (prefersWindow)
+                    newWindow(newUrl);
+                else
                     newTab(newUrl);
             });
+    connect(engine, &BrowserEngine::permissionRequested, this,
+            [this, engine](int requestId, const QString &uri, int kind, bool) {
+                const QString origin = tb::permissionOrigin(uri);
+                const int decision = m_store ? m_store->permissionDecision(origin, kind) : 0;
+                if (decision == 1) {
+                    engine->resolvePermission(requestId, true);
+                    return;
+                }
+                if (decision == 2) {
+                    engine->resolvePermission(requestId, false);
+                    return;
+                }
+                PendingPermission p;
+                p.engine = engine;
+                p.requestId = requestId;
+                p.origin = origin;
+                p.kind = kind;
+                m_permQueue.append(p);
+                processNextPermission();
+            });
+    connect(engine, &BrowserEngine::externalProtocolRequested, this,
+            [this](const QString &url, const QString &scheme) {
+                if (!tb::isSafeExternalUrl(url)) {
+                    showStatus(QStringLiteral("已阻止该外部协议"));
+                    return;
+                }
+                const QString pref = m_settings
+                    ? m_settings->value(QStringLiteral("protocol.") + scheme.toLower()).toString()
+                    : QString();
+                if (pref == QLatin1String("allow")) {
+                    shellOpenExternal(url);
+                    return;
+                }
+                if (pref == QLatin1String("deny"))
+                    return;
+                PendingExternal e;
+                e.url = url;
+                e.scheme = scheme.toLower();
+                m_externalQueue.append(e);
+                processNextExternal();
+            });
+    connect(engine, &BrowserEngine::processFailed, this, [this, tabId](int) {
+        Tab *t = tabById(tabId);
+        if (!t)
+            return;
+        setCrashForTab(*t);
+        if (t == activeTab())
+            emit errorChanged();
+    });
+    connect(engine, &BrowserEngine::findResultChanged, this,
+            [this, tabId](int count, int active) {
+                Tab *t = tabById(tabId);
+                if (!t || t != activeTab())
+                    return;
+                m_findMatchCount = count;
+                m_findActiveIndex = active;
+                emit findChanged();
+            });
+    connect(engine, &BrowserEngine::suspendedChanged, this, [this, tabId](bool suspended) {
+        Tab *t = tabById(tabId);
+        if (!t)
+            return;
+        t->suspended = suspended;
+        emit tabsChanged();
+    });
+    connect(engine, &BrowserEngine::audioPlayingChanged, this, [this, tabId](bool playing) {
+        Tab *t = tabById(tabId);
+        if (t)
+            t->playingAudio = playing;
+    });
     connect(engine, &BrowserEngine::fullScreenChanged, this, [this, tabId](bool full) {
         Tab *t = tabById(tabId);
         if (!t || t != activeTab())
@@ -606,6 +866,7 @@ void ShellController::updateContentGeometry(qreal x, qreal y, qreal w, qreal h)
 void ShellController::syncActive(bool all)
 {
     emit tabsChanged();
+    scheduleSessionSave();
     if (!all)
         return;
     emit activeTabChanged();
@@ -618,12 +879,34 @@ void ShellController::syncActive(bool all)
     emit bookmarksChanged();
 }
 
+void ShellController::activateTab(Tab &tab)
+{
+    if (tab.internal.isEmpty() && !tab.url.isEmpty() && tab.url != QLatin1String("about:blank")) {
+        if (!tab.engine) {
+            WebView2Engine *engine = ensureEngine(tab);
+            if (engine) {
+                engine->navigate(tab.url);
+                applySavedZoom(tab);
+            }
+        }
+    }
+}
+
 void ShellController::newTab(const QString &url)
 {
+    if (m_findVisible && activeEngine())
+        activeEngine()->stopFind();
+    m_findVisible = false;
+    m_findQuery.clear();
+    m_findMatchCount = 0;
+    emit findChanged();
+
     Tab t;
     t.id = m_nextTabId++;
     const QString page = tb::internalPageFromUrl(url);
-    if (!url.isEmpty() && !page.isEmpty()) {
+    if (!url.isEmpty() && !page.isEmpty()
+        && (page == QLatin1String("newtab") || page == QLatin1String("settings")
+            || page == QLatin1String("downloads"))) {
         t.internal = page;
         t.url = url;
         t.title = pageTitle(page);
@@ -636,20 +919,24 @@ void ShellController::newTab(const QString &url)
     }
     m_tabs.append(t);
     m_activeIndex = m_tabs.size() - 1;
-    if (m_tabs.last().internal.isEmpty()) {
-        WebView2Engine *engine = ensureEngine(m_tabs.last());
-        if (engine)
-            engine->navigate(url);
-    }
+    activateTab(m_tabs.last());
     updateVisibility();
     applyBounds();
     syncActive(true);
+    scheduleSessionSave();
 }
 
 void ShellController::closeTab(int index)
 {
     if (index < 0 || index >= m_tabs.size())
         return;
+    if (m_findVisible && activeEngine())
+        activeEngine()->stopFind();
+    m_findVisible = false;
+    m_findQuery.clear();
+    m_findMatchCount = 0;
+    emit findChanged();
+
     Tab &t = m_tabs[index];
     if (t.engine) {
         if (t.internal.isEmpty() && !t.url.isEmpty() && t.url != QLatin1String("about:blank")) {
@@ -677,9 +964,12 @@ void ShellController::closeTab(int index)
     } else if (index == m_activeIndex) {
         m_activeIndex = qMin(index, m_tabs.size() - 1);
     }
+    if (m_activeIndex >= 0 && m_activeIndex < m_tabs.size())
+        activateTab(m_tabs[m_activeIndex]);
     updateVisibility();
     applyBounds();
     syncActive(true);
+    scheduleSessionSave();
 }
 
 void ShellController::selectTab(int index)
@@ -690,10 +980,20 @@ void ShellController::selectTab(int index)
         syncActive(true);
         return;
     }
+    if (m_findVisible && activeEngine())
+        activeEngine()->stopFind();
+    if (m_findVisible) {
+        m_findVisible = false;
+        m_findQuery.clear();
+        m_findMatchCount = 0;
+        emit findChanged();
+    }
     m_activeIndex = index;
+    activateTab(m_tabs[m_activeIndex]);
     updateVisibility();
     applyBounds();
     syncActive(true);
+    scheduleSessionSave();
 }
 
 void ShellController::reopenClosedTab()
@@ -706,6 +1006,107 @@ void ShellController::reopenClosedTab()
         return;
     }
     newTab(c.url);
+}
+
+void ShellController::moveTab(int from, int to)
+{
+    if (from < 0 || from >= m_tabs.size() || to < 0 || to >= m_tabs.size() || from == to)
+        return;
+    const int activeId = activeTab() ? activeTab()->id : -1;
+    m_tabs.move(from, to);
+    if (activeId >= 0) {
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            if (m_tabs[i].id == activeId) {
+                m_activeIndex = i;
+                break;
+            }
+        }
+    }
+    emit tabsChanged();
+    scheduleSessionSave();
+}
+
+void ShellController::detachTab(int index, qreal globalX, qreal globalY)
+{
+    if (index < 0 || index >= m_tabs.size())
+        return;
+    Tab &t = m_tabs[index];
+    if (t.internal == QLatin1String("error") || t.internal == QLatin1String("view-source"))
+        return;
+    const QString url = t.url;
+    const QString internal = t.internal;
+    if (t.engine) {
+        t.engine->close();
+        t.engine->deleteLater();
+        t.engine = nullptr;
+    }
+    m_tabs.removeAt(index);
+    if (m_tabs.isEmpty()) {
+        Tab nt;
+        nt.id = m_nextTabId++;
+        nt.internal = QStringLiteral("newtab");
+        nt.title = pageTitle(nt.internal);
+        m_tabs.append(nt);
+        m_activeIndex = 0;
+    } else if (index < m_activeIndex) {
+        --m_activeIndex;
+    } else if (index == m_activeIndex) {
+        m_activeIndex = qMin(index, m_tabs.size() - 1);
+    }
+    if (m_activeIndex >= 0 && m_activeIndex < m_tabs.size())
+        activateTab(m_tabs[m_activeIndex]);
+    updateVisibility();
+    applyBounds();
+    syncActive(true);
+
+    const QString detached = internal == QLatin1String("newtab") || url.isEmpty()
+        ? QString() : url;
+    openNewWindowInternal(detached,
+                          QRect(qRound(globalX) - 160, qRound(globalY) - 16, 1280, 820),
+                          false);
+}
+
+void ShellController::newWindow(const QString &url)
+{
+    openNewWindowInternal(url, QRect(), false);
+}
+
+void ShellController::openNewWindowInternal(const QString &url, const QRect &geometry,
+                                            bool maximized, const QStringList &sessionUrls,
+                                            int sessionActive)
+{
+    LaunchOptions opts = m_options;
+    opts.compatProbeFile.clear();
+    opts.probeFile.clear();
+    opts.tabsProbeFile.clear();
+    opts.evalFile.clear();
+    opts.evalOutFile.clear();
+    opts.clickSelector.clear();
+    opts.grabFile.clear();
+    opts.quitAfterMs = 0;
+    opts.routeProbeFile.clear();
+    opts.downloadTest = false;
+    opts.downloadOutDir.clear();
+    opts.downloadJsonFile.clear();
+    opts.extraTabs.clear();
+    opts.initialUrl = url;
+    opts.restoreUrls = sessionUrls;
+    opts.restoreActiveIndex = sessionActive;
+    opts.hasRestoreGeometry = geometry.isValid();
+    opts.restoreGeometry = geometry;
+    opts.restoreMaximized = maximized;
+    auto *child = new ShellController(opts, qApp);
+    child->m_isChild = true;
+    if (!child->start())
+        child->deleteLater();
+}
+
+void ShellController::placeWindow(int x, int y, int w, int h)
+{
+    if (!m_window)
+        return;
+    QRect r(x, y, w > 0 ? w : m_window->width(), h > 0 ? h : m_window->height());
+    m_window->setGeometry(clampGeometryToScreen(r));
 }
 
 // ---------------------------------------------------------------------------
@@ -739,6 +1140,11 @@ void ShellController::openUrl(const QString &url)
         return;
     }
     t->internal.clear();
+    t->errorTitle.clear();
+    t->errorDetail.clear();
+    t->errorCrashed = false;
+    t->errorCode = 0;
+    t->errorProxy = false;
     t->url = url;
     t->title = titleForUrl(url);
     t->zoomHost.clear();
@@ -752,6 +1158,7 @@ void ShellController::openUrl(const QString &url)
     emit urlChanged();
     emit titleChanged();
     emit historyChanged();
+    emit errorChanged();
 }
 
 void ShellController::openInternal(const QString &page)
@@ -760,10 +1167,19 @@ void ShellController::openInternal(const QString &page)
     if (p != QLatin1String("newtab") && p != QLatin1String("settings")
         && p != QLatin1String("downloads"))
         return;
+    if (m_findVisible) {
+        if (WebView2Engine *e = activeEngine())
+            e->stopFind();
+        m_findVisible = false;
+        m_findQuery.clear();
+        m_findMatchCount = 0;
+        emit findChanged();
+    }
     Tab *t = activeTab();
     if (!t)
         return;
     t->internal = p;
+    t->errorCrashed = false;
     t->url = p == QLatin1String("newtab") ? QString() : tb::internalUrlForPage(p);
     t->title = pageTitle(p);
     t->loading = false;
@@ -800,11 +1216,516 @@ void ShellController::reload()
         t->engine->reload(false);
 }
 
+void ShellController::reloadIgnoringCache()
+{
+    Tab *t = activeTab();
+    if (t && t->internal.isEmpty() && t->engine)
+        t->engine->reload(true);
+}
+
 void ShellController::stopLoading()
 {
     Tab *t = activeTab();
     if (t && t->internal.isEmpty() && t->engine)
         t->engine->stop();
+}
+
+void ShellController::printPage()
+{
+    Tab *t = activeTab();
+    if (t && t->internal.isEmpty() && t->engine)
+        t->engine->print();
+}
+
+void ShellController::viewSource()
+{
+    Tab *t = activeTab();
+    if (!t || !t->internal.isEmpty() || !t->engine)
+        return;
+    const int tabId = t->id;
+    const QString sourceUrl = t->url;
+    t->engine->fetchSource([this, tabId, sourceUrl](const QString &source, bool ok) {
+        Tab *tab = tabById(tabId);
+        if (!tab)
+            return;
+        if (!ok) {
+            showStatus(QStringLiteral("无法获取网页源代码"));
+            return;
+        }
+        QString text = source;
+        const qsizetype limit = 2 * 1024 * 1024;
+        if (text.size() > limit) {
+            text.truncate(limit);
+            text += QStringLiteral("\n\n… 源码超过 2 MB，已截断");
+        }
+        tab->sourceText = text;
+        tab->sourceUrl = sourceUrl;
+        tab->internal = QStringLiteral("view-source");
+        tab->title = QStringLiteral("网页源代码");
+        tab->loading = false;
+        m_viewSourceText = text;
+        m_viewSourceUrl = sourceUrl;
+        if (m_findVisible) {
+            if (WebView2Engine *e = activeEngine())
+                e->stopFind();
+            m_findVisible = false;
+            m_findQuery.clear();
+            m_findMatchCount = 0;
+            emit findChanged();
+        }
+        updateVisibility();
+        emit activePageChanged();
+        emit tabsChanged();
+        emit urlChanged();
+        emit titleChanged();
+        emit viewSourceChanged();
+    });
+}
+
+QString ShellController::viewSourceText() const
+{
+    const Tab *t = activeTab();
+    if (t && t->internal == QLatin1String("view-source"))
+        return t->sourceText;
+    return m_viewSourceText;
+}
+
+QString ShellController::viewSourceUrl() const
+{
+    const Tab *t = activeTab();
+    if (t && t->internal == QLatin1String("view-source"))
+        return t->sourceUrl;
+    return m_viewSourceUrl;
+}
+
+void ShellController::copySourceText()
+{
+    const Tab *t = activeTab();
+    const QString text = t && t->internal == QLatin1String("view-source") ? t->sourceText
+                                                                          : m_viewSourceText;
+    if (QClipboard *cb = QGuiApplication::clipboard()) {
+        cb->setText(text);
+        showStatus(QStringLiteral("已复制源代码"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Find
+// ---------------------------------------------------------------------------
+
+void ShellController::openFind()
+{
+    Tab *t = activeTab();
+    if (!t || !t->internal.isEmpty())
+        return;
+    m_findVisible = true;
+    emit findChanged();
+    emit focusFindRequested();
+    if (!m_findQuery.isEmpty() && activeEngine())
+        activeEngine()->findText(m_findQuery, true, m_findMatchCase);
+}
+
+void ShellController::closeFind()
+{
+    if (!m_findVisible)
+        return;
+    if (WebView2Engine *e = activeEngine())
+        e->stopFind();
+    m_findVisible = false;
+    m_findQuery.clear();
+    m_findMatchCount = 0;
+    m_findActiveIndex = 0;
+    emit findChanged();
+    if (WebView2Engine *e = activeEngine())
+        e->executeScript(QStringLiteral("window.focus()"), nullptr);
+}
+
+void ShellController::setFindQuery(const QString &text)
+{
+    if (m_findQuery == text)
+        return;
+    m_findQuery = text;
+    if (m_findQuery.isEmpty()) {
+        if (WebView2Engine *e = activeEngine())
+            e->stopFind();
+        m_findMatchCount = 0;
+        m_findActiveIndex = 0;
+    } else if (WebView2Engine *e = activeEngine()) {
+        e->findText(m_findQuery, true, m_findMatchCase);
+    }
+    emit findChanged();
+}
+
+void ShellController::setFindMatchCase(bool on)
+{
+    if (m_findMatchCase == on)
+        return;
+    m_findMatchCase = on;
+    emit findChanged();
+    if (!m_findQuery.isEmpty() && activeEngine())
+        activeEngine()->findText(m_findQuery, true, m_findMatchCase);
+}
+
+void ShellController::findNext()
+{
+    if (m_findQuery.isEmpty())
+        return;
+    if (WebView2Engine *e = activeEngine())
+        e->findText(m_findQuery, true, m_findMatchCase);
+}
+
+void ShellController::findPrev()
+{
+    if (m_findQuery.isEmpty())
+        return;
+    if (WebView2Engine *e = activeEngine())
+        e->findText(m_findQuery, false, m_findMatchCase);
+}
+
+// ---------------------------------------------------------------------------
+// Error page / process failure
+// ---------------------------------------------------------------------------
+
+QString ShellController::errorTitle() const
+{
+    const Tab *t = activeTab();
+    return t ? t->errorTitle : QString();
+}
+
+QString ShellController::errorDetail() const
+{
+    const Tab *t = activeTab();
+    return t ? t->errorDetail : QString();
+}
+
+int ShellController::errorCode() const
+{
+    const Tab *t = activeTab();
+    return t ? t->errorCode : 0;
+}
+
+QString ShellController::errorUrl() const
+{
+    const Tab *t = activeTab();
+    return t ? t->errorUrl : QString();
+}
+
+bool ShellController::errorIsProxy() const
+{
+    const Tab *t = activeTab();
+    return t ? t->errorProxy : false;
+}
+
+bool ShellController::errorCrashed() const
+{
+    const Tab *t = activeTab();
+    return t ? t->errorCrashed : false;
+}
+
+bool ShellController::hasProxyConfigured() const
+{
+    for (const QString &arg : m_options.browserArguments) {
+        if (arg.startsWith(QLatin1String("--proxy-server=")))
+            return true;
+    }
+    return false;
+}
+
+void ShellController::setErrorForTab(Tab &tab, int status)
+{
+    const tb::ErrorInfo info = tb::errorInfoForStatus(status);
+    tab.errorTitle = info.title;
+    tab.errorDetail = info.detail;
+    tab.errorCode = status;
+    tab.errorUrl = tab.url;
+    tab.errorCrashed = false;
+    tab.errorProxy = info.proxyHint && hasProxyConfigured();
+    tab.loading = false;
+    tab.internal = QStringLiteral("error");
+    tab.title = info.title;
+    emit tabsChanged();
+    if (&tab == activeTab()) {
+        updateVisibility();
+        applyBounds();
+        emit activePageChanged();
+        emit titleChanged();
+        emit urlChanged();
+        emit loadingChanged();
+        emit errorChanged();
+    }
+}
+
+void ShellController::setCrashForTab(Tab &tab)
+{
+    tab.errorTitle = QStringLiteral("页面进程崩溃");
+    tab.errorDetail = QStringLiteral("页面渲染进程异常退出，可重新加载恢复。");
+    tab.errorCode = -1;
+    tab.errorUrl = tab.url;
+    tab.errorCrashed = true;
+    tab.errorProxy = false;
+    tab.loading = false;
+    tab.internal = QStringLiteral("error");
+    tab.title = tab.errorTitle;
+    emit tabsChanged();
+    if (&tab == activeTab()) {
+        updateVisibility();
+        applyBounds();
+        emit activePageChanged();
+        emit titleChanged();
+        emit urlChanged();
+        emit loadingChanged();
+        emit errorChanged();
+    }
+}
+
+void ShellController::retryError()
+{
+    Tab *t = activeTab();
+    if (!t || t->internal != QLatin1String("error"))
+        return;
+    const QString url = t->errorUrl.isEmpty() ? t->url : t->errorUrl;
+    if (url.isEmpty())
+        return;
+    openUrl(url);
+}
+
+void ShellController::errorGoBack()
+{
+    Tab *t = activeTab();
+    if (!t || t->internal != QLatin1String("error"))
+        return;
+    if (t->canGoBack && t->engine) {
+        t->internal.clear();
+        t->errorCrashed = false;
+        t->loading = true;
+        updateVisibility();
+        applyBounds();
+        t->engine->back();
+        emit activePageChanged();
+        emit tabsChanged();
+        emit titleChanged();
+        emit loadingChanged();
+        emit errorChanged();
+        return;
+    }
+    openInternal(QStringLiteral("newtab"));
+}
+
+void ShellController::openInEdge(const QString &url)
+{
+    QString target = url;
+    if (target.isEmpty()) {
+        const Tab *t = activeTab();
+        if (!t)
+            return;
+        if (t->internal == QLatin1String("error") && !t->errorUrl.isEmpty())
+            target = t->errorUrl;
+        else
+            target = t->url;
+    }
+    if (target.startsWith(QLatin1String("tenderbrowser://")))
+        return;
+    openWithEdge(target);
+}
+
+// ---------------------------------------------------------------------------
+// Permissions / external protocols
+// ---------------------------------------------------------------------------
+
+void ShellController::processNextPermission()
+{
+    if (m_permissionVisible)
+        return;
+    while (!m_permQueue.isEmpty()) {
+        const PendingPermission p = m_permQueue.takeFirst();
+        if (!p.engine) {
+            // The engine was closed while the request was queued.
+            continue;
+        }
+        m_currentPermission = p;
+        m_permissionOrigin = p.origin;
+        m_permissionKindName = tb::permissionKindName(p.kind);
+        m_permissionDescription = tb::permissionDescription(p.kind);
+        m_permissionVisible = true;
+        emit permissionChanged();
+        return;
+    }
+}
+
+void ShellController::respondPermission(int decision)
+{
+    if (!m_permissionVisible)
+        return;
+    const PendingPermission p = m_currentPermission;
+    const bool allow = decision != 0;
+    if (decision == 2 && m_store)
+        m_store->setPermissionDecision(p.origin, p.kind, 1);
+    if (p.engine)
+        p.engine->resolvePermission(p.requestId, allow);
+    m_permissionVisible = false;
+    m_currentPermission = PendingPermission();
+    emit permissionChanged();
+    processNextPermission();
+}
+
+void ShellController::processNextExternal()
+{
+    if (m_externalDialogVisible)
+        return;
+    while (!m_externalQueue.isEmpty()) {
+        const PendingExternal e = m_externalQueue.takeFirst();
+        if (!tb::isSafeExternalUrl(e.url))
+            continue;
+        m_externalUrl = e.url;
+        m_externalScheme = e.scheme;
+        m_externalSchemeName = tb::externalSchemeName(e.scheme);
+        m_externalDialogVisible = true;
+        emit externalDialogChanged();
+        return;
+    }
+}
+
+void ShellController::respondExternal(bool allow, bool remember)
+{
+    if (!m_externalDialogVisible)
+        return;
+    const QString url = m_externalUrl;
+    const QString scheme = m_externalScheme;
+    m_externalDialogVisible = false;
+    emit externalDialogChanged();
+    if (remember && m_settings && !scheme.isEmpty())
+        saveSetting(QStringLiteral("protocol.") + scheme, allow ? QStringLiteral("allow")
+                                                                : QStringLiteral("deny"));
+    if (allow && tb::isSafeExternalUrl(url))
+        shellOpenExternal(url);
+    processNextExternal();
+}
+
+void ShellController::showStatus(const QString &message)
+{
+    m_statusText = message;
+    emit statusChanged();
+    const QString captured = message;
+    QTimer::singleShot(2600, this, [this, captured]() {
+        if (m_statusText == captured) {
+            m_statusText.clear();
+            emit statusChanged();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Context menu actions
+// ---------------------------------------------------------------------------
+
+void ShellController::contextOpenLinkNewTab()
+{
+    const QString url = m_contextMenuInfo.value(QStringLiteral("linkUri")).toString();
+    closeContextMenu();
+    if (!url.isEmpty())
+        newTab(url);
+}
+
+void ShellController::contextOpenLinkNewWindow()
+{
+    const QString url = m_contextMenuInfo.value(QStringLiteral("linkUri")).toString();
+    closeContextMenu();
+    if (!url.isEmpty())
+        newWindow(url);
+}
+
+void ShellController::contextCopyLink()
+{
+    const QString url = m_contextMenuInfo.value(QStringLiteral("linkUri")).toString();
+    closeContextMenu();
+    if (!url.isEmpty() && QGuiApplication::clipboard())
+        QGuiApplication::clipboard()->setText(url);
+}
+
+void ShellController::contextCopyLinkText()
+{
+    const QString text = m_contextMenuInfo.value(QStringLiteral("linkText")).toString();
+    closeContextMenu();
+    if (!text.isEmpty() && QGuiApplication::clipboard())
+        QGuiApplication::clipboard()->setText(text);
+}
+
+void ShellController::contextOpenImageNewTab()
+{
+    const QString url = m_contextMenuInfo.value(QStringLiteral("imageUri")).toString();
+    closeContextMenu();
+    if (!url.isEmpty())
+        newTab(url);
+}
+
+void ShellController::contextCopyImageUrl()
+{
+    const QString url = m_contextMenuInfo.value(QStringLiteral("imageUri")).toString();
+    closeContextMenu();
+    if (!url.isEmpty() && QGuiApplication::clipboard())
+        QGuiApplication::clipboard()->setText(url);
+}
+
+void ShellController::contextSaveImage()
+{
+    const QString url = m_contextMenuInfo.value(QStringLiteral("imageUri")).toString();
+    closeContextMenu();
+    WebView2Engine *e = activeEngine();
+    if (url.isEmpty() || !e)
+        return;
+    // Build safely: the JSON array's first element is the quoted URL.
+    const QString escapedUrl = QJsonDocument(QJsonArray{url}).toJson(QJsonDocument::Compact);
+    // Strip brackets to get the JSON string literal.
+    const QString quoted = escapedUrl.mid(1, escapedUrl.size() - 2);
+    e->executeScript(QStringLiteral(
+        "(function(){var a=document.createElement('a');a.href=%1;a.download='';"
+        "document.body.appendChild(a);a.click();setTimeout(function(){a.remove();},0);"
+        "return 'ok';})()").arg(quoted),
+        nullptr);
+}
+
+void ShellController::contextEdit(const QString &command)
+{
+    closeContextMenu();
+    if (WebView2Engine *e = activeEngine())
+        e->editingCommand(command);
+}
+
+void ShellController::contextPrint()
+{
+    closeContextMenu();
+    printPage();
+}
+
+void ShellController::contextViewSource()
+{
+    closeContextMenu();
+    viewSource();
+}
+
+void ShellController::contextOpenInEdge()
+{
+    const QString pageUri = m_contextMenuInfo.value(QStringLiteral("pageUri")).toString();
+    closeContextMenu();
+    openInEdge(pageUri);
+}
+
+void ShellController::contextBack()
+{
+    closeContextMenu();
+    goBack();
+}
+
+void ShellController::contextForward()
+{
+    closeContextMenu();
+    goForward();
+}
+
+void ShellController::contextReload()
+{
+    closeContextMenu();
+    reload();
 }
 
 // ---------------------------------------------------------------------------
@@ -1232,6 +2153,7 @@ void ShellController::loadSettings()
     m_reducedMotion = m_settings->value(QStringLiteral("motion.reduced"), false).toBool();
     m_showBookmarksBar = m_settings->value(QStringLiteral("browser.bookmarksBar"), true).toBool();
     m_devToolsEnabled = m_settings->value(QStringLiteral("browser.devTools"), true).toBool();
+    m_restoreSession = m_settings->value(QStringLiteral("browser.restoreSession"), true).toBool();
     m_searchEngine = m_settings->value(QStringLiteral("browser.searchEngine"), QStringLiteral("bing")).toString();
     m_downloadDir = m_settings->value(QStringLiteral("browser.downloadDir"), defaultDownloadDir()).toString();
     if (m_downloadDir.isEmpty())
@@ -1274,6 +2196,11 @@ bool ShellController::showBookmarksBar() const
 bool ShellController::devToolsEnabled() const
 {
     return m_devToolsEnabled;
+}
+
+bool ShellController::restoreSession() const
+{
+    return m_restoreSession;
 }
 
 QString ShellController::downloadDir() const
@@ -1331,6 +2258,15 @@ void ShellController::setDevToolsEnabled(bool on)
     emit settingsChanged();
 }
 
+void ShellController::setRestoreSession(bool on)
+{
+    if (m_restoreSession == on)
+        return;
+    m_restoreSession = on;
+    saveSetting(QStringLiteral("browser.restoreSession"), on);
+    emit settingsChanged();
+}
+
 // ---------------------------------------------------------------------------
 // Context menu
 // ---------------------------------------------------------------------------
@@ -1375,6 +2311,7 @@ bool ShellController::handleVirtualKey(int vk, int modifiers)
         case VK_RIGHT: key = Qt::Key_Right; break;
         case VK_TAB: key = Qt::Key_Tab; break;
         case VK_ESCAPE: key = Qt::Key_Escape; break;
+        case VK_F3: key = Qt::Key_F3; break;
         case VK_F5: key = Qt::Key_F5; break;
         case VK_F11: key = Qt::Key_F11; break;
         case VK_F12: key = Qt::Key_F12; break;
@@ -1403,6 +2340,36 @@ bool ShellController::processShortcut(int key, int modifiers)
     }
     if (ctrl && !alt && key == Qt::Key_W) {
         closeTab(m_activeIndex);
+        return true;
+    }
+    if (ctrl && !shift && !alt && key == Qt::Key_N) {
+        newWindow();
+        return true;
+    }
+    if (ctrl && !shift && !alt && key == Qt::Key_F) {
+        openFind();
+        return true;
+    }
+    if (ctrl && !alt && key == Qt::Key_G) {
+        if (shift)
+            findPrev();
+        else
+            findNext();
+        return true;
+    }
+    if (!ctrl && !alt && key == Qt::Key_F3) {
+        if (shift)
+            findPrev();
+        else
+            findNext();
+        return true;
+    }
+    if (ctrl && !shift && !alt && key == Qt::Key_P) {
+        printPage();
+        return true;
+    }
+    if (ctrl && !shift && !alt && key == Qt::Key_U) {
+        viewSource();
         return true;
     }
     if (ctrl && !alt && (key == Qt::Key_Tab || key == Qt::Key_Backtab)) {
@@ -1482,8 +2449,20 @@ bool ShellController::processShortcut(int key, int modifiers)
             closeContextMenu();
             return true;
         }
+        if (m_externalDialogVisible) {
+            respondExternal(false, false);
+            return true;
+        }
+        if (m_permissionVisible) {
+            respondPermission(0);
+            return true;
+        }
         if (m_bookmarkDialogVisible) {
             closeBookmarkDialog();
+            return true;
+        }
+        if (m_findVisible) {
+            closeFind();
             return true;
         }
         if (m_fullScreen) {
@@ -1551,6 +2530,8 @@ QVariantList ShellController::tabs() const
         m.insert(QStringLiteral("loading"), t.loading);
         m.insert(QStringLiteral("internal"), t.internal);
         m.insert(QStringLiteral("active"), i == m_activeIndex);
+        m.insert(QStringLiteral("suspended"), t.suspended);
+        m.insert(QStringLiteral("error"), t.internal == QLatin1String("error"));
         m.insert(QStringLiteral("letter"), tabLetter(title, t.url, t.internal));
         out.append(m);
     }
@@ -1910,4 +2891,253 @@ void ShellController::finishAndQuit()
     m_finished = true;
     shutdown();
     QTimer::singleShot(350, qApp, []() { QCoreApplication::quit(); });
+}
+
+// ---------------------------------------------------------------------------
+// Session restore / window close / tabs probe (M2)
+// ---------------------------------------------------------------------------
+
+void ShellController::scheduleSessionSave()
+{
+    if (m_sessionSavePending || m_closing || m_finished || m_shutdown)
+        return;
+    m_sessionSavePending = true;
+    QTimer::singleShot(800, this, [this]() {
+        m_sessionSavePending = false;
+        if (!m_closing && !m_finished && !m_shutdown)
+            writeSessionFile(false, nullptr);
+    });
+}
+
+void ShellController::writeSessionFile(bool clean, ShellController *includeClosing)
+{
+    auto isProbeWindow = [](ShellController *sc) {
+        return !sc->m_options.compatProbeFile.isEmpty() || !sc->m_options.probeFile.isEmpty()
+            || !sc->m_options.tabsProbeFile.isEmpty() || !sc->m_options.evalFile.isEmpty()
+            || !sc->m_options.routeProbeFile.isEmpty() || sc->m_options.downloadTest;
+    };
+
+    QVector<ShellController *> windows;
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (w && !isProbeWindow(w) && w->m_restoreSession)
+            windows.append(w);
+    }
+    if (includeClosing && !isProbeWindow(includeClosing) && includeClosing->m_restoreSession
+        && !windows.contains(includeClosing))
+        windows.append(includeClosing);
+    if (windows.isEmpty())
+        return;
+    const QString configDir = windows.first()->m_options.configDir;
+
+    QJsonArray windowArray;
+    for (ShellController *sc : windows) {
+        QJsonArray tabs;
+        int activeOut = -1;
+        for (int i = 0; i < sc->m_tabs.size(); ++i) {
+            const Tab &t = sc->m_tabs.at(i);
+            QJsonObject to;
+            if (t.internal.isEmpty() && !t.url.isEmpty() && t.url != QLatin1String("about:blank")) {
+                to.insert(QStringLiteral("url"), t.url);
+                to.insert(QStringLiteral("title"), t.title);
+            } else if (t.internal == QLatin1String("newtab")) {
+                to.insert(QStringLiteral("internal"), QStringLiteral("newtab"));
+            } else if (t.internal == QLatin1String("error") && !t.errorUrl.isEmpty()) {
+                to.insert(QStringLiteral("url"), t.errorUrl);
+                to.insert(QStringLiteral("title"), titleForUrl(t.errorUrl));
+            } else {
+                continue;
+            }
+            if (i == sc->m_activeIndex)
+                activeOut = tabs.size();
+            tabs.append(to);
+        }
+        if (tabs.isEmpty()) {
+            QJsonObject to;
+            to.insert(QStringLiteral("internal"), QStringLiteral("newtab"));
+            tabs.append(to);
+            activeOut = 0;
+        }
+        if (activeOut < 0)
+            activeOut = 0;
+
+        QJsonObject wo;
+        QRect g;
+        bool maximized = false;
+        if (sc->m_window) {
+            maximized = (sc->m_window->windowStates() & Qt::WindowMaximized) != 0;
+            g = maximized && sc->m_normalGeometry.isValid() ? sc->m_normalGeometry
+                                                            : sc->m_window->geometry();
+        }
+        wo.insert(QStringLiteral("geometry"),
+                  QJsonArray{g.x(), g.y(), g.width(), g.height()});
+        wo.insert(QStringLiteral("maximized"), maximized);
+        wo.insert(QStringLiteral("tabs"), tabs);
+        wo.insert(QStringLiteral("active"), activeOut);
+        windowArray.append(wo);
+    }
+
+    QJsonObject root;
+    root.insert(QStringLiteral("clean"), clean);
+    root.insert(QStringLiteral("timestamp"),
+                QDateTime::currentDateTime().toString(Qt::ISODate));
+    root.insert(QStringLiteral("windows"), windowArray);
+
+    QDir().mkpath(configDir);
+    QFile f(sessionFilePath(configDir));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+bool ShellController::loadSessionInto(LaunchOptions *forFirst, QVector<QJsonObject> *otherWindows)
+{
+    QFile f(sessionFilePath(m_options.configDir));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    const QJsonArray windows = root.value(QStringLiteral("windows")).toArray();
+    if (windows.isEmpty())
+        return false;
+
+    auto urlsFromWindow = [](const QJsonObject &w) {
+        QStringList urls;
+        for (const QJsonValue &v : w.value(QStringLiteral("tabs")).toArray()) {
+            const QJsonObject t = v.toObject();
+            const QString u = t.value(QStringLiteral("url")).toString();
+            if (!u.isEmpty())
+                urls.append(u);
+            else if (t.value(QStringLiteral("internal")).toString() == QLatin1String("newtab"))
+                urls.append(QStringLiteral("tenderbrowser://newtab"));
+        }
+        if (urls.isEmpty())
+            urls.append(QStringLiteral("tenderbrowser://newtab"));
+        return urls;
+    };
+
+    const QJsonObject first = windows.at(0).toObject();
+    forFirst->restoreUrls = urlsFromWindow(first);
+    forFirst->restoreActiveIndex = first.value(QStringLiteral("active")).toInt();
+    const QJsonArray g = first.value(QStringLiteral("geometry")).toArray();
+    if (g.size() == 4) {
+        forFirst->restoreGeometry = QRect(g[0].toInt(), g[1].toInt(), g[2].toInt(), g[3].toInt());
+        forFirst->hasRestoreGeometry = true;
+        forFirst->restoreMaximized = first.value(QStringLiteral("maximized")).toBool();
+    }
+    for (int i = 1; i < windows.size(); ++i)
+        otherWindows->append(windows.at(i).toObject());
+    return true;
+}
+
+void ShellController::applyRestoredTabs(const QStringList &urls, int activeIndex)
+{
+    m_tabs.clear();
+    for (const QString &url : urls) {
+        Tab t;
+        t.id = m_nextTabId++;
+        const QString page = tb::internalPageFromUrl(url);
+        if (url.isEmpty() || page == QLatin1String("newtab")) {
+            t.internal = QStringLiteral("newtab");
+            t.title = pageTitle(t.internal);
+        } else if (page == QLatin1String("settings") || page == QLatin1String("downloads")) {
+            t.internal = page;
+            t.url = url;
+            t.title = pageTitle(page);
+        } else {
+            t.url = url;
+            t.title = titleForUrl(url);
+        }
+        m_tabs.append(t);
+    }
+    if (m_tabs.isEmpty()) {
+        Tab t;
+        t.id = m_nextTabId++;
+        t.internal = QStringLiteral("newtab");
+        t.title = pageTitle(t.internal);
+        m_tabs.append(t);
+    }
+    m_activeIndex = qBound(0, activeIndex, m_tabs.size() - 1);
+    activateTab(m_tabs[m_activeIndex]);
+    updateVisibility();
+    applyBounds();
+    syncActive(true);
+}
+
+void ShellController::saveWindowGeometry()
+{
+    if (m_isChild || !m_window || !m_settings)
+        return;
+    const bool maximized = (m_window->windowStates() & Qt::WindowMaximized) != 0;
+    const QRect g = maximized && m_normalGeometry.isValid() ? m_normalGeometry
+                                                            : m_window->geometry();
+    m_settings->setValue(QStringLiteral("window.geometry"),
+                         QStringLiteral("%1,%2,%3,%4").arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height()));
+    m_settings->setValue(QStringLiteral("window.maximized"), maximized);
+    m_settings->sync();
+}
+
+void ShellController::onWindowClosing()
+{
+    if (m_closing)
+        return;
+    m_closing = true;
+    saveWindowGeometry();
+    g_windows.removeAll(this);
+    if (!g_windows.isEmpty()) {
+        writeSessionFile(false, nullptr);
+    } else {
+        writeSessionFile(true, this);
+    }
+    shutdown();
+}
+
+void ShellController::runTabsProbe()
+{
+    QJsonObject report;
+    report.insert(QStringLiteral("timestamp"),
+                  QDateTime::currentDateTime().toString(Qt::ISODate));
+    if (m_window) {
+        const QRect g = m_window->geometry();
+        report.insert(QStringLiteral("window"),
+                      QJsonArray{g.x(), g.y(), g.width(), g.height()});
+        report.insert(QStringLiteral("maximized"),
+                      (m_window->windowStates() & Qt::WindowMaximized) != 0);
+    }
+    QJsonArray array;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const Tab &t = m_tabs.at(i);
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), t.id);
+        o.insert(QStringLiteral("url"), t.url);
+        o.insert(QStringLiteral("title"), t.title);
+        o.insert(QStringLiteral("internal"), t.internal);
+        o.insert(QStringLiteral("errorCode"), t.errorCode);
+        o.insert(QStringLiteral("errorUrl"), t.errorUrl);
+        o.insert(QStringLiteral("errorIsProxy"), t.errorProxy);
+        o.insert(QStringLiteral("errorCrashed"), t.errorCrashed);
+        o.insert(QStringLiteral("navEvents"), QJsonArray::fromStringList(t.navEvents));
+        o.insert(QStringLiteral("active"), i == m_activeIndex);
+        o.insert(QStringLiteral("loading"), t.loading);
+        o.insert(QStringLiteral("canGoBack"), t.canGoBack);
+        o.insert(QStringLiteral("canGoForward"), t.canGoForward);
+        o.insert(QStringLiteral("hasEngine"), t.engine != nullptr);
+        o.insert(QStringLiteral("engineReady"), t.engine && t.engine->isReady());
+        o.insert(QStringLiteral("suspended"), t.engine && t.engine->isSuspended());
+        o.insert(QStringLiteral("playingAudio"), t.engine && t.engine->isPlayingAudio());
+        o.insert(QStringLiteral("visible"),
+                 t.engine && (i == m_activeIndex) && t.internal.isEmpty());
+        array.append(o);
+    }
+    report.insert(QStringLiteral("tabs"), array);
+    report.insert(QStringLiteral("activeTab"), m_activeIndex);
+    report.insert(QStringLiteral("statusText"), m_statusText);
+    report.insert(QStringLiteral("findVisible"), m_findVisible);
+    QJsonArray windows;
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (w && w->m_window) {
+            const QRect g = w->m_window->geometry();
+            windows.append(QJsonArray{g.x(), g.y(), g.width(), g.height()});
+        }
+    }
+    report.insert(QStringLiteral("openWindows"), windows);
+    writeJson(m_options.tabsProbeFile, report);
+    finishAndQuit();
 }

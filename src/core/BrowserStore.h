@@ -45,6 +45,10 @@ public:
     qreal zoomForHost(const QString &host) const;
     void setZoomForHost(const QString &host, qreal factor);
 
+    // Site permissions: decision 0 = none, 1 = allow, 2 = deny.
+    int permissionDecision(const QString &origin, int kind) const;
+    void setPermissionDecision(const QString &origin, int kind, int decision);
+
 private:
     bool exec(const QString &sql);
     QString m_connectionName;

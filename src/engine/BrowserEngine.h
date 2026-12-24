@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonObject>
 #include <QObject>
 #include <QRect>
 #include <QString>
@@ -21,6 +22,9 @@ public:
     virtual void setBounds(const QRect &physicalBounds, qreal dpr) = 0;
     virtual void setVisible(bool visible) = 0;
     virtual bool isReady() const = 0;
+    virtual bool isSuspended() const = 0;
+    virtual bool isPlayingAudio() const = 0;
+    virtual void setSuspendDelayMs(int ms) = 0;
     virtual void navigate(const QString &url) = 0;
     virtual void back() = 0;
     virtual void forward() = 0;
@@ -29,12 +33,22 @@ public:
     virtual void setZoom(qreal factor) = 0;
     virtual qreal zoom() const = 0;
     virtual void openDevTools() = 0;
+    virtual void print() = 0;
+    virtual void findText(const QString &text, bool forward, bool matchCase) = 0;
+    virtual void stopFind() = 0;
+    // View-source: main document source via CDP ResourceContent; falls back
+    // to outerHTML when CDP is unavailable.
+    virtual void fetchSource(std::function<void(const QString &source, bool ok)> callback) = 0;
+    // Selection/clipboard editing commands for the context menu.
+    virtual void editingCommand(const QString &command) = 0;
     // rawResult is the JSON text WebView2 returns for the script's value.
     virtual void executeScript(const QString &script,
                                std::function<void(const QString &rawResult, bool ok)> callback) = 0;
     // Left click at viewport CSS coordinates through CDP (counts as a real
     // user gesture for fullscreen/autoplay, unlike a synthetic DOM click).
     virtual void clickAt(double x, double y, std::function<void(bool ok)> callback) = 0;
+    // Resolve a pending permission request; allow=false denies.
+    virtual void resolvePermission(int requestId, bool allow) = 0;
     virtual void close() = 0;
 
 signals:
@@ -47,7 +61,13 @@ signals:
     void failed(const QString &message);
     void zoomChanged(qreal factor);
     void fullScreenChanged(bool fullScreen);
-    void newWindowRequested(const QString &url, bool userInitiated);
-    void contextMenuRequested(int x, int y, bool editable, bool hasSelection,
-                              const QString &linkUri);
+    void newWindowRequested(const QString &url, bool userInitiated, bool prefersWindow);
+    // x, y are viewport CSS coordinates; the rest describes the hit target.
+    void contextMenuRequested(const QJsonObject &info);
+    void permissionRequested(int requestId, const QString &uri, int kind, bool userInitiated);
+    void externalProtocolRequested(const QString &url, const QString &scheme);
+    void processFailed(int kind);
+    void findResultChanged(int matchCount, int activeIndex);
+    void suspendedChanged(bool suspended);
+    void audioPlayingChanged(bool playing);
 };

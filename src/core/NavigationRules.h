@@ -1,0 +1,34 @@
+#pragma once
+
+#include <QString>
+
+// Pure helpers for navigation decisions, error pages, permissions and
+// external protocols. Kept engine-agnostic so they can be unit tested.
+namespace tb {
+
+struct ErrorInfo {
+    QString title;
+    QString detail;
+    bool proxyHint = false;
+};
+
+// Schemes the engine handles natively (never delegated to an external app).
+bool isHandledScheme(const QString &scheme);
+// Any non-empty scheme that is not handled natively (mailto:, magnet:, ...).
+bool isExternalScheme(const QString &scheme);
+// WebView2 web error status codes (mirrors COREWEBVIEW2_WEB_ERROR_STATUS).
+// 14 = OPERATION_CANCELED (user stop / download / external protocol): no error page.
+bool shouldShowErrorPage(int webErrorStatus);
+ErrorInfo errorInfoForStatus(int webErrorStatus);
+
+// Permission kinds (mirrors COREWEBVIEW2_PERMISSION_KIND).
+// Kinds we prompt the user for; the rest keep WebView2's default behaviour.
+bool shouldPromptPermission(int kind);
+QString permissionKindName(int kind);
+QString permissionDescription(int kind);
+QString permissionOrigin(const QString &uri);
+
+QString externalSchemeName(const QString &scheme);
+bool isSafeExternalUrl(const QString &url);
+
+} // namespace tb

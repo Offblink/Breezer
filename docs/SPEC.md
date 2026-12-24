@@ -1,7 +1,7 @@
 # Tender 浏览器（TenderBrowser）SPEC
 
 - 日期：2026-12-24
-- 状态：设计定稿 v0.1；**M0-a/M0-b 已于 2026-12-24 跑通，G1–G5 通过**（证据见 `docs/HANDOFF.md` 与 `docs/shots/m0-*`）；下一步 M1
+- 状态：设计定稿 v0.1；**M0-a/M0-b 已于 2026-12-24 跑通，G1–G5 通过**；**M1 简化版与 M2 引擎功能已落地并验证**（证据见 `docs/HANDOFF.md` §6/§7 与 `docs/shots/m1-*`、`docs/shots/m2-*`）；下一步 M3
 - 项目名 / 可执行文件：`TenderBrowser` / `TenderBrowser.exe`
 - 仓库落点：`C:\Users\37549\Desktop\Vibe Coding\useful\TenderBrowser\`
 - QML 模块：`TenderBrowser`；单实例键：`TenderBrowser.SingleInstance`

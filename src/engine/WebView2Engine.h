@@ -25,6 +25,9 @@ public:
     void setBounds(const QRect &physicalBounds, qreal dpr) override;
     void setVisible(bool visible) override;
     bool isReady() const override;
+    bool isSuspended() const override;
+    bool isPlayingAudio() const override;
+    void setSuspendDelayMs(int ms) override;
     void navigate(const QString &url) override;
     void back() override;
     void forward() override;
@@ -33,9 +36,15 @@ public:
     void setZoom(qreal factor) override;
     qreal zoom() const override;
     void openDevTools() override;
+    void print() override;
+    void findText(const QString &text, bool forward, bool matchCase) override;
+    void stopFind() override;
+    void fetchSource(std::function<void(const QString &source, bool ok)> callback) override;
+    void editingCommand(const QString &command) override;
     void executeScript(const QString &script,
                        std::function<void(const QString &rawResult, bool ok)> callback) override;
     void clickAt(double x, double y, std::function<void(bool ok)> callback) override;
+    void resolvePermission(int requestId, bool allow) override;
     void close() override;
 
     // Destination directory for intercepted downloads. Empty = do not

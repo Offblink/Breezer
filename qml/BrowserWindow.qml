@@ -25,10 +25,13 @@ Window {
     readonly property bool showChrome: !fullScreenMode
     readonly property int tabStripHeight: 44
     readonly property int toolbarHeight: 52
+    readonly property int findBarHeight: 44
     readonly property int bookmarkBarHeight: 34
+    readonly property bool findBarVisible: showChrome && browser && browser.findVisible
     readonly property bool barVisible: showChrome && browser.bookmarksBarVisible
     readonly property int chromeHeight: showChrome
-        ? tabStripHeight + toolbarHeight + (barVisible ? bookmarkBarHeight : 0)
+        ? tabStripHeight + toolbarHeight + (findBarVisible ? findBarHeight : 0)
+          + (barVisible ? bookmarkBarHeight : 0)
         : 0
     readonly property string internalPage: browser ? browser.internalPage : ""
     readonly property bool reduced: browser ? browser.reducedMotion : false
@@ -100,6 +103,22 @@ Window {
             anchors.right: parent.right
             anchors.top: parent.top
             height: win.tabStripHeight
+            property int dragIndex: -1
+            property int dropIndex: -1
+            property bool dragging: false
+            property real pressX: 0
+            property real pressGlobalY: 0
+
+            WheelHandler {
+                acceptedDevices: PointerDevice.Mouse
+                onWheel: (event) => {
+                    if (event.angleDelta.y === 0)
+                        return
+                    var n = browser ? browser.tabs.length : 0
+                    if (n > 1)
+                        browser.selectTab((browser.activeTabIndex + (event.angleDelta.y < 0 ? 1 : -1) + n) % n)
+                }
+            }
 
             MouseArea {
                 anchors.fill: parent
@@ -133,6 +152,11 @@ Window {
                         color: modelData.active ? Expressive.surfaceContainerHigh
                              : (tabMouse.containsMouse ? Expressive.hover : "transparent")
                         clip: true
+                        opacity: tabStrip.dragging && tabStrip.dragIndex === index ? 0.6 : 1.0
+                        scale: tabStrip.dragging && tabStrip.dragIndex === index ? 0.98 : 1.0
+                        border.width: tabStrip.dragging && tabStrip.dropIndex === index
+                            && tabStrip.dragIndex !== index ? 2 : 0
+                        border.color: Expressive.primary
 
                         Rectangle {
                             width: 16
@@ -221,11 +245,59 @@ Window {
                             anchors.fill: parent
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+
+                            function dropTarget(globalPos) {
+                                var p = tabRow.mapFromGlobal(globalPos.x, globalPos.y)
+                                var w = 168 + tabRow.spacing
+                                var n = browser.tabs.length
+                                return Math.max(0, Math.min(n - 1, Math.floor((p.x - 8) / w)))
+                            }
+
+                            onPressed: (mouse) => {
+                                if (mouse.button !== Qt.LeftButton)
+                                    return
+                                var gp = tabItem.mapToGlobal(mouse.x, mouse.y)
+                                tabStrip.dragIndex = index
+                                tabStrip.dropIndex = index
+                                tabStrip.dragging = false
+                                tabStrip.pressX = mouse.x
+                                tabStrip.pressGlobalY = gp.y
+                            }
+                            onPositionChanged: (mouse) => {
+                                if (tabStrip.dragIndex !== index || (mouse.buttons & Qt.LeftButton) === 0)
+                                    return
+                                if (!tabStrip.dragging && Math.abs(mouse.x - tabStrip.pressX) > 8)
+                                    tabStrip.dragging = true
+                                if (tabStrip.dragging) {
+                                    var gp = tabItem.mapToGlobal(mouse.x, mouse.y)
+                                    tabStrip.dropIndex = dropTarget(gp)
+                                }
+                            }
+                            onReleased: (mouse) => {
+                                if (mouse.button !== Qt.LeftButton || tabStrip.dragIndex !== index)
+                                    return
+                                var wasDragging = tabStrip.dragging
+                                var target = tabStrip.dropIndex
+                                var gp = tabItem.mapToGlobal(mouse.x, mouse.y)
+                                var stripBottom = tabStrip.mapToGlobal(0, tabStrip.height).y
+                                tabStrip.dragging = false
+                                tabStrip.dragIndex = -1
+                                tabStrip.dropIndex = -1
+                                if (!wasDragging) {
+                                    browser.selectTab(index)
+                                    return
+                                }
+                                var outside = gp.y > stripBottom + 40 || gp.x < win.x - 4
+                                    || gp.x > win.x + win.width + 4 || gp.y > win.y + win.height
+                                if (outside) {
+                                    browser.detachTab(index, gp.x, gp.y)
+                                } else if (target >= 0 && target !== index) {
+                                    browser.moveTab(index, target)
+                                }
+                            }
                             onClicked: (mouse) => {
                                 if (mouse.button === Qt.MiddleButton)
                                     browser.closeTab(index)
-                                else
-                                    browser.selectTab(index)
                             }
                         }
                     }
@@ -443,13 +515,135 @@ Window {
             }
         }
 
+        // ---- find bar (44, layout-in) ----
+        Rectangle {
+            id: findBar
+            objectName: "findBar"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: toolbar.bottom
+            height: win.findBarHeight
+            visible: win.findBarVisible
+            color: Expressive.surfaceContainer
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: Expressive.outlineVariant
+            }
+
+            Row {
+                anchors.left: parent.left
+                anchors.leftMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                Rectangle {
+                    width: 280
+                    height: 32
+                    radius: Expressive.shapeSm
+                    color: Expressive.surfaceContainerHigh
+                    border.width: findInput.activeFocus ? 2 : 1
+                    border.color: findInput.activeFocus ? Expressive.primary
+                        : (browser && browser.findQuery.length > 0 && browser.findMatchCount === 0
+                           ? Expressive.error : Expressive.outlineVariant)
+
+                    TextInput {
+                        id: findInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Expressive.content
+                        selectionColor: Expressive.primaryContainer
+                        selectedTextColor: Expressive.contentPrimaryContainer
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 13
+                        clip: true
+                        onTextEdited: {
+                            findDebounce.restart()
+                        }
+                        Keys.onReturnPressed: (event) => {
+                            findDebounce.stop()
+                            browser.setFindQuery(text)
+                            if (event.modifiers & Qt.ShiftModifier)
+                                browser.findPrev()
+                            else
+                                browser.findNext()
+                            event.accepted = true
+                        }
+                        Keys.onEscapePressed: {
+                            browser.closeFind()
+                        }
+                    }
+                    Timer {
+                        id: findDebounce
+                        interval: 150
+                        repeat: false
+                        onTriggered: browser.setFindQuery(findInput.text)
+                    }
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: findInput.text.length === 0
+                        text: "在页面中查找"
+                        color: Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 13
+                    }
+                }
+
+                Text {
+                    width: 64
+                    horizontalAlignment: Text.AlignHCenter
+                    text: browser && browser.findQuery.length > 0
+                        ? (browser.findMatchCount > 0
+                           ? (browser.findActiveIndex + 1) + "/" + browser.findMatchCount
+                           : "无结果")
+                        : ""
+                    color: browser && browser.findQuery.length > 0 && browser.findMatchCount === 0
+                        ? Expressive.error : Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                }
+
+                Rectangle {
+                    width: 32
+                    height: 32
+                    radius: Expressive.shapeMd
+                    color: caseMouse.containsMouse ? Expressive.hover : "transparent"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "Aa"
+                        color: browser && browser.findMatchCase ? Expressive.primary : Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: caseMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: browser.setFindMatchCase(!browser.findMatchCase)
+                    }
+                }
+
+                FindNavButton { glyph: "\uE70E"; onClicked: browser.findPrev() }
+                FindNavButton { glyph: "\uE70D"; onClicked: browser.findNext() }
+                FindNavButton { glyph: "\uE8BB"; onClicked: browser.closeFind() }
+            }
+        }
+
         // ---- bookmarks bar (34) ----
         Rectangle {
             id: bookmarkBar
             objectName: "bookmarkBar"
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: toolbar.bottom
+            anchors.top: findBar.visible ? findBar.bottom : toolbar.bottom
             height: win.bookmarkBarHeight
             visible: win.barVisible
             color: Expressive.surfaceContainer
@@ -539,6 +733,8 @@ Window {
             sourceComponent: win.internalPage === "newtab" ? newTabComp
                 : win.internalPage === "settings" ? settingsComp
                 : win.internalPage === "downloads" ? downloadsComp
+                : win.internalPage === "error" ? errorComp
+                : win.internalPage === "view-source" ? viewSourceComp
                 : null
         }
     }
@@ -546,6 +742,8 @@ Window {
     Component { id: newTabComp; NewTabPage {} }
     Component { id: settingsComp; SettingsPage {} }
     Component { id: downloadsComp; DownloadsPage {} }
+    Component { id: errorComp; ErrorPage {} }
+    Component { id: viewSourceComp; ViewSourcePage {} }
 
     // ---- main menu (separate popup window) ----
     Window {
@@ -633,6 +831,66 @@ Window {
                     color: Expressive.outlineVariant
                 }
 
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE710"
+                    text: "新标签页"
+                    shortcut: "Ctrl+T"
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.newTab("")
+                    }
+                }
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE8A7"
+                    text: "新窗口"
+                    shortcut: "Ctrl+N"
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.newWindow("")
+                    }
+                }
+                Rectangle {
+                    width: menuCol.width - 12
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE749"
+                    text: "打印…"
+                    shortcut: "Ctrl+P"
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.printPage()
+                    }
+                }
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE943"
+                    text: "查看网页源代码"
+                    shortcut: "Ctrl+U"
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.viewSource()
+                    }
+                }
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE774"
+                    text: "用 Edge 打开"
+                    shortcut: ""
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.openInEdge("")
+                    }
+                }
+                Rectangle {
+                    width: menuCol.width - 12
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
                 MenuRow {
                     width: menuCol.width - 12
                     glyph: "\uE896"
@@ -743,8 +1001,15 @@ Window {
         visible: browser ? browser.contextMenuVisible : false
         x: browser ? browser.contextMenuX : 0
         y: browser ? browser.contextMenuY : 0
-        width: 170
+        width: 260
         height: ctxCol.implicitHeight + 12
+        property var ci: browser ? browser.contextMenuInfo : ({})
+        property string linkUri: ci["linkUri"] || ""
+        property string imageUri: ci["imageUri"] || ""
+        property bool hasSelection: !!ci["hasSelection"]
+        property bool editable: !!ci["editable"]
+        property bool canBack: !!ci["canGoBack"]
+        property bool canForward: !!ci["canGoForward"]
 
         onVisibleChanged: {
             if (!visible && browser && browser.contextMenuVisible)
@@ -767,12 +1032,149 @@ Window {
                 spacing: 2
 
                 MenuRow {
+                    visible: contextMenu.linkUri.length > 0
+                    width: ctxCol.width - 12
+                    text: "在新标签页中打开链接"
+                    onClicked: browser.contextOpenLinkNewTab()
+                }
+                MenuRow {
+                    visible: contextMenu.linkUri.length > 0
+                    width: ctxCol.width - 12
+                    text: "在新窗口中打开链接"
+                    onClicked: browser.contextOpenLinkNewWindow()
+                }
+                MenuRow {
+                    visible: contextMenu.linkUri.length > 0
+                    width: ctxCol.width - 12
+                    text: "复制链接地址"
+                    onClicked: browser.contextCopyLink()
+                }
+                MenuRow {
+                    visible: contextMenu.linkUri.length > 0
+                    width: ctxCol.width - 12
+                    text: "复制链接文字"
+                    onClicked: browser.contextCopyLinkText()
+                }
+                Rectangle {
+                    visible: contextMenu.linkUri.length > 0
+                    width: ctxCol.width - 12
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
+                MenuRow {
+                    visible: contextMenu.imageUri.length > 0
+                    width: ctxCol.width - 12
+                    text: "在新标签页中打开图片"
+                    onClicked: browser.contextOpenImageNewTab()
+                }
+                MenuRow {
+                    visible: contextMenu.imageUri.length > 0
+                    width: ctxCol.width - 12
+                    text: "图片另存为…"
+                    onClicked: browser.contextSaveImage()
+                }
+                MenuRow {
+                    visible: contextMenu.imageUri.length > 0
+                    width: ctxCol.width - 12
+                    text: "复制图片地址"
+                    onClicked: browser.contextCopyImageUrl()
+                }
+                Rectangle {
+                    visible: contextMenu.imageUri.length > 0
+                    width: ctxCol.width - 12
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
+                MenuRow {
+                    visible: contextMenu.editable || contextMenu.hasSelection
+                    width: ctxCol.width - 12
+                    text: "剪切"
+                    shortcut: "Ctrl+X"
+                    itemEnabled: contextMenu.editable
+                    onClicked: browser.contextEdit("cut")
+                }
+                MenuRow {
+                    visible: contextMenu.editable || contextMenu.hasSelection
+                    width: ctxCol.width - 12
+                    text: "复制"
+                    shortcut: "Ctrl+C"
+                    onClicked: browser.contextEdit("copy")
+                }
+                MenuRow {
+                    visible: contextMenu.editable
+                    width: ctxCol.width - 12
+                    text: "粘贴"
+                    shortcut: "Ctrl+V"
+                    onClicked: browser.contextEdit("paste")
+                }
+                MenuRow {
+                    visible: contextMenu.editable
+                    width: ctxCol.width - 12
+                    text: "全选"
+                    shortcut: "Ctrl+A"
+                    onClicked: browser.contextEdit("selectAll")
+                }
+                Rectangle {
+                    visible: contextMenu.editable || contextMenu.hasSelection
+                    width: ctxCol.width - 12
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
+                MenuRow {
+                    width: ctxCol.width - 12
+                    glyph: "\uE72B"
+                    text: "后退"
+                    shortcut: "Alt+←"
+                    itemEnabled: contextMenu.canBack
+                    onClicked: browser.contextBack()
+                }
+                MenuRow {
+                    width: ctxCol.width - 12
+                    glyph: "\uE72A"
+                    text: "前进"
+                    shortcut: "Alt+→"
+                    itemEnabled: contextMenu.canForward
+                    onClicked: browser.contextForward()
+                }
+                MenuRow {
+                    width: ctxCol.width - 12
+                    glyph: "\uE72C"
+                    text: "刷新"
+                    shortcut: "F5"
+                    onClicked: browser.contextReload()
+                }
+                MenuRow {
+                    width: ctxCol.width - 12
+                    glyph: "\uE749"
+                    text: "打印…"
+                    shortcut: "Ctrl+P"
+                    onClicked: browser.contextPrint()
+                }
+                MenuRow {
+                    width: ctxCol.width - 12
+                    glyph: "\uE943"
+                    text: "查看网页源代码"
+                    shortcut: "Ctrl+U"
+                    onClicked: browser.contextViewSource()
+                }
+                MenuRow {
                     width: ctxCol.width - 12
                     glyph: "\uE7C5"
                     text: "检查"
                     shortcut: "F12"
                     itemEnabled: browser ? browser.devToolsEnabled : false
                     onClicked: browser.inspectFromContextMenu()
+                }
+                Rectangle {
+                    width: ctxCol.width - 12
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
+                MenuRow {
+                    width: ctxCol.width - 12
+                    glyph: "\uE774"
+                    text: "用 Edge 打开此页"
+                    onClicked: browser.contextOpenInEdge()
                 }
             }
         }
@@ -1067,9 +1469,255 @@ Window {
         }
     }
 
+    // ---- permission dialog (separate window, 420 wide) ----
+    Window {
+        id: permissionDialog
+        objectName: "permissionDialog"
+        flags: Qt.Dialog | Qt.FramelessWindowHint
+        transientParent: win
+        color: "transparent"
+        width: 420
+        height: permCol.implicitHeight + 48
+        visible: browser ? browser.permissionVisible : false
+        x: win.x + Math.round((win.width - width) / 2)
+        y: win.y + Math.round((win.height - height) / 2) - 20
+
+        onVisibleChanged: {
+            if (visible) {
+                requestActivate()
+                permOnceBtn.forceActiveFocus()
+            }
+        }
+        Keys.onEscapePressed: browser.respondPermission(0)
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeXl
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Column {
+                id: permCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 24
+                spacing: 12
+
+                Text {
+                    text: "允许 " + (browser ? browser.permissionOrigin : "") + " 使用"
+                          + (browser ? browser.permissionKindName : "") + "？"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 16
+                    font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                    width: parent.width
+                }
+                Rectangle {
+                    width: originPermText.implicitWidth + 20
+                    height: 26
+                    radius: Expressive.shapeSm
+                    color: Expressive.surfaceContainerHigh
+                    Text {
+                        id: originPermText
+                        anchors.centerIn: parent
+                        text: browser ? browser.permissionOrigin : ""
+                        color: Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 12
+                    }
+                }
+                Text {
+                    text: browser ? browser.permissionDescription : ""
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 14
+                    wrapMode: Text.Wrap
+                    width: parent.width
+                }
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    layoutDirection: Qt.RightToLeft
+
+                    DialogBtn {
+                        text: "始终允许"
+                        primary: true
+                        onClicked: browser.respondPermission(2)
+                    }
+                    DialogBtn {
+                        id: permOnceBtn
+                        text: "仅此一次"
+                        onClicked: browser.respondPermission(1)
+                    }
+                    DialogBtn {
+                        text: "阻止"
+                        onClicked: browser.respondPermission(0)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- external protocol dialog ----
+    Window {
+        id: externalDialog
+        objectName: "externalDialog"
+        flags: Qt.Dialog | Qt.FramelessWindowHint
+        transientParent: win
+        color: "transparent"
+        width: 420
+        height: extCol.implicitHeight + 48
+        visible: browser ? browser.externalDialogVisible : false
+        x: win.x + Math.round((win.width - width) / 2)
+        y: win.y + Math.round((win.height - height) / 2) - 20
+        property bool remember: false
+
+        onVisibleChanged: {
+            if (visible) {
+                remember = false
+                requestActivate()
+            }
+        }
+        Keys.onEscapePressed: browser.respondExternal(false, false)
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeXl
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Column {
+                id: extCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 24
+                spacing: 12
+
+                Text {
+                    text: "在外部应用中打开" + (browser ? browser.externalSchemeName : "") + "链接？"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 16
+                    font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                    width: parent.width
+                }
+                Rectangle {
+                    width: parent.width
+                    height: 30
+                    radius: Expressive.shapeSm
+                    color: Expressive.surfaceContainerHigh
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: browser ? browser.externalUrl : ""
+                        color: Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 12
+                        elide: Text.ElideMiddle
+                    }
+                }
+                Text {
+                    text: "将交给系统上对应的应用处理：" + (browser ? browser.externalScheme : "")
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                    width: parent.width
+                }
+                Rectangle {
+                    width: rememberText.implicitWidth + 40
+                    height: 30
+                    radius: Expressive.shapeSm
+                    color: "transparent"
+                    Text {
+                        id: rememberText
+                        anchors.left: parent.left
+                        anchors.leftMargin: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: (externalDialog.remember ? "\uE73E" : "\uE739") + " 记住选择"
+                        color: externalDialog.remember ? Expressive.primary : Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 13
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: externalDialog.remember = !externalDialog.remember
+                    }
+                }
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    layoutDirection: Qt.RightToLeft
+
+                    DialogBtn {
+                        text: "打开"
+                        primary: true
+                        onClicked: browser.respondExternal(true, externalDialog.remember)
+                    }
+                    DialogBtn {
+                        text: "取消"
+                        onClicked: browser.respondExternal(false, externalDialog.remember)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- status toast (separate tool window, non-focusable) ----
+    Window {
+        id: statusToast
+        objectName: "statusToast"
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+               | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
+        transientParent: win
+        color: "transparent"
+        width: 360
+        height: 48
+        visible: browser ? browser.statusText.length > 0 : false
+        x: win.x + win.width - width - 16
+        y: win.y + win.height - height - 16
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeLg
+            color: Expressive.surfaceContainerHigh
+            border.width: 1
+            border.color: Expressive.glassBorder
+            Text {
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                text: browser ? browser.statusText : ""
+                color: Expressive.content
+                font.family: Expressive.fontFamily
+                font.pixelSize: 13
+                elide: Text.ElideMiddle
+            }
+        }
+    }
+
     // ---- shortcuts (chrome/QML focus; page focus is handled by the engine) ----
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab("") }
+    Shortcut { sequence: "Ctrl+N"; onActivated: browser.newWindow("") }
     Shortcut { sequence: "Ctrl+W"; onActivated: browser.closeTab(browser.activeTabIndex) }
+    Shortcut { sequence: "Ctrl+F"; onActivated: browser.openFind() }
+    Shortcut { sequence: "Ctrl+G"; onActivated: browser.findNext() }
+    Shortcut { sequence: "Ctrl+Shift+G"; onActivated: browser.findPrev() }
+    Shortcut { sequence: "F3"; onActivated: browser.findNext() }
+    Shortcut { sequence: "Shift+F3"; onActivated: browser.findPrev() }
+    Shortcut { sequence: "Ctrl+P"; onActivated: browser.printPage() }
+    Shortcut { sequence: "Ctrl+U"; onActivated: browser.viewSource() }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: browser.reopenClosedTab() }
     Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.handleShortcutKey(Qt.Key_Tab, Qt.ControlModifier) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.handleShortcutKey(Qt.Key_Backtab, Qt.ControlModifier | Qt.ShiftModifier) }
@@ -1095,6 +1743,14 @@ Window {
         }
         function onFocusOmniboxRequested() {
             win.focusOmnibox()
+        }
+        function onFocusFindRequested() {
+            findInput.forceActiveFocus()
+            findInput.selectAll()
+        }
+        function onFindChanged() {
+            if (browser.findVisible && findInput.text.length === 0)
+                findInput.text = browser.findQuery
         }
     }
 
@@ -1131,6 +1787,57 @@ Window {
     Component.onCompleted: {
         win.reportGeometry()
         omniboxInput.focus = false
+    }
+
+    component FindNavButton: Rectangle {
+        property string glyph: ""
+        signal clicked()
+        width: 32
+        height: 32
+        radius: Expressive.shapeMd
+        color: findNavMouse.containsMouse ? Expressive.hover : "transparent"
+        Text {
+            anchors.centerIn: parent
+            text: parent.glyph
+            color: Expressive.content
+            font.family: "Segoe MDL2 Assets"
+            font.pixelSize: 12
+        }
+        MouseArea {
+            id: findNavMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: parent.clicked()
+        }
+    }
+
+    component DialogBtn: Rectangle {
+        property string text: ""
+        property bool primary: false
+        signal clicked()
+        width: btnText.implicitWidth + 32
+        height: 36
+        radius: Expressive.shapeLg
+        color: primary
+            ? (btnMouse.containsMouse ? Expressive.primary : Expressive.primaryContainer)
+            : (btnMouse.containsMouse ? Expressive.hover : "transparent")
+        border.width: primary ? 0 : 1
+        border.color: Expressive.outlineVariant
+        Text {
+            id: btnText
+            anchors.centerIn: parent
+            text: parent.text
+            color: parent.primary ? Expressive.contentPrimaryContainer : Expressive.content
+            font.family: Expressive.fontFamily
+            font.pixelSize: 13
+            font.weight: parent.primary ? Font.Medium : Font.Normal
+        }
+        MouseArea {
+            id: btnMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: parent.clicked()
+        }
     }
 
     component NavButton: Rectangle {

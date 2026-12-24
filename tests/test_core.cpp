@@ -3,6 +3,7 @@
 
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
+#include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
 #include "core/route/RouteProbeHelpers.h"
@@ -22,6 +23,9 @@ private slots:
     void normalizesOmniboxInput();
     void mapsInternalPages();
     void storesBookmarksAndZoom();
+    void classifiesSchemesAndErrors();
+    void mapsPermissionNames();
+    void storesPermissionDecisions();
 };
 
 void TestCore::normalizesOmniboxInput()
@@ -195,6 +199,54 @@ void TestCore::mapsLogicalToPhysical()
     // Non-positive dpr falls back to 1.0 instead of collapsing bounds.
     QCOMPARE(tb::logicalToPhysical(QRectF(0, 44, 760, 436), 0.0),
              QRect(0, 44, 760, 436));
+}
+
+void TestCore::classifiesSchemesAndErrors()
+{
+    QVERIFY(tb::isHandledScheme(QStringLiteral("https")));
+    QVERIFY(tb::isHandledScheme(QStringLiteral("tenderbrowser")));
+    QVERIFY(!tb::isExternalScheme(QStringLiteral("http")));
+    QVERIFY(tb::isExternalScheme(QStringLiteral("mailto")));
+    QVERIFY(tb::isExternalScheme(QStringLiteral("magnet")));
+    QVERIFY(!tb::isExternalScheme(QString()));
+    QVERIFY(!tb::isSafeExternalUrl(QStringLiteral("file:///C:/Windows/win.ini")));
+    QVERIFY(!tb::isSafeExternalUrl(QStringLiteral("javascript:alert(1)")));
+    QVERIFY(tb::isSafeExternalUrl(QStringLiteral("mailto:test@example.com")));
+
+    // 14 = OPERATION_CANCELED: no error page (stop / download / external protocol).
+    QVERIFY(!tb::shouldShowErrorPage(14));
+    QVERIFY(tb::shouldShowErrorPage(13));
+    QVERIFY(tb::shouldShowErrorPage(9));
+    QCOMPARE(tb::errorInfoForStatus(13).title, QStringLiteral("找不到服务器"));
+    QVERIFY(tb::errorInfoForStatus(9).proxyHint);
+    QCOMPARE(tb::errorInfoForStatus(0).title, QStringLiteral("无法访问此网站"));
+}
+
+void TestCore::mapsPermissionNames()
+{
+    QVERIFY(tb::shouldPromptPermission(2));  // camera
+    QVERIFY(tb::shouldPromptPermission(1));  // microphone
+    QVERIFY(!tb::shouldPromptPermission(9)); // autoplay stays default
+    QCOMPARE(tb::permissionKindName(2), QStringLiteral("摄像头"));
+    QCOMPARE(tb::permissionOrigin(QStringLiteral("https://Example.com:8443/path?q=1")),
+             QStringLiteral("https://example.com:8443"));
+    QCOMPARE(tb::externalSchemeName(QStringLiteral("mailto")), QStringLiteral("邮件"));
+}
+
+void TestCore::storesPermissionDecisions()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    BrowserStore store;
+    QString error;
+    QVERIFY2(store.open(dir.filePath(QStringLiteral("browser.db")), &error), qPrintable(error));
+    QCOMPARE(store.permissionDecision(QStringLiteral("https://example.com"), 2), 0);
+    store.setPermissionDecision(QStringLiteral("https://Example.com"), 2, 1);
+    QCOMPARE(store.permissionDecision(QStringLiteral("https://example.com"), 2), 1);
+    QCOMPARE(store.permissionDecision(QStringLiteral("https://example.com"), 1), 0);
+    store.setPermissionDecision(QStringLiteral("https://example.com"), 2, 0);
+    QCOMPARE(store.permissionDecision(QStringLiteral("https://example.com"), 2), 0);
+    store.close();
 }
 
 QTEST_MAIN(TestCore)

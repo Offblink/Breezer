@@ -22,6 +22,8 @@ set(APP_SOURCES
     src/core/ProbeParse.cpp
     src/core/Omnibox.h
     src/core/Omnibox.cpp
+    src/core/NavigationRules.h
+    src/core/NavigationRules.cpp
     src/core/BrowserStore.h
     src/core/BrowserStore.cpp
     src/core/route/RouteProbeHelpers.h
@@ -49,6 +51,8 @@ qt_add_qml_module(TenderBrowser
         qml/NewTabPage.qml
         qml/SettingsPage.qml
         qml/DownloadsPage.qml
+        qml/ErrorPage.qml
+        qml/ViewSourcePage.qml
     SOURCES ${APP_SOURCES}
 )
 
@@ -77,6 +81,7 @@ if(BUILD_TESTING)
         src/core/CompatProbe.h src/core/CompatProbe.cpp
         src/core/ProbeParse.h src/core/ProbeParse.cpp
         src/core/Omnibox.h src/core/Omnibox.cpp
+        src/core/NavigationRules.h src/core/NavigationRules.cpp
         src/core/BrowserStore.h src/core/BrowserStore.cpp
         src/core/route/RouteProbeHelpers.h src/core/route/RouteProbeHelpers.cpp
     )

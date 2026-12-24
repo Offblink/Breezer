@@ -1,8 +1,8 @@
-# TenderBrowser HANDOFF（M0-a / M0-b 完成）
+# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 完成）
 
 - 日期：2026-12-24
-- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版，按用户 2026-12-24 裁决范围）已落地并验证**（见 §6）；M2–M6 未开始。
-- 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`
+- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；M3–M6 未开始。
+- 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`、`docs/shots/m2-*`（截图 + JSON）
 - 环境：WebView2 Runtime 159.0.4402.78；WebView2 SDK 1.0.3719.77（`~/.nuget/packages/microsoft.web.webview2`）；Qt 6.8.3 msvc2022_64；本机显示 1493×933 逻辑 @ 150%（物理 2240×1400）；VS 2022 Build Tools。
 
 ## 1. 门结果
@@ -71,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 ## 5. 未完成 / 下一步
 
 - **M1**：✅ 按用户裁决**简化版**已落地（多标签、工具栏、omnibox、收藏夹/文件夹、缩放、下载页、设置页、右键检查、F11）——见 §6；未做的部分（omnibox 建议、120ms 几何动画、贴靠）见 §6.5。
-- M2：标签系统（多 controller、后台 suspend、拖拽、会话恢复）、新窗口/弹窗策略、查找/缩放/DevTools/右键菜单/权限/外部协议/错误页、`ContainsFullScreenElementChanged` 窗口全屏、`ProcessFailed`。
+- **M2**：✅ 已落地并验证（多窗口/弹窗策略、后台 suspend、标签拖拽/拖出、会话恢复、查找条、错误页、查看源代码、打印/内置 PDF、完整右键菜单、权限弹窗、外部协议、`ProcessFailed`、窗口级 HTML5 全屏）——见 §7；剩余细项（历史/书签页 UI、omnibox 建议等）见 §7.6。
 - M3：RouteRules/RouteHandler/LocalStaticServer/ProxyConfig 正式化；SW 兜底（CDP Fetch）决策；本地 HTML 静态服务（随机端口+token）。
 - M4：Flower 完整语义的分段引擎（AdaptivePool、Spans、条子/锁/续传、并发队列）替换 `SimpleDownload` 骨架；目标文件重名/`(1)`、暂停/取消。
 - M5：SQLite（history/bookmarks/downloads/zoom/permissions）、session.json、清浏览数据、`tenderbrowser://diagnostics`。
@@ -142,4 +142,94 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - 设置页未含强调色选择、搜索引擎选择、默认浏览器、清浏览数据、路由/代理（M3/M5/M6）。
 - 4 边/8 向 resize 仅顶部与上角；内容区边缘由 WebView2 子 HWND 接管，需要 `WM_NCHITTEST` 或 native child 处理后再补。
 - `--open-url` 打开已存在实例的单实例转发（M6）未做。
+
+## 7. M2 引擎功能实现与验证（2026-12-24）
+
+### 7.1 已实现
+
+- **多窗口 / 弹窗策略**：`ShellController` 改为共享 `WebView2Env` + `BrowserStore`（进程级单环境/单 SQLite，多 `ShellController` 窗口各自持有 QML 窗口与标签列表）。`Ctrl+N`、主菜单「新窗口」、右键「在新窗口中打开链接」、`window.open(url,'_blank', features)`（`WindowFeatures.HasPosition/HasSize` → 新窗口；否则新标签）均走 `newWindow()`；`IsUserInitiated=false` 的弹窗被拒绝并用独立 tool 窗 toast 提示「已阻止弹窗」。
+- **标签**：拖拽重排（拖到目标标签位置松手 → `moveTab`，拖拽中 0.6 透明 + 目标高亮）、拖出标签条下沿 >40px 或窗外 → `detachTab` 新建窗口、滚轮在标签条循环切换；后台标签懒加载（恢复/后台创建不建 controller，切到才建）；隐藏超过 5 分钟（`--suspend-delay` 可覆盖）且未播放音频/无下载 → `ICoreWebView2_3::TrySuspend`（`--tabs-probe` 可读 `suspended`）；切回自动 `Resume`；`--tabs-probe <file> [--tabs-probe-delay ms]` 输出每标签状态。
+- **会话恢复与窗口几何**：`session.json`（config 目录）记录所有窗口 `geometry/maximized/active/tabs`；运行中 800ms 防抖保存（`clean=false`），最后窗口关闭时写 `clean=true`；启动且 `browser.restoreSession=true` 时恢复窗口与标签（后台标签懒加载）；正常/异常退出都恢复；窗口大小位置同时写 `window.geometry` / `window.maximized`。设置页新增「启动恢复会话」开关。
+- **页内查找**：布局内 `findBar`（44，推低内容区），`ICoreWebView2_28::get_Find` + `ICoreWebView2Environment15::CreateFindOptions`（高亮全部、屏蔽默认对话框）；150ms 防抖、`n/总数`、Enter/Shift+Enter、F3、Aa 区分大小写、Esc 关闭还焦点；无结果显示 error 色；切标签自动关查找条。
+- **错误页**：导航失败进入 `tenderbrowser://error` 的 QML 错误页（隐藏内容 HWND），标题/说明/URL/错误码 + 重试 / 返回 / 用 Edge 打开；代理配置时附加代理提示；`ProcessFailed` → 页面进程崩溃错误页（可重载）；`NavigationCompleted` 状态 0 的取消/初始导航延迟 650ms 确认，避免覆盖真实错误状态。
+- **查看源代码**：`Ctrl+U` / 菜单 / 右键 → CDP `Page.getFrameTree` + `Page.getResourceContent`（`ExecuteScript outerHTML` 兜底）→ `view-source` QML 页（等宽、行号、2MB 截断、复制全部）。
+- **打印 / PDF**：`Ctrl+P`/菜单/右键 → `ICoreWebView2_16::ShowPrintUI(SYSTEM)`（系统打印对话框）；PDF 由 WebView2 内置查看器渲染（本地 `doc.pdf` 实测渲染并显示「Tender PDF Test」）。
+- **右键菜单（完整版）**：链接（新标签/新窗口打开、复制地址、复制链接文字）、图片（新标签打开、图片另存为、复制图片地址）、选区/编辑（剪切/复制/粘贴/全选）、页面（后退/前进/刷新/打印/查看源代码/检查/用 Edge 打开此页）；按 `ContextMenuTarget` 的 `IsEditable/HasSelection/HasLinkUri/LinkUri/LinkText/SourceUri/PageUri/Kind` 与 `CanGoBack/Forward` 条件显示；编辑命令走 `execCommand`，粘贴走 CDP `Input.insertText`。
+- **权限**：`PermissionRequested` 延迟响应 + 独立 420 宽 Tender 对话框（来源 chip、权限名、说明、阻止/仅此一次/始终允许）；「始终允许」持久化到 `browser.db` 的 `permissions(origin,kind,decision)`，下次同源直接放行；自动下载/自动播放等非提示类保持 WebView2 默认；请求排队不叠窗；Esc/关闭=阻止。
+- **外部协议**：`NavigationStarting` 拦截非原生 scheme → `Cancel` + 独立对话框（记住选择）；允许后 `ShellExecuteW`；`protocol.<scheme>=allow|deny` 写入 config.ini；`file/javascript/vbscript/data/ms-msdt/search-ms` 永不外抛。
+- **HTML5 全屏**：`ContainsFullScreenElementChanged` → 窗口 `showFullScreen` 隐藏全部 chrome，`Esc` 还原（B 站实测 2240×1400 → 1920×1230）。
+- **新增 CLI**：`--new-tab <url>`（可重复，后台标签，用于 suspend 验证）、`--tabs-probe <file>`、`--tabs-probe-delay <ms>`、`--suspend-delay <ms>`。
+
+### 7.2 新增 / 改动文件
+
+```
+新增: src/core/NavigationRules.{h,cpp}   scheme 分类、错误页文案/代理提示、权限名/来源、外部协议名与安全校验
+新增: qml/ErrorPage.qml                 错误页（重试/返回/用 Edge 打开）
+新增: qml/ViewSourcePage.qml            源代码页（行号/PlainText/复制全部）
+改动: src/core/BrowserStore.{h,cpp}     permissions 表 + permissionDecision/setPermissionDecision
+改动: src/engine/BrowserEngine.h         M2 接口：find/print/fetchSource/editingCommand/权限/外部协议/processFailed/suspend
+改动: src/engine/WebView2Engine.{h,cpp}  Find API、PrintUI、CDP 源码、权限 deferral、外部协议拦截、ProcessFailed、上下文信息、音频状态、隐藏标签 TrySuspend/Resume
+改动: src/shell/ShellController.{h,cpp} 多窗口共享 env/store、会话恢复/几何、查找、错误页、源码、权限/外部协议队列、完整右键动作、新快捷键、tabs-probe
+改动: src/main.cpp                      --new-tab / --tabs-probe / --tabs-probe-delay / --suspend-delay
+改动: qml/BrowserWindow.qml             findBar、标签拖拽/拖出/滚轮、主菜单扩展、完整右键菜单、权限/外部协议对话框、toast
+改动: qml/SettingsPage.qml              「启动恢复会话」开关
+改动: tests/test_core.cpp               15 tests（+ scheme/错误/权限/权限存储）
+```
+
+### 7.3 验证（2026-12-24，`dist/TenderBrowser.exe` 部署后复验）
+
+- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8` 通过；`tools/package.ps1` 部署 `dist/`（17:37 产物）。
+- 单测：`TenderBrowserTests.exe -platform offscreen` → **15 passed**（含 `NavigationRules` 3 组新用例、`permissions` 表读写）。
+- M0 探针回归：`--compat-probe` msAvc/msAac/msAvcHigh=true；`--route-probe --route-host route.test` 日志 `index.html 200 / pixel.svg 200 / favicon 404`（`m2-compat.json`、`m2-route.json`）。
+- **查找条**：真机 `Ctrl+F` → 输入 `alpha` → 显示 `2/4`、页面 4 处高亮（`m2-01-findbar.png`）。
+- **权限**：`request geolocation` → 权限框（`m2-02-permission.png`）→ 始终允许 → 页面 `geo ok 39.07…,117.11…`；`browser.db` 落 `('http://127.0.0.1:8766', 3, 1)`。
+- **外部协议**：点 `mailto:` → 对话框（`m2-03-external.png`）→ 取消关闭；不自动拉起外部应用。
+- **右键菜单**：链接上右键 → 链接 4 项 + 页面项（`m2-04-context.png`）；点「复制链接地址」后系统剪贴板 = `mailto:test@example.com?subject=Hello`。
+- **弹窗策略**：页面自动 `window.open`（无手势）→ 被拒，tabs-probe `statusText='已阻止弹窗'`、标签仍 1 个（`m2-popup-blocked.json`）；带 `width/height` 的 `window.open` → 新窗口打开（页面 handle 为 null 属 `Handled=true` 预期）。
+- **标签拖拽**：拖标签 2 到最左 → 顺序变为 Page Two / Tender M2 Test（`m2-10-tab-reorder.png`）；拖出标签条 → 同进程新窗口（3 窗口同 PID）；滚轮/中键/切换沿用。
+- **后台 suspend**：`--open-url index --new-tab page2 --suspend-delay 500 --tabs-probe` → 标签 1 `visible=false, suspended=true`，标签 2 `visible=true, suspended=false`（`m2-suspend.json`）。
+- **会话恢复**：强杀进程（`clean=false`，2 窗口）后无参启动 → 两窗口恢复且页面重新加载；GUI 点 X 正常关闭 → 进程退出、无 `msedgewebview2` 残留（剩余 7 个属系统 SearchHost）、`session.json` `clean=true` 且保留标签。
+- **查看源代码**：`Ctrl+U` → 行号 + 原始 HTML 文本（`m2-05-viewsource.png`；已修 QML `Text` 自动富文本把 `<h1>` 渲染成大字的问题，强制 `Text.PlainText`）。
+- **打印 / PDF**：`Ctrl+P` → 系统打印对话框「Microsoft Edge WebView2 - 打印」（WebView2 提示此应用不支持打印预览）；`--open-url doc.pdf` → 内置 PDF 查看器渲染 1/1 页（`m2-06-pdf.png`）。
+- **错误页**：连 `http://127.0.0.1:1/` → `internal=error`；`--proxy http://127.0.0.1:9` 打开 `probe.invalid` → `errorIsProxy=true`，错误页附代理说明（`m2-09-proxy-error.png`、`m2-proxy-error.json`）。
+- **B 站复测**（`--no-proxy`）：播放正常（`paused=false, readyState=4, blob`，currentTime 6.33→8.83），弹幕节点 8→16（`m2-bili-play.json`、`m2-07-bili.png`）；真实点击播放器后点全屏 → 窗口 2240×1400、chrome 隐藏、播放/弹幕继续（`m2-08-bili-fullscreen.png`）；`Esc` 回到 1920×1230。未登录最高 360P 限制同 M0。
+
+### 7.4 真站矩阵（§11.2，2026-12-24；已测项记录结论）
+
+| 站点 / 能力 | 结论 | 证据 / 备注 |
+|---|---|---|
+| B 站 | **通过** | 播放/弹幕/全屏/切回均验；1080p 需登录（站点策略） |
+| 本地静态站 | **通过** | 本地 http 页面、SVG、Range/路由探针 200、PDF 内置查看器；MJS/WASM/MP4 Range 留 M3 全量规则 |
+| 知乎 | 加载成功（重定向到 `/signin` 登录墙） | `m2-site-zhihu.json`：readyState=complete、WebGL=true；登录后内容未测 |
+| 百度地图 | **通过（WebGL）** | `m2-site-baidumap.json`：`map.baidu.com/@13047444…`、canvas+WebGL=true；拖拽缩放未做手势验证 |
+| 微博 | 未测（直连 302） | curl 302；需登录/重定向，未做功能验证 |
+| TikTok 以外的抖音 | 未测 | 未拉起验证 |
+| YouTube | **未验证（本机直连不可达）** | curl 直接 000（GFW），本轮未走代理；失败回退「用 Edge 打开」 |
+| 腾讯视频 / 爱奇艺 / Netflix | 未测（DRM） | 不承诺 DRM；失败回退 Edge |
+| 腾讯会议 Web / Google Meet | 未测 | 权限流程已具备；摄像头/屏幕共享未实测 |
+| Photopea / Figma | 未测 | WASM/Canvas/拖入未做真站验证 |
+| 百度网盘 / 大文件下载 | 未测 | M4 分段引擎后复测 |
+| 银行 U 盾 / IE-only | **明确不支持** | 提供「用 Edge 打开」 |
+
+### 7.5 M2 新踩的坑
+
+1. **初始/空白导航的 `NavigationCompleted` 会先报 `status=0`**：若立即显示错误页会被后续真实失败覆盖成通用文案；改为 `status==0` 延迟 650ms 并用 `navGeneration` 校验，且已有 error 态时不再覆盖。本机 Runtime 159 对连接拒绝/代理失败常只给 0，错误页通过「代理已配置」补代理提示。
+2. **后台标签在 controller ready 之前就被隐藏**：`setVisible(false)` 时 `ready=false` 直接 return，导致永不 suspend；在 `onControllerCreated` 末尾对 `!visible` 调 `scheduleSuspend()`。
+3. **`QQuickWindow` 没有 `normalGeometry()`**（`QWidget` 才有）：自己跟踪 `m_normalGeometry`（非最大化/全屏时随 resize 更新）。
+4. **QML `Text` 默认 `AutoText`**：查看源代码的行文本含 `<h1>` 会被渲染成富文本（出现大字重叠）；必须 `textFormat: Text.PlainText`。
+5. **`window.open` 经 `put_Handled(TRUE)` 接管后页面拿到 null handle**（预期）；用 `WindowFeatures` 的 `HasPosition/HasSize` 判断是否新窗口。
+6. **打印预览**：`ShowPrintUI(SYSTEM)` 弹出 WebView2 系统打印对话框，预览区显示「此应用不支持打印预览」。
+7. **多窗口共享同一环境/Store**：不能每窗口各自 `CreateCoreWebView2EnvironmentWithOptions`；`g_env`/`g_store` 进程级共享，窗口关闭时只关自己的 controller。
+8. **`--tabs-probe` 属 probe 模式会跳过会话恢复**；验证会话恢复需不带 probe 启动后看窗口/标题。
+9. **`Ctrl+W` 在只有一个 view-source 标签时关掉后回新标签页**（正常），拖拽/验证前先确认真实标签数。
+
+### 7.6 已知限制（M2 范围内未做 / 留给后续）
+
+- 历史 / 书签页 UI、omnibox 建议（历史/书签/标签）、favicon 抓取、标签悬停预览与固定宽度（仍 168，无收缩/溢出箭头）、拖拽缩略预览、磁吸实时让位（当前松手落位 + 目标高亮）。→ M5 / 后续 M2 细项。
+- 权限管理设置页、清浏览数据、强调色/搜索引擎设置、diagnostics 页 → M5。
+- 外部协议「记住选择」与 `.html` 关联无设置页面入口；`--open`/`--new-window` 与单实例转发 → M6。
+- 右键「图片另存为」为页内 anchor download 尽力而为；跨域 `download` 可能被站点忽略。
+- 窗口级全屏与 F11 目前共用同一隐藏 chrome 行为（沿用 M1 设定）；WebView2 打印无内置预览。
+- 会话恢复的 URL 标题在后台懒加载前由 host 推导；内部页（设置/下载/视图源代码/错误页）不恢复，只恢复普通 URL 与新标签页。
+- 4 边/8 向 resize 仍仅顶部与上角（WebView2 子 HWND 覆盖内容边缘）。
 

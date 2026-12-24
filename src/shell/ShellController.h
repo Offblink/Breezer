@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QPointer>
 #include <QRectF>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QVector>
 
 #include <functional>
@@ -22,8 +24,11 @@ struct LaunchOptions {
     QString userDataDir;
     QStringList browserArguments;
     QString initialUrl;
+    QStringList extraTabs;
     QString compatProbeFile;
     QString probeFile;
+    QString tabsProbeFile;
+    int tabsProbeDelayMs = 0;
     QString evalFile;
     QString evalOutFile;
     int evalDelayMs = 1500;
@@ -38,6 +43,13 @@ struct LaunchOptions {
     bool downloadTest = false;
     QString downloadOutDir;
     QString downloadJsonFile;
+    int suspendDelayMs = 300000;
+    // Session restore injection (child windows / restore).
+    QStringList restoreUrls;
+    int restoreActiveIndex = 0;
+    bool hasRestoreGeometry = false;
+    QRect restoreGeometry;
+    bool restoreMaximized = false;
 };
 
 class ShellController : public QObject
@@ -66,6 +78,7 @@ class ShellController : public QObject
     Q_PROPERTY(bool reducedMotion READ reducedMotion NOTIFY settingsChanged)
     Q_PROPERTY(bool showBookmarksBar READ showBookmarksBar NOTIFY settingsChanged)
     Q_PROPERTY(bool devToolsEnabled READ devToolsEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(bool restoreSession READ restoreSession NOTIFY settingsChanged)
     Q_PROPERTY(QString downloadDir READ downloadDir NOTIFY settingsChanged)
     Q_PROPERTY(QString configDir READ configDir CONSTANT)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
@@ -82,6 +95,35 @@ class ShellController : public QObject
     Q_PROPERTY(bool contextMenuVisible READ contextMenuVisible NOTIFY contextMenuChanged)
     Q_PROPERTY(int contextMenuX READ contextMenuX NOTIFY contextMenuChanged)
     Q_PROPERTY(int contextMenuY READ contextMenuY NOTIFY contextMenuChanged)
+    Q_PROPERTY(QVariantMap contextMenuInfo READ contextMenuInfo NOTIFY contextMenuChanged)
+    // Find bar.
+    Q_PROPERTY(bool findVisible READ findVisible NOTIFY findChanged)
+    Q_PROPERTY(QString findQuery READ findQuery NOTIFY findChanged)
+    Q_PROPERTY(int findMatchCount READ findMatchCount NOTIFY findChanged)
+    Q_PROPERTY(int findActiveIndex READ findActiveIndex NOTIFY findChanged)
+    Q_PROPERTY(bool findMatchCase READ findMatchCase NOTIFY findChanged)
+    // Error page.
+    Q_PROPERTY(QString errorTitle READ errorTitle NOTIFY errorChanged)
+    Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY errorChanged)
+    Q_PROPERTY(int errorCode READ errorCode NOTIFY errorChanged)
+    Q_PROPERTY(QString errorUrl READ errorUrl NOTIFY errorChanged)
+    Q_PROPERTY(bool errorIsProxy READ errorIsProxy NOTIFY errorChanged)
+    Q_PROPERTY(bool errorCrashed READ errorCrashed NOTIFY errorChanged)
+    // View source.
+    Q_PROPERTY(QString viewSourceText READ viewSourceText NOTIFY viewSourceChanged)
+    Q_PROPERTY(QString viewSourceUrl READ viewSourceUrl NOTIFY viewSourceChanged)
+    // Permission dialog.
+    Q_PROPERTY(bool permissionVisible READ permissionVisible NOTIFY permissionChanged)
+    Q_PROPERTY(QString permissionOrigin READ permissionOrigin NOTIFY permissionChanged)
+    Q_PROPERTY(QString permissionKindName READ permissionKindName NOTIFY permissionChanged)
+    Q_PROPERTY(QString permissionDescription READ permissionDescription NOTIFY permissionChanged)
+    // External protocol dialog.
+    Q_PROPERTY(bool externalDialogVisible READ externalDialogVisible NOTIFY externalDialogChanged)
+    Q_PROPERTY(QString externalUrl READ externalUrl NOTIFY externalDialogChanged)
+    Q_PROPERTY(QString externalScheme READ externalScheme NOTIFY externalDialogChanged)
+    Q_PROPERTY(QString externalSchemeName READ externalSchemeName NOTIFY externalDialogChanged)
+    // Transient status (popup blocked etc.).
+    Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
 
 public:
     explicit ShellController(const LaunchOptions &options, QObject *parent = nullptr);
@@ -109,6 +151,7 @@ public:
     bool reducedMotion() const;
     bool showBookmarksBar() const;
     bool devToolsEnabled() const;
+    bool restoreSession() const;
     QString downloadDir() const;
     QString configDir() const { return m_options.configDir; }
     QString appVersion() const;
@@ -122,12 +165,38 @@ public:
     bool contextMenuVisible() const { return m_contextMenuVisible; }
     int contextMenuX() const { return m_contextMenuX; }
     int contextMenuY() const { return m_contextMenuY; }
+    QVariantMap contextMenuInfo() const { return m_contextMenuInfo; }
+    bool findVisible() const { return m_findVisible; }
+    QString findQuery() const { return m_findQuery; }
+    int findMatchCount() const { return m_findMatchCount; }
+    int findActiveIndex() const { return m_findActiveIndex; }
+    bool findMatchCase() const { return m_findMatchCase; }
+    QString errorTitle() const;
+    QString errorDetail() const;
+    int errorCode() const;
+    QString errorUrl() const;
+    bool errorIsProxy() const;
+    bool errorCrashed() const;
+    QString viewSourceText() const;
+    QString viewSourceUrl() const;
+    bool permissionVisible() const { return m_permissionVisible; }
+    QString permissionOrigin() const { return m_permissionOrigin; }
+    QString permissionKindName() const { return m_permissionKindName; }
+    QString permissionDescription() const { return m_permissionDescription; }
+    bool externalDialogVisible() const { return m_externalDialogVisible; }
+    QString externalUrl() const { return m_externalUrl; }
+    QString externalScheme() const { return m_externalScheme; }
+    QString externalSchemeName() const { return m_externalSchemeName; }
+    QString statusText() const { return m_statusText; }
 
     // ---- tabs ----
     Q_INVOKABLE void newTab(const QString &url = QString());
     Q_INVOKABLE void closeTab(int index);
     Q_INVOKABLE void selectTab(int index);
     Q_INVOKABLE void reopenClosedTab();
+    Q_INVOKABLE void moveTab(int from, int to);
+    Q_INVOKABLE void detachTab(int index, qreal globalX, qreal globalY);
+    Q_INVOKABLE void newWindow(const QString &url = QString());
     // ---- navigation ----
     Q_INVOKABLE void navigateRequested(const QString &text);
     Q_INVOKABLE void openUrl(const QString &url);
@@ -135,7 +204,11 @@ public:
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
+    Q_INVOKABLE void reloadIgnoringCache();
     Q_INVOKABLE void stopLoading();
+    Q_INVOKABLE void printPage();
+    Q_INVOKABLE void viewSource();
+    Q_INVOKABLE void copySourceText();
     // ---- zoom ----
     Q_INVOKABLE void zoomIn();
     Q_INVOKABLE void zoomOut();
@@ -143,6 +216,20 @@ public:
     // ---- fullscreen ----
     Q_INVOKABLE void toggleFullScreen();
     Q_INVOKABLE void exitFullScreen();
+    // ---- find ----
+    Q_INVOKABLE void openFind();
+    Q_INVOKABLE void closeFind();
+    Q_INVOKABLE void setFindQuery(const QString &text);
+    Q_INVOKABLE void setFindMatchCase(bool on);
+    Q_INVOKABLE void findNext();
+    Q_INVOKABLE void findPrev();
+    // ---- error page ----
+    Q_INVOKABLE void retryError();
+    Q_INVOKABLE void errorGoBack();
+    Q_INVOKABLE void openInEdge(const QString &url = QString());
+    // ---- permission / external protocol ----
+    Q_INVOKABLE void respondPermission(int decision);
+    Q_INVOKABLE void respondExternal(bool allow, bool remember);
     // ---- bookmarks ----
     Q_INVOKABLE void openBookmarkDialog();
     Q_INVOKABLE void closeBookmarkDialog();
@@ -158,11 +245,26 @@ public:
     Q_INVOKABLE void setReducedMotion(bool on);
     Q_INVOKABLE void setShowBookmarksBar(bool on);
     Q_INVOKABLE void setDevToolsEnabled(bool on);
+    Q_INVOKABLE void setRestoreSession(bool on);
     Q_INVOKABLE void openConfigDir();
     Q_INVOKABLE void openDownloadDir();
     // ---- context menu ----
     Q_INVOKABLE void closeContextMenu();
     Q_INVOKABLE void inspectFromContextMenu();
+    Q_INVOKABLE void contextOpenLinkNewTab();
+    Q_INVOKABLE void contextOpenLinkNewWindow();
+    Q_INVOKABLE void contextCopyLink();
+    Q_INVOKABLE void contextCopyLinkText();
+    Q_INVOKABLE void contextOpenImageNewTab();
+    Q_INVOKABLE void contextCopyImageUrl();
+    Q_INVOKABLE void contextSaveImage();
+    Q_INVOKABLE void contextEdit(const QString &command);
+    Q_INVOKABLE void contextPrint();
+    Q_INVOKABLE void contextViewSource();
+    Q_INVOKABLE void contextOpenInEdge();
+    Q_INVOKABLE void contextBack();
+    Q_INVOKABLE void contextForward();
+    Q_INVOKABLE void contextReload();
     // ---- shortcuts ----
     Q_INVOKABLE bool handleShortcutKey(int key, int modifiers);
     // ---- geometry ----
@@ -185,23 +287,52 @@ signals:
     void bookmarkDialogChanged();
     void contextMenuChanged();
     void focusOmniboxRequested();
+    void findChanged();
+    void focusFindRequested();
+    void errorChanged();
+    void viewSourceChanged();
+    void permissionChanged();
+    void externalDialogChanged();
+    void statusChanged();
 
 private:
     struct Tab {
         int id = 0;
         QString url;
         QString title;
-        QString internal; // "" | newtab | settings | downloads
+        QString internal; // "" | newtab | settings | downloads | error | view-source
         bool loading = false;
         bool canGoBack = false;
         bool canGoForward = false;
         qreal zoom = 1.0;
         QString zoomHost;
         WebView2Engine *engine = nullptr;
+        int navGeneration = 0;
+        QStringList navEvents;
+        bool suspended = false;
+        bool playingAudio = false;
+        QString errorTitle;
+        QString errorDetail;
+        QString errorUrl;
+        int errorCode = 0;
+        bool errorProxy = false;
+        bool errorCrashed = false;
+        QString sourceText;
+        QString sourceUrl;
     };
     struct ClosedTab {
         QString url;
         QString title;
+    };
+    struct PendingPermission {
+        QPointer<WebView2Engine> engine;
+        int requestId = 0;
+        QString origin;
+        int kind = 0;
+    };
+    struct PendingExternal {
+        QString url;
+        QString scheme;
     };
 
     Tab *activeTab();
@@ -209,6 +340,7 @@ private:
     Tab *tabById(int id);
     WebView2Engine *activeEngine() const;
     WebView2Engine *ensureEngine(Tab &tab);
+    void activateTab(Tab &tab);
     int appendTab(Tab tab, bool activate);
     void applyBounds();
     void applyWindowRegion();
@@ -224,12 +356,29 @@ private:
     void setFullScreenInternal(bool on);
     bool processShortcut(int key, int modifiers);
     bool handleVirtualKey(int vk, int modifiers);
+    void onWindowClosing();
+    void setErrorForTab(Tab &tab, int status);
+    void setCrashForTab(Tab &tab);
+    void processNextPermission();
+    void processNextExternal();
+    void showStatus(const QString &message);
+    void scheduleSessionSave();
+    bool loadSessionInto(LaunchOptions *forFirst, QVector<QJsonObject> *otherWindows);
+    static void writeSessionFile(bool clean, ShellController *includeClosing);
+    void applyRestoredTabs(const QStringList &urls, int activeIndex);
+    void openNewWindowInternal(const QString &url, const QRect &geometry, bool maximized,
+                               const QStringList &sessionUrls = QStringList(),
+                               int sessionActive = 0);
+    void placeWindow(int x, int y, int w, int h);
+    void saveWindowGeometry();
+    bool hasProxyConfigured() const;
 
     void onEngineReady();
     void onNavigationCompleted(bool success, int webErrorStatus, const QString &error);
     void scheduleProbe();
     void runCompatProbe();
     void runViewportProbe();
+    void runTabsProbe();
     void runEvalProbe();
     void runGrab();
     void runRouteProbe();
@@ -256,12 +405,19 @@ private:
     bool m_fullScreen = false;
     bool m_htmlFullScreen = false;
     bool m_wasMaximized = false;
+    bool m_closing = false;
+    bool m_sessionSavePending = false;
+    bool m_isChild = false;
+    QRect m_initialGeometry;
+    bool m_initialMaximized = false;
+    QRect m_normalGeometry;
 
     // Settings
     QString m_themeMode = QStringLiteral("system");
     bool m_reducedMotion = false;
     bool m_showBookmarksBar = true;
     bool m_devToolsEnabled = true;
+    bool m_restoreSession = true;
     QString m_downloadDir;
     QString m_searchEngine = QStringLiteral("bing");
     QString m_webView2Version;
@@ -277,6 +433,36 @@ private:
     bool m_contextMenuVisible = false;
     int m_contextMenuX = 0;
     int m_contextMenuY = 0;
+    QVariantMap m_contextMenuInfo;
+
+    // Find
+    bool m_findVisible = false;
+    QString m_findQuery;
+    int m_findMatchCount = 0;
+    int m_findActiveIndex = 0;
+    bool m_findMatchCase = false;
+
+    // Permission dialog
+    QVector<PendingPermission> m_permQueue;
+    bool m_permissionVisible = false;
+    PendingPermission m_currentPermission;
+    QString m_permissionOrigin;
+    QString m_permissionKindName;
+    QString m_permissionDescription;
+
+    // External protocol dialog
+    QVector<PendingExternal> m_externalQueue;
+    bool m_externalDialogVisible = false;
+    QString m_externalUrl;
+    QString m_externalScheme;
+    QString m_externalSchemeName;
+
+    // View source
+    QString m_viewSourceText;
+    QString m_viewSourceUrl;
+
+    // Status toast
+    QString m_statusText;
 
     // Downloads (UI list; key = target path)
     QVector<QVariantMap> m_downloads;

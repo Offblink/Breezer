@@ -102,6 +102,15 @@ Item {
                         onToggled: (value) => browser.setDevToolsEnabled(value)
                     }
                 }
+                SettingRow {
+                    width: parent.width
+                    label: "启动恢复会话"
+                    desc: "启动时恢复上次窗口与标签；异常退出同样恢复"
+                    ToggleSwitch {
+                        checked: browser.restoreSession
+                        onToggled: (value) => browser.setRestoreSession(value)
+                    }
+                }
             }
 
             // ---- 下载 ----

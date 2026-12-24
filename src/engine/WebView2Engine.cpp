@@ -1,16 +1,24 @@
 #include "engine/WebView2Engine.h"
 
 #include "core/download/SimpleDownload.h"
+#include "core/NavigationRules.h"
+#include "core/ProbeParse.h"
 #include "core/route/RouteProbeHelpers.h"
 
+#include <QBuffer>
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QHash>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
 #include <QPointer>
 #include <QStringList>
+#include <QTimer>
 #include <QUrl>
 
 #include <windows.h>
@@ -246,6 +254,23 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
     QList<QPointer<SimpleDownload>> customDownloads;
     int nativePending = 0;
 
+    // M2: suspend (hidden background tabs), find, permissions, audio state.
+    bool suspended = false;
+    int suspendDelayMs = 300000;
+    int suspendGeneration = 0;
+    bool playingAudio = false;
+    QString findTerm;
+    bool findCase = false;
+    ComPtr<ICoreWebView2Find> find;
+    ComPtr<ICoreWebView2FindOptions> findOptions;
+    bool findEventsWired = false;
+    struct PendingPermission {
+        ComPtr<ICoreWebView2Deferral> deferral;
+        ComPtr<ICoreWebView2PermissionRequestedEventArgs> args;
+    };
+    QHash<int, PendingPermission> pendingPermissions;
+    int nextPermissionId = 1;
+
     ~Impl()
     {
         if (controller) {
@@ -267,6 +292,56 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
         downloadEvents.append(ev);
         if (q)
             emit q->downloadEvent(ev);
+    }
+
+    void resumeNow()
+    {
+        if (!suspended || !webview || closed)
+            return;
+        ComPtr<ICoreWebView2_3> w3;
+        if (SUCCEEDED(webview.As(&w3)) && w3)
+            w3->Resume();
+        suspended = false;
+        if (q)
+            emit q->suspendedChanged(false);
+    }
+
+    void trySuspend(int generation)
+    {
+        if (closed || visible || !ready || !webview)
+            return;
+        if (generation != suspendGeneration)
+            return;
+        if (playingAudio || nativePending > 0)
+            return;
+        for (const auto &dl : customDownloads) {
+            if (dl && dl->isRunning())
+                return;
+        }
+        ComPtr<ICoreWebView2_3> w3;
+        if (FAILED(webview.As(&w3)) || !w3)
+            return;
+        auto self = shared_from_this();
+        w3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
+                           [self](HRESULT hr, BOOL isSuccessful) -> HRESULT {
+                               if (SUCCEEDED(hr) && isSuccessful && !self->closed) {
+                                   self->suspended = true;
+                                   if (self->q)
+                                       emit self->q->suspendedChanged(true);
+                               }
+                               return S_OK;
+                           }).Get());
+    }
+
+    void scheduleSuspend()
+    {
+        if (closed || visible || !ready || !webview)
+            return;
+        const int generation = ++suspendGeneration;
+        const int delay = qMax(50, suspendDelayMs);
+        auto self = shared_from_this();
+        if (q)
+            QTimer::singleShot(delay, q, [self, generation]() { self->trySuspend(generation); });
     }
 
     void applyBounds()
@@ -394,6 +469,9 @@ void WebView2Engine::Impl::onControllerCreated(HRESULT hr, ICoreWebView2Controll
     if (q)
         emit q->ready();
 
+    if (!visible)
+        scheduleSuspend();
+
     const QString url = pendingUrl;
     pendingUrl.clear();
     if (!url.isEmpty() && q)
@@ -446,9 +524,21 @@ void WebView2Engine::Impl::wireEvents()
 
     webview->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>(
-            [self](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *) -> HRESULT {
+            [self](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
                 if (self->closed || !self->q)
                     return S_OK;
+                if (args) {
+                    LPWSTR uri = nullptr;
+                    if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
+                        const QString url = takeCoString(uri);
+                        const QString scheme = QUrl(url).scheme().toLower();
+                        if (tb::isExternalScheme(scheme)) {
+                            args->put_Cancel(TRUE);
+                            emit self->q->externalProtocolRequested(url, scheme);
+                            return S_OK;
+                        }
+                    }
+                }
                 emit self->q->loadingChanged(true);
                 return S_OK;
             }).Get(),
@@ -492,9 +582,18 @@ void WebView2Engine::Impl::wireEvents()
                 const QString url = uri ? takeCoString(uri) : QString();
                 BOOL userInitiated = FALSE;
                 args->get_IsUserInitiated(&userInitiated);
+                bool prefersWindow = false;
+                ComPtr<ICoreWebView2WindowFeatures> features;
+                if (SUCCEEDED(args->get_WindowFeatures(&features)) && features) {
+                    BOOL hasPos = FALSE;
+                    BOOL hasSize = FALSE;
+                    features->get_HasPosition(&hasPos);
+                    features->get_HasSize(&hasSize);
+                    prefersWindow = hasPos != FALSE || hasSize != FALSE;
+                }
                 args->put_Handled(TRUE);
                 if (!url.isEmpty())
-                    emit self->q->newWindowRequested(url, userInitiated != FALSE);
+                    emit self->q->newWindowRequested(url, userInitiated != FALSE, prefersWindow);
                 return S_OK;
             }).Get(),
         nullptr);
@@ -520,27 +619,124 @@ void WebView2Engine::Impl::wireEvents()
                         return S_OK;
                     POINT pt{0, 0};
                     args->get_Location(&pt);
-                    bool editable = false;
-                    bool hasSelection = false;
-                    QString linkUri;
+                    QJsonObject info;
+                    info.insert(QStringLiteral("x"), int(pt.x));
+                    info.insert(QStringLiteral("y"), int(pt.y));
                     ComPtr<ICoreWebView2ContextMenuTarget> target;
                     if (SUCCEEDED(args->get_ContextMenuTarget(&target)) && target) {
                         BOOL edit = FALSE;
                         BOOL hasSel = FALSE;
                         BOOL hasLink = FALSE;
+                        BOOL hasLinkText = FALSE;
+                        BOOL hasSource = FALSE;
                         target->get_IsEditable(&edit);
                         target->get_HasSelection(&hasSel);
                         target->get_HasLinkUri(&hasLink);
-                        editable = edit != FALSE;
-                        hasSelection = hasSel != FALSE;
+                        target->get_HasLinkText(&hasLinkText);
+                        target->get_HasSourceUri(&hasSource);
+                        info.insert(QStringLiteral("editable"), edit != FALSE);
+                        info.insert(QStringLiteral("hasSelection"), hasSel != FALSE);
                         if (hasLink) {
                             LPWSTR link = nullptr;
                             if (SUCCEEDED(target->get_LinkUri(&link)) && link)
-                                linkUri = takeCoString(link);
+                                info.insert(QStringLiteral("linkUri"), takeCoString(link));
+                        }
+                        if (hasLinkText) {
+                            LPWSTR txt = nullptr;
+                            if (SUCCEEDED(target->get_LinkText(&txt)) && txt)
+                                info.insert(QStringLiteral("linkText"), takeCoString(txt));
+                        }
+                        if (hasSel) {
+                            LPWSTR txt = nullptr;
+                            if (SUCCEEDED(target->get_SelectionText(&txt)) && txt)
+                                info.insert(QStringLiteral("selectedText"), takeCoString(txt));
+                        }
+                        if (hasSource) {
+                            LPWSTR src = nullptr;
+                            if (SUCCEEDED(target->get_SourceUri(&src)) && src)
+                                info.insert(QStringLiteral("imageUri"), takeCoString(src));
+                        }
+                        LPWSTR page = nullptr;
+                        if (SUCCEEDED(target->get_PageUri(&page)) && page)
+                            info.insert(QStringLiteral("pageUri"), takeCoString(page));
+                        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND kind =
+                            COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE;
+                        if (SUCCEEDED(target->get_Kind(&kind)))
+                            info.insert(QStringLiteral("kind"), int(kind));
+                    }
+                    BOOL canBack = FALSE;
+                    BOOL canForward = FALSE;
+                    if (self->webview) {
+                        self->webview->get_CanGoBack(&canBack);
+                        self->webview->get_CanGoForward(&canForward);
+                    }
+                    info.insert(QStringLiteral("canGoBack"), canBack != FALSE);
+                    info.insert(QStringLiteral("canGoForward"), canForward != FALSE);
+                    args->put_Handled(TRUE);
+                    emit self->q->contextMenuRequested(info);
+                    return S_OK;
+                }).Get(),
+            nullptr);
+    }
+
+    webview->add_PermissionRequested(
+        Callback<ICoreWebView2PermissionRequestedEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
+                if (self->closed || !self->q || !args)
+                    return S_OK;
+                COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                args->get_PermissionKind(&kind);
+                if (!tb::shouldPromptPermission(int(kind)))
+                    return S_OK; // leave WebView2 default behaviour
+                LPWSTR uri = nullptr;
+                args->get_Uri(&uri);
+                const QString uriText = uri ? takeCoString(uri) : QString();
+                BOOL userInitiated = FALSE;
+                args->get_IsUserInitiated(&userInitiated);
+                ComPtr<ICoreWebView2Deferral> deferral;
+                if (FAILED(args->GetDeferral(&deferral)) || !deferral)
+                    return S_OK;
+                const int id = self->nextPermissionId++;
+                PendingPermission pending;
+                pending.deferral = deferral;
+                pending.args = args;
+                self->pendingPermissions.insert(id, pending);
+                emit self->q->permissionRequested(id, uriText, int(kind), userInitiated != FALSE);
+                return S_OK;
+            }).Get(),
+        nullptr);
+
+    webview->add_ProcessFailed(
+        Callback<ICoreWebView2ProcessFailedEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *args) -> HRESULT {
+                if (self->closed || !self->q)
+                    return S_OK;
+                int kind = 0;
+                if (args) {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND k = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+                    if (SUCCEEDED(args->get_ProcessFailedKind(&k)))
+                        kind = int(k);
+                }
+                emit self->q->processFailed(kind);
+                return S_OK;
+            }).Get(),
+        nullptr);
+
+    ComPtr<ICoreWebView2_8> w8;
+    if (SUCCEEDED(webview.As(&w8)) && w8) {
+        w8->add_IsDocumentPlayingAudioChanged(
+            Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
+                [self](ICoreWebView2 *, IUnknown *) -> HRESULT {
+                    if (self->closed || !self->q || !self->webview)
+                        return S_OK;
+                    ComPtr<ICoreWebView2_8> w;
+                    if (SUCCEEDED(self->webview.As(&w)) && w) {
+                        BOOL playing = FALSE;
+                        if (SUCCEEDED(w->get_IsDocumentPlayingAudio(&playing))) {
+                            self->playingAudio = playing != FALSE;
+                            emit self->q->audioPlayingChanged(self->playingAudio);
                         }
                     }
-                    args->put_Handled(TRUE);
-                    emit self->q->contextMenuRequested(pt.x, pt.y, editable, hasSelection, linkUri);
                     return S_OK;
                 }).Get(),
             nullptr);
@@ -1025,11 +1221,34 @@ void WebView2Engine::setVisible(bool visible)
     impl->visible = visible;
     if (impl->controller && !impl->closed)
         impl->controller->put_IsVisible(visible ? TRUE : FALSE);
+    if (!impl->ready || impl->closed)
+        return;
+    if (visible) {
+        ++impl->suspendGeneration;
+        impl->resumeNow();
+    } else {
+        impl->scheduleSuspend();
+    }
 }
 
 bool WebView2Engine::isReady() const
 {
     return m_impl->ready;
+}
+
+bool WebView2Engine::isSuspended() const
+{
+    return m_impl->suspended;
+}
+
+bool WebView2Engine::isPlayingAudio() const
+{
+    return m_impl->playingAudio;
+}
+
+void WebView2Engine::setSuspendDelayMs(int ms)
+{
+    m_impl->suspendDelayMs = ms;
 }
 
 void WebView2Engine::navigate(const QString &url)
@@ -1104,6 +1323,259 @@ void WebView2Engine::openDevTools()
 {
     if (m_impl->ready && m_impl->webview)
         m_impl->webview->OpenDevToolsWindow();
+}
+
+void WebView2Engine::print()
+{
+    auto impl = m_impl;
+    if (!impl->ready || !impl->webview)
+        return;
+    ComPtr<ICoreWebView2_16> w16;
+    if (SUCCEEDED(impl->webview.As(&w16)) && w16)
+        w16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM);
+}
+
+void WebView2Engine::findText(const QString &text, bool forward, bool matchCase)
+{
+    auto impl = m_impl;
+    if (!impl->ready || !impl->webview || impl->closed)
+        return;
+    ComPtr<ICoreWebView2_28> w28;
+    if (FAILED(impl->webview.As(&w28)) || !w28) {
+        emit findResultChanged(0, 0);
+        return;
+    }
+    ComPtr<ICoreWebView2Find> find;
+    if (FAILED(w28->get_Find(&find)) || !find) {
+        emit findResultChanged(0, 0);
+        return;
+    }
+    impl->find = find;
+    if (!impl->findEventsWired) {
+        impl->findEventsWired = true;
+        auto self = impl;
+        auto publish = [self]() {
+            if (!self->q || !self->find)
+                return;
+            INT32 count = 0;
+            INT32 active = 0;
+            self->find->get_MatchCount(&count);
+            self->find->get_ActiveMatchIndex(&active);
+            emit self->q->findResultChanged(int(count), int(active));
+        };
+        find->add_MatchCountChanged(
+            Callback<ICoreWebView2FindMatchCountChangedEventHandler>(
+                [publish](ICoreWebView2Find *, IUnknown *) -> HRESULT {
+                    publish();
+                    return S_OK;
+                }).Get(),
+            nullptr);
+        find->add_ActiveMatchIndexChanged(
+            Callback<ICoreWebView2FindActiveMatchIndexChangedEventHandler>(
+                [publish](ICoreWebView2Find *, IUnknown *) -> HRESULT {
+                    publish();
+                    return S_OK;
+                }).Get(),
+            nullptr);
+    }
+
+    if (text.isEmpty()) {
+        if (!impl->findTerm.isEmpty()) {
+            find->Stop();
+            impl->findTerm.clear();
+        }
+        emit findResultChanged(0, 0);
+        return;
+    }
+
+    if (text == impl->findTerm && matchCase == impl->findCase) {
+        if (forward)
+            find->FindNext();
+        else
+            find->FindPrevious();
+        return;
+    }
+
+    impl->findTerm = text;
+    impl->findCase = matchCase;
+    ComPtr<ICoreWebView2Environment15> env15;
+    if (!impl->envState || !impl->envState->env
+        || FAILED(impl->envState->env.As(&env15)) || !env15) {
+        emit findResultChanged(0, 0);
+        return;
+    }
+    ComPtr<ICoreWebView2FindOptions> options;
+    if (FAILED(env15->CreateFindOptions(&options)) || !options) {
+        emit findResultChanged(0, 0);
+        return;
+    }
+    const std::wstring termW = text.toStdWString();
+    options->put_FindTerm(termW.c_str());
+    options->put_IsCaseSensitive(matchCase ? TRUE : FALSE);
+    options->put_ShouldHighlightAllMatches(TRUE);
+    options->put_SuppressDefaultFindDialog(TRUE);
+    impl->findOptions = options;
+    auto self = impl;
+    find->Start(options.Get(),
+                Callback<ICoreWebView2FindStartCompletedHandler>(
+                    [self](HRESULT hr) -> HRESULT {
+                        if (!self->q || !self->find)
+                            return S_OK;
+                        INT32 count = 0;
+                        INT32 active = 0;
+                        self->find->get_MatchCount(&count);
+                        self->find->get_ActiveMatchIndex(&active);
+                        emit self->q->findResultChanged(SUCCEEDED(hr) ? int(count) : 0, int(active));
+                        return S_OK;
+                    }).Get());
+}
+
+void WebView2Engine::stopFind()
+{
+    auto impl = m_impl;
+    if (impl->find && !impl->findTerm.isEmpty())
+        impl->find->Stop();
+    impl->findTerm.clear();
+    emit findResultChanged(0, 0);
+}
+
+void WebView2Engine::fetchSource(std::function<void(const QString &, bool)> callback)
+{
+    auto impl = m_impl;
+    if (!impl->ready || !impl->webview || impl->closed) {
+        if (callback)
+            callback(QString(), false);
+        return;
+    }
+    auto cb = std::make_shared<std::function<void(const QString &, bool)>>(std::move(callback));
+    QString sourceUrl;
+    if (LPWSTR src = nullptr; SUCCEEDED(impl->webview->get_Source(&src)) && src)
+        sourceUrl = takeCoString(src);
+
+    auto fallback = [impl, cb]() {
+        if (!impl->q || impl->closed) {
+            if (cb && *cb)
+                (*cb)(QString(), false);
+            return;
+        }
+        impl->q->executeScript(
+            QStringLiteral("document.documentElement ? document.documentElement.outerHTML : ''"),
+            [cb](const QString &raw, bool ok) {
+                if (!cb || !*cb)
+                    return;
+                if (!ok) {
+                    (*cb)(QString(), false);
+                    return;
+                }
+                const QJsonValue value = tb::decodeExecuteScriptResult(raw);
+                (*cb)(value.isString() ? value.toString() : raw, true);
+            });
+    };
+
+    impl->webview->CallDevToolsProtocolMethod(
+        L"Page.getFrameTree", L"{}",
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [impl, cb, sourceUrl, fallback](HRESULT hr, LPCWSTR resultJson) -> HRESULT {
+                if (FAILED(hr) || !resultJson || impl->closed || !impl->webview) {
+                    fallback();
+                    return S_OK;
+                }
+                const QJsonObject root = QJsonDocument::fromJson(
+                    QString::fromWCharArray(resultJson).toUtf8()).object();
+                const QString frameId = root.value(QStringLiteral("result")).toObject()
+                                            .value(QStringLiteral("frameTree")).toObject()
+                                            .value(QStringLiteral("frame")).toObject()
+                                            .value(QStringLiteral("id")).toString();
+                if (frameId.isEmpty()) {
+                    fallback();
+                    return S_OK;
+                }
+                QJsonObject params;
+                params.insert(QStringLiteral("frameId"), frameId);
+                params.insert(QStringLiteral("url"), sourceUrl);
+                const QString paramsJson = QString::fromUtf8(
+                    QJsonDocument(params).toJson(QJsonDocument::Compact));
+                const std::wstring paramsW = paramsJson.toStdWString();
+                impl->webview->CallDevToolsProtocolMethod(
+                    L"Page.getResourceContent", paramsW.c_str(),
+                    Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                        [cb, fallback](HRESULT hr2, LPCWSTR contentJson) -> HRESULT {
+                            if (FAILED(hr2) || !contentJson) {
+                                fallback();
+                                return S_OK;
+                            }
+                            const QJsonObject res = QJsonDocument::fromJson(
+                                QString::fromWCharArray(contentJson).toUtf8()).object();
+                            const QJsonObject result = res.value(QStringLiteral("result")).toObject();
+                            QString content = result.value(QStringLiteral("content")).toString();
+                            if (result.value(QStringLiteral("base64Encoded")).toBool()) {
+                                content = QString::fromUtf8(
+                                    QByteArray::fromBase64(content.toLatin1()));
+                            }
+                            if (content.isEmpty() && result.isEmpty()) {
+                                fallback();
+                                return S_OK;
+                            }
+                            if (cb && *cb)
+                                (*cb)(content, true);
+                            return S_OK;
+                        }).Get());
+                return S_OK;
+            }).Get());
+}
+
+void WebView2Engine::editingCommand(const QString &command)
+{
+    auto impl = m_impl;
+    if (!impl->ready || !impl->webview || impl->closed)
+        return;
+    if (command == QLatin1String("paste")) {
+        const QString text = QGuiApplication::clipboard()
+                                 ? QGuiApplication::clipboard()->text()
+                                 : QString();
+        QJsonObject params;
+        params.insert(QStringLiteral("text"), text);
+        const std::wstring paramsW = QString::fromUtf8(
+            QJsonDocument(params).toJson(QJsonDocument::Compact)).toStdWString();
+        impl->webview->CallDevToolsProtocolMethod(
+            L"Input.insertText", paramsW.c_str(),
+            Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }).Get());
+        return;
+    }
+    QString js;
+    if (command == QLatin1String("cut"))
+        js = QStringLiteral("document.execCommand('cut')");
+    else if (command == QLatin1String("copy"))
+        js = QStringLiteral("document.execCommand('copy')");
+    else if (command == QLatin1String("selectAll"))
+        js = QStringLiteral("document.execCommand('selectAll')");
+    else if (command == QLatin1String("undo"))
+        js = QStringLiteral("document.execCommand('undo')");
+    else if (command == QLatin1String("redo"))
+        js = QStringLiteral("document.execCommand('redo')");
+    else
+        return;
+    impl->webview->ExecuteScript(
+        js.toStdWString().c_str(),
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }).Get());
+}
+
+void WebView2Engine::resolvePermission(int requestId, bool allow)
+{
+    auto impl = m_impl;
+    const auto it = impl->pendingPermissions.find(requestId);
+    if (it == impl->pendingPermissions.end())
+        return;
+    const Impl::PendingPermission pending = it.value();
+    impl->pendingPermissions.erase(it);
+    if (pending.args) {
+        pending.args->put_State(allow ? COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                                      : COREWEBVIEW2_PERMISSION_STATE_DENY);
+    }
+    if (pending.deferral)
+        pending.deferral->Complete();
 }
 
 void WebView2Engine::executeScript(const QString &script,
@@ -1192,6 +1664,13 @@ void WebView2Engine::close()
         return;
     impl->closed = true;
     impl->ready = false;
+    for (auto it = impl->pendingPermissions.begin(); it != impl->pendingPermissions.end(); ++it) {
+        if (it->args)
+            it->args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+        if (it->deferral)
+            it->deferral->Complete();
+    }
+    impl->pendingPermissions.clear();
     if (impl->controller) {
         impl->controller->Close();
         impl->controller.Reset();

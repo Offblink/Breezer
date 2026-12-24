@@ -56,7 +56,12 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_bookmarks_folder ON bookmarks(folder_id, position)"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS zoom("
                        "host TEXT PRIMARY KEY,"
-                       "factor REAL NOT NULL)")
+                       "factor REAL NOT NULL)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS permissions("
+                       "origin TEXT NOT NULL,"
+                       "kind INTEGER NOT NULL,"
+                       "decision INTEGER NOT NULL,"
+                       "PRIMARY KEY(origin, kind))")
     };
     for (const QString &sql : schema) {
         if (!q.exec(sql)) {
@@ -292,5 +297,41 @@ void BrowserStore::setZoomForHost(const QString &host, qreal factor)
                              "ON CONFLICT(host) DO UPDATE SET factor = excluded.factor"));
     q.addBindValue(host.toLower());
     q.addBindValue(factor);
+    q.exec();
+}
+
+int BrowserStore::permissionDecision(const QString &origin, int kind) const
+{
+    if (!m_open || origin.isEmpty())
+        return 0;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT decision FROM permissions WHERE origin = ? AND kind = ?"));
+    q.addBindValue(origin.toLower());
+    q.addBindValue(kind);
+    if (q.exec() && q.next())
+        return q.value(0).toInt();
+    return 0;
+}
+
+void BrowserStore::setPermissionDecision(const QString &origin, int kind, int decision)
+{
+    if (!m_open || origin.isEmpty())
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (decision <= 0) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("DELETE FROM permissions WHERE origin = ? AND kind = ?"));
+        q.addBindValue(origin.toLower());
+        q.addBindValue(kind);
+        q.exec();
+        return;
+    }
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("INSERT INTO permissions(origin, kind, decision) VALUES(?,?,?) "
+                             "ON CONFLICT(origin, kind) DO UPDATE SET decision = excluded.decision"));
+    q.addBindValue(origin.toLower());
+    q.addBindValue(kind);
+    q.addBindValue(decision);
     q.exec();
 }
