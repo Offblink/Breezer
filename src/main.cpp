@@ -1,0 +1,324 @@
+#include "core/download/SimpleDownload.h"
+#include "shell/ShellController.h"
+
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkProxy>
+#include <QNetworkProxyFactory>
+#include <QNetworkProxyQuery>
+#include <QStandardPaths>
+#include <QStringList>
+#include <QTimer>
+#include <QUrl>
+
+#include <objbase.h>
+
+namespace {
+
+int runHeadlessDownload(const QUrl &url, const QString &outDir, const QString &jsonPath,
+                        int streams, const QString &expectedSha, bool noProxy,
+                        const QString &proxyUrl)
+{
+    QDir().mkpath(outDir);
+    QString name = QUrl::fromPercentEncoding(url.fileName().toUtf8());
+    if (name.isEmpty())
+        name = QStringLiteral("download.bin");
+    const QString target = QDir(outDir).filePath(name);
+
+    SimpleDownload dl;
+    if (noProxy) {
+        dl.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+    } else if (!proxyUrl.isEmpty()) {
+        const QUrl pu(proxyUrl);
+        dl.setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, pu.host(),
+                                  pu.port() > 0 ? pu.port() : 8080));
+    } else {
+        const QList<QNetworkProxy> proxies =
+            QNetworkProxyFactory::systemProxyForQuery(QNetworkProxyQuery(url));
+        dl.setProxy(proxies.isEmpty() ? QNetworkProxy(QNetworkProxy::NoProxy) : proxies.first());
+    }
+
+    int exitCode = 1;
+    QString finalPath;
+    QString error;
+    bool timedOut = false;
+    QEventLoop loop;
+    QObject::connect(&dl, &SimpleDownload::finished,
+                     [&](bool, const QString &path, const QString &err, int code) {
+                         exitCode = code;
+                         finalPath = path;
+                         error = err;
+                         loop.quit();
+                     });
+    QTimer::singleShot(120000, &loop, [&]() {
+        timedOut = true;
+        exitCode = 1;
+        error = QStringLiteral("timeout");
+        loop.quit();
+    });
+    dl.start(url, target, QString(), QString(), expectedSha);
+    if (dl.isRunning())
+        loop.exec();
+
+    QJsonObject report;
+    report.insert(QStringLiteral("timestamp"),
+                  QDateTime::currentDateTime().toString(Qt::ISODate));
+    report.insert(QStringLiteral("url"), url.toString());
+    report.insert(QStringLiteral("outDir"), outDir);
+    report.insert(QStringLiteral("streams"), streams);
+    report.insert(QStringLiteral("target"), target);
+    report.insert(QStringLiteral("path"), finalPath);
+    report.insert(QStringLiteral("exitCode"), exitCode);
+    report.insert(QStringLiteral("ok"), exitCode == 0);
+    if (!error.isEmpty())
+        report.insert(QStringLiteral("error"), error);
+    if (timedOut)
+        report.insert(QStringLiteral("timedOut"), true);
+    report.insert(QStringLiteral("events"), dl.events());
+    QDir().mkpath(QFileInfo(jsonPath).absolutePath());
+    QFile out(jsonPath);
+    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        out.write(QJsonDocument(report).toJson(QJsonDocument::Indented));
+    return exitCode;
+}
+
+QString defaultConfigDir()
+{
+    const QString env = qEnvironmentVariable("TENDER_BROWSER_CONFIG_DIR");
+    if (!env.isEmpty())
+        return QDir::cleanPath(env);
+    const QString appData = qEnvironmentVariable("APPDATA");
+    if (!appData.isEmpty())
+        return QDir(appData).filePath(QStringLiteral("TenderBrowser"));
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+        .filePath(QStringLiteral("TenderBrowser"));
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QGuiApplication app(argc, argv);
+    QCoreApplication::setApplicationName(QStringLiteral("TenderBrowser"));
+    QCoreApplication::setOrganizationName(QStringLiteral("TenderBrowser"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QStringLiteral("TenderBrowser (M0 engine probe shell)"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+
+    const QCommandLineOption openUrlOpt(QStringLiteral("open-url"),
+                                        QStringLiteral("Open URL on launch"), QStringLiteral("url"));
+    const QCommandLineOption compatProbeOpt(QStringLiteral("compat-probe"),
+                                            QStringLiteral("Run codec/API compat probe, write JSON, exit"),
+                                            QStringLiteral("file"));
+    const QCommandLineOption probeOpt(QStringLiteral("probe"),
+                                      QStringLiteral("Write viewport/DPI/geometry report JSON and exit"),
+                                      QStringLiteral("file"));
+    const QCommandLineOption evalFileOpt(QStringLiteral("eval-file"),
+                                         QStringLiteral("JS file to evaluate after load"),
+                                         QStringLiteral("file"));
+    const QCommandLineOption evalOutOpt(QStringLiteral("eval-out"),
+                                        QStringLiteral("Output JSON for --eval-file"),
+                                        QStringLiteral("file"));
+    const QCommandLineOption evalDelayOpt(QStringLiteral("eval-delay"),
+                                          QStringLiteral("Delay after load before eval (ms)"),
+                                          QStringLiteral("ms"));
+    const QCommandLineOption evalWaitOpt(QStringLiteral("eval-wait"),
+                                         QStringLiteral("After --eval-file, wait N ms and evaluate again"),
+                                         QStringLiteral("ms"));
+    const QCommandLineOption clickSelectorOpt(QStringLiteral("click-selector"),
+                                              QStringLiteral("CDP-click the first element matching CSS selector between evals"),
+                                              QStringLiteral("css"));
+    const QCommandLineOption grabWindowOpt(QStringLiteral("grab-window"),
+                                           QStringLiteral("Window objectName to grab"),
+                                           QStringLiteral("name"));
+    const QCommandLineOption grabFileOpt(QStringLiteral("grab-file"),
+                                         QStringLiteral("Output PNG path for --grab-window"),
+                                         QStringLiteral("png"));
+    const QCommandLineOption grabDelayOpt(QStringLiteral("grab-delay"),
+                                          QStringLiteral("Delay before grab (ms)"),
+                                          QStringLiteral("ms"));
+    const QCommandLineOption quitAfterOpt(QStringLiteral("quit-after"),
+                                          QStringLiteral("Quit after N ms (smoke tests)"),
+                                          QStringLiteral("ms"));
+    const QCommandLineOption configDirOpt(QStringLiteral("config-dir"),
+                                          QStringLiteral("Config/profile root (default %APPDATA%/TenderBrowser or TENDER_BROWSER_CONFIG_DIR)"),
+                                          QStringLiteral("dir"));
+    const QCommandLineOption userDataDirOpt(QStringLiteral("user-data-dir"),
+                                             QStringLiteral("WebView2 user data dir (default <config-dir>/WebView2)"),
+                                             QStringLiteral("dir"));
+    const QCommandLineOption proxyOpt(QStringLiteral("proxy"),
+                                      QStringLiteral("Upstream proxy for WebView2 (--proxy-server=<url>)"),
+                                      QStringLiteral("url"));
+    const QCommandLineOption proxyBypassOpt(QStringLiteral("proxy-bypass"),
+                                             QStringLiteral("Proxy bypass list (default localhost;127.0.0.1)"),
+                                             QStringLiteral("list"));
+    const QCommandLineOption noProxyOpt(QStringLiteral("no-proxy"),
+                                        QStringLiteral("Force direct connection (--no-proxy-server)"));
+    const QCommandLineOption autoplayOpt(QStringLiteral("autoplay"),
+                                         QStringLiteral("Allow autoplay without user gesture (probe only)"));
+    const QCommandLineOption routeProbeOpt(QStringLiteral("route-probe"),
+                                           QStringLiteral("Run WebResourceRequested route probe, write JSON, exit"),
+                                           QStringLiteral("file"));
+    const QCommandLineOption routeHostOpt(QStringLiteral("route-host"),
+                                          QStringLiteral("Intercepted host for --route-probe (default route.test)"),
+                                          QStringLiteral("host"));
+    const QCommandLineOption routeDirOpt(QStringLiteral("route-dir"),
+                                         QStringLiteral("Local site root served for --route-probe"),
+                                         QStringLiteral("dir"));
+    const QCommandLineOption downloadTestOpt(QStringLiteral("download-test"),
+                                             QStringLiteral("Open page and exercise DownloadStarting interception"),
+                                             QStringLiteral("url"));
+    const QCommandLineOption downloadOutOpt(QStringLiteral("download-out"),
+                                            QStringLiteral("Download output directory"),
+                                            QStringLiteral("dir"));
+    const QCommandLineOption downloadJsonOpt(QStringLiteral("download-json"),
+                                             QStringLiteral("Output JSON for --download-test"),
+                                             QStringLiteral("file"));
+    const QCommandLineOption downloadProbeOpt(QStringLiteral("download-probe"),
+                                              QStringLiteral("Headless download probe for URL (no window)"),
+                                              QStringLiteral("url"));
+    const QCommandLineOption downloadProbeJsonOpt(QStringLiteral("download-probe-json"),
+                                                  QStringLiteral("Output JSON for --download-probe"),
+                                                  QStringLiteral("file"));
+    const QCommandLineOption sha256Opt(QStringLiteral("sha256"),
+                                       QStringLiteral("Expected sha256 for --download-probe"),
+                                       QStringLiteral("hex"));
+    const QCommandLineOption streamsOpt(QStringLiteral("streams"),
+                                        QStringLiteral("Streams parameter (skeleton records it; default 4)"),
+                                        QStringLiteral("n"));
+
+    parser.addOption(openUrlOpt);
+    parser.addOption(routeProbeOpt);
+    parser.addOption(routeHostOpt);
+    parser.addOption(routeDirOpt);
+    parser.addOption(downloadTestOpt);
+    parser.addOption(downloadOutOpt);
+    parser.addOption(downloadJsonOpt);
+    parser.addOption(downloadProbeOpt);
+    parser.addOption(downloadProbeJsonOpt);
+    parser.addOption(sha256Opt);
+    parser.addOption(streamsOpt);
+    parser.addOption(compatProbeOpt);
+    parser.addOption(probeOpt);
+    parser.addOption(evalFileOpt);
+    parser.addOption(evalOutOpt);
+    parser.addOption(evalDelayOpt);
+    parser.addOption(evalWaitOpt);
+    parser.addOption(clickSelectorOpt);
+    parser.addOption(grabWindowOpt);
+    parser.addOption(grabFileOpt);
+    parser.addOption(grabDelayOpt);
+    parser.addOption(quitAfterOpt);
+    parser.addOption(configDirOpt);
+    parser.addOption(userDataDirOpt);
+    parser.addOption(proxyOpt);
+    parser.addOption(proxyBypassOpt);
+    parser.addOption(noProxyOpt);
+    parser.addOption(autoplayOpt);
+    parser.process(app);
+
+    LaunchOptions options;
+    options.configDir = parser.isSet(configDirOpt) ? parser.value(configDirOpt)
+                                                   : defaultConfigDir();
+    options.configDir = QDir::cleanPath(options.configDir);
+    options.userDataDir = parser.isSet(userDataDirOpt)
+        ? parser.value(userDataDirOpt)
+        : QDir(options.configDir).filePath(QStringLiteral("WebView2"));
+    options.userDataDir = QDir::cleanPath(options.userDataDir);
+
+    if (parser.isSet(openUrlOpt))
+        options.initialUrl = parser.value(openUrlOpt);
+    if (parser.isSet(compatProbeOpt))
+        options.compatProbeFile = QDir::cleanPath(parser.value(compatProbeOpt));
+    if (parser.isSet(probeOpt))
+        options.probeFile = QDir::cleanPath(parser.value(probeOpt));
+    if (parser.isSet(evalFileOpt))
+        options.evalFile = QDir::cleanPath(parser.value(evalFileOpt));
+    if (parser.isSet(evalOutOpt))
+        options.evalOutFile = QDir::cleanPath(parser.value(evalOutOpt));
+    if (parser.isSet(evalDelayOpt))
+        options.evalDelayMs = parser.value(evalDelayOpt).toInt();
+    if (parser.isSet(evalWaitOpt))
+        options.evalRepeatDelayMs = parser.value(evalWaitOpt).toInt();
+    if (parser.isSet(clickSelectorOpt))
+        options.clickSelector = parser.value(clickSelectorOpt);
+    if (parser.isSet(grabWindowOpt) && parser.isSet(grabFileOpt))
+        options.grabFile = QDir::cleanPath(parser.value(grabFileOpt));
+    if (parser.isSet(grabDelayOpt))
+        options.grabDelayMs = parser.value(grabDelayOpt).toInt();
+    if (parser.isSet(quitAfterOpt))
+        options.quitAfterMs = parser.value(quitAfterOpt).toInt();
+    if (parser.isSet(routeProbeOpt))
+        options.routeProbeFile = QDir::cleanPath(parser.value(routeProbeOpt));
+    if (parser.isSet(routeHostOpt))
+        options.routeHost = parser.value(routeHostOpt);
+    if (parser.isSet(routeDirOpt))
+        options.routeDir = QDir::cleanPath(parser.value(routeDirOpt));
+    if (parser.isSet(downloadOutOpt))
+        options.downloadOutDir = QDir::cleanPath(parser.value(downloadOutOpt));
+    if (parser.isSet(downloadJsonOpt))
+        options.downloadJsonFile = QDir::cleanPath(parser.value(downloadJsonOpt));
+    if (parser.isSet(downloadTestOpt)) {
+        options.downloadTest = true;
+        options.initialUrl = parser.value(downloadTestOpt);
+    }
+
+    if (parser.isSet(noProxyOpt)) {
+        options.browserArguments << QStringLiteral("--no-proxy-server");
+    } else if (parser.isSet(proxyOpt)) {
+        options.browserArguments
+            << (QStringLiteral("--proxy-server=") + parser.value(proxyOpt));
+        const QString bypass = parser.isSet(proxyBypassOpt)
+            ? parser.value(proxyBypassOpt)
+            : QStringLiteral("localhost;127.0.0.1");
+        options.browserArguments
+            << (QStringLiteral("--proxy-bypass-list=") + bypass);
+    }
+    if (parser.isSet(autoplayOpt))
+        options.browserArguments << QStringLiteral("--autoplay-policy=no-user-gesture-required");
+
+    if (parser.isSet(downloadProbeOpt)) {
+        const QUrl url(parser.value(downloadProbeOpt));
+        if (!url.isValid()) {
+            qWarning("TenderBrowser: invalid --download-probe URL");
+            return 1;
+        }
+        const QString outDir = parser.isSet(downloadOutOpt)
+            ? QDir::cleanPath(parser.value(downloadOutOpt))
+            : QDir(options.configDir).filePath(QStringLiteral("downloads"));
+        const QString jsonPath = parser.isSet(downloadProbeJsonOpt)
+            ? QDir::cleanPath(parser.value(downloadProbeJsonOpt))
+            : QDir(outDir).filePath(QStringLiteral("download-probe.json"));
+        const int streams = parser.isSet(streamsOpt) ? parser.value(streamsOpt).toInt() : 4;
+        const QString proxyValue = parser.isSet(proxyOpt) ? parser.value(proxyOpt) : QString();
+        return runHeadlessDownload(url, outDir, jsonPath, streams,
+                                   parser.isSet(sha256Opt) ? parser.value(sha256Opt) : QString(),
+                                   parser.isSet(noProxyOpt), proxyValue);
+    }
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool comOwned = SUCCEEDED(comHr);
+
+    ShellController controller(options);
+    if (!controller.start()) {
+        if (comOwned)
+            CoUninitialize();
+        return 1;
+    }
+    const int rc = app.exec();
+    controller.shutdown();
+    if (comOwned)
+        CoUninitialize();
+    return rc;
+}

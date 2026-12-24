@@ -1,0 +1,67 @@
+{
+    "events": [
+        {
+            "engine": "segmented-probe",
+            "kind": "download-starting",
+            "mime": "application/octet-stream",
+            "suggested": "protected.bin",
+            "target": "C:/tmp/scratch/tenderbrowser-m0/dl-gui/protected.bin",
+            "uri": "http://127.0.0.1:8766/dl/protected.bin"
+        },
+        {
+            "cookiesPresent": true,
+            "kind": "custom-start",
+            "target": "C:/tmp/scratch/tenderbrowser-m0/dl-gui/protected.bin",
+            "url": "http://127.0.0.1:8766/dl/protected.bin"
+        },
+        {
+            "events": [
+                {
+                    "acceptRanges": "bytes",
+                    "contentLength": 5242880,
+                    "contentRange": "",
+                    "kind": "probe",
+                    "resumedFrom": 0,
+                    "status": 200,
+                    "t": 1798101997593
+                },
+                {
+                    "kind": "progress",
+                    "received": 14600,
+                    "t": 1798101997594,
+                    "total": 5242880
+                },
+                {
+                    "kind": "done",
+                    "path": "C:/tmp/scratch/tenderbrowser-m0/dl-gui/protected.bin",
+                    "sha256": "6a7b48e6ada4dd3899bb09f0fa2b91cdc155d51f7f560183503f1ac6afb05101",
+                    "size": 5242880,
+                    "t": 1798101997695
+                }
+            ],
+            "exitCode": 0,
+            "kind": "done",
+            "path": "C:/tmp/scratch/tenderbrowser-m0/dl-gui/protected.bin",
+            "sha256": "6a7b48e6ada4dd3899bb09f0fa2b91cdc155d51f7f560183503f1ac6afb05101",
+            "shaMatch": true,
+            "size": 5242880,
+            "url": "http://127.0.0.1:8766/dl/protected.bin",
+            "via": "segmented-probe"
+        }
+    ],
+    "files": [
+        {
+            "name": "protected.bin",
+            "path": "C:/tmp/scratch/tenderbrowser-m0/dl-gui/protected.bin",
+            "sha256": "6a7b48e6ada4dd3899bb09f0fa2b91cdc155d51f7f560183503f1ac6afb05101",
+            "size": 5242880,
+            "via": "segmented-probe"
+        }
+    ],
+    "leftoverParts": [
+    ],
+    "outDir": "C:/tmp/scratch/tenderbrowser-m0/dl-gui",
+    "stillActive": false,
+    "timestamp": "2026-12-24T16:46:38",
+    "url": "http://127.0.0.1:8766/dl/page.html"
+}

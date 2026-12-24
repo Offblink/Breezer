@@ -1,0 +1,15 @@
+{
+    "navigation": {
+        "success": true,
+        "webErrorStatus": 0
+    },
+    "ok": true,
+    "raw": "\"{\\\"title\\\":\\\"Proxy Probe OK\\\",\\\"text\\\":\\\"served by proxy\\\",\\\"href\\\":\\\"http://probe.invalid/index.html\\\"}\"",
+    "result": {
+        "href": "http://probe.invalid/index.html",
+        "text": "served by proxy",
+        "title": "Proxy Probe OK"
+    },
+    "timestamp": "2026-12-24T16:45:58",
+    "url": "http://probe.invalid/index.html"
+}

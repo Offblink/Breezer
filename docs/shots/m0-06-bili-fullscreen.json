@@ -1,0 +1,48 @@
+{
+    "ok": true,
+    "okSecond": true,
+    "raw": "\"{\\\"fullscreenElement\\\":null,\\\"innerW\\\":1280,\\\"innerH\\\":724,\\\"outerW\\\":1280,\\\"outerH\\\":724,\\\"video\\\":{\\\"paused\\\":false,\\\"t\\\":5.63,\\\"w\\\":640,\\\"h\\\":360,\\\"err\\\":0},\\\"fsBtn\\\":{\\\"x\\\":764,\\\"y\\\":549,\\\"w\\\":36,\\\"h\\\":22}}\"",
+    "rawSecond": "\"{\\\"fullscreenElement\\\":\\\"DIV.bpx-player-container\\\",\\\"innerW\\\":1280,\\\"innerH\\\":724,\\\"outerW\\\":1280,\\\"outerH\\\":724,\\\"video\\\":{\\\"paused\\\":false,\\\"t\\\":7.66,\\\"w\\\":640,\\\"h\\\":360,\\\"err\\\":0},\\\"fsBtn\\\":{\\\"x\\\":1214,\\\"y\\\":671,\\\"w\\\":54,\\\"h\\\":43}}\"",
+    "result": {
+        "fsBtn": {
+            "h": 22,
+            "w": 36,
+            "x": 764,
+            "y": 549
+        },
+        "fullscreenElement": null,
+        "innerH": 724,
+        "innerW": 1280,
+        "outerH": 724,
+        "outerW": 1280,
+        "video": {
+            "err": 0,
+            "h": 360,
+            "paused": false,
+            "t": 5.63,
+            "w": 640
+        }
+    },
+    "resultSecond": {
+        "fsBtn": {
+            "h": 43,
+            "w": 54,
+            "x": 1214,
+            "y": 671
+        },
+        "fullscreenElement": "DIV.bpx-player-container",
+        "innerH": 724,
+        "innerW": 1280,
+        "outerH": 724,
+        "outerW": 1280,
+        "video": {
+            "err": 0,
+            "h": 360,
+            "paused": false,
+            "t": 7.66,
+            "w": 640
+        }
+    },
+    "timestamp": "2026-12-24T16:39:52",
+    "url": "https://www.bilibili.com/video/BV1mSUez2Epe/"
+}

@@ -1,0 +1,36 @@
+{
+    "events": [
+        {
+            "acceptRanges": "bytes",
+            "contentLength": 5242880,
+            "contentRange": "",
+            "kind": "probe",
+            "resumedFrom": 0,
+            "status": 200,
+            "t": 1798101983093
+        },
+        {
+            "kind": "progress",
+            "received": 40880,
+            "t": 1798101983094,
+            "total": 5242880
+        },
+        {
+            "expectedSha256": "6a7b48e6ada4dd3899bb09f0fa2b91cdc155d51f7f560183503f1ac6afb05101",
+            "kind": "done",
+            "path": "C:/tmp/scratch/tenderbrowser-m0/dl-headless/open.bin",
+            "sha256": "6a7b48e6ada4dd3899bb09f0fa2b91cdc155d51f7f560183503f1ac6afb05101",
+            "shaMatch": true,
+            "size": 5242880,
+            "t": 1798101983199
+        }
+    ],
+    "exitCode": 0,
+    "ok": true,
+    "outDir": "C:/tmp/scratch/tenderbrowser-m0/dl-headless",
+    "path": "C:/tmp/scratch/tenderbrowser-m0/dl-headless/open.bin",
+    "streams": 4,
+    "target": "C:/tmp/scratch/tenderbrowser-m0/dl-headless/open.bin",
+    "timestamp": "2026-12-24T16:46:23",
+    "url": "http://127.0.0.1:8766/dl/open.bin"
+}

@@ -1,0 +1,78 @@
+cmake_minimum_required(VERSION 3.21)
+project(TenderBrowser VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick Network Sql)
+qt_standard_project_setup(REQUIRES 6.8)
+
+# WebView2 SDK (NuGet package, native headers + static loader).
+set(WEBVIEW2_ROOT "C:/Users/37549/.nuget/packages/microsoft.web.webview2/1.0.3719.77/build/native"
+    CACHE PATH "WebView2 SDK native directory (include/, x64/WebView2LoaderStatic.lib)")
+if(NOT EXISTS "${WEBVIEW2_ROOT}/include/WebView2.h")
+    message(FATAL_ERROR "WebView2 SDK not found at WEBVIEW2_ROOT=${WEBVIEW2_ROOT}")
+endif()
+
+set(APP_SOURCES
+    src/core/CompatProbe.h
+    src/core/CompatProbe.cpp
+    src/core/ProbeParse.h
+    src/core/ProbeParse.cpp
+    src/core/route/RouteProbeHelpers.h
+    src/core/route/RouteProbeHelpers.cpp
+    src/core/download/SimpleDownload.h
+    src/core/download/SimpleDownload.cpp
+    src/engine/BrowserEngine.h
+    src/engine/WebView2Engine.h
+    src/engine/WebView2Engine.cpp
+    src/shell/ShellController.h
+    src/shell/ShellController.cpp
+)
+
+qt_add_executable(TenderBrowser WIN32 src/main.cpp ${APP_SOURCES})
+set_target_properties(TenderBrowser PROPERTIES OUTPUT_NAME "TenderBrowser")
+
+set_source_files_properties(qml/Expressive.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+
+qt_add_qml_module(TenderBrowser
+    URI TenderBrowser
+    VERSION 1.0
+    QML_FILES
+        qml/Expressive.qml
+        qml/BrowserWindow.qml
+    SOURCES ${APP_SOURCES}
+)
+
+target_include_directories(TenderBrowser PRIVATE src "${WEBVIEW2_ROOT}/include")
+target_compile_definitions(TenderBrowser PRIVATE
+    _WIN32_WINNT=0x0A00
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    UNICODE
+    _UNICODE
+)
+target_link_libraries(TenderBrowser PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Network Qt6::Sql
+    "${WEBVIEW2_ROOT}/x64/WebView2LoaderStatic.lib"
+    dwmapi shell32 ole32 oleaut32 uuid shlwapi user32 gdi32 advapi32
+    version propsys windowsapp
+)
+
+# ---- tests ----
+option(BUILD_TESTING "Build tests" ON)
+if(BUILD_TESTING)
+    enable_testing()
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
+    qt_add_executable(TenderBrowserTests
+        tests/test_core.cpp
+        src/core/CompatProbe.h src/core/CompatProbe.cpp
+        src/core/ProbeParse.h src/core/ProbeParse.cpp
+        src/core/route/RouteProbeHelpers.h src/core/route/RouteProbeHelpers.cpp
+    )
+    target_include_directories(TenderBrowserTests PRIVATE src)
+    target_compile_definitions(TenderBrowserTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
+    target_link_libraries(TenderBrowserTests PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+    add_test(NAME TenderBrowserTests COMMAND TenderBrowserTests)
+endif()

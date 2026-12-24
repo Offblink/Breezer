@@ -1,0 +1,190 @@
+{
+    "content": {
+        "controllerBounds": [
+            0,
+            144,
+            1920,
+            1086
+        ],
+        "logical": [
+            0,
+            96,
+            1280,
+            724
+        ],
+        "physical": [
+            0,
+            144,
+            1920,
+            1086
+        ]
+    },
+    "ok": true,
+    "probe": "route",
+    "result": {
+        "appJs": {
+            "bytes": 30,
+            "contentType": "text/javascript; charset=utf-8",
+            "loadedVar": true,
+            "status": 200
+        },
+        "done": true,
+        "full": {
+            "acceptRanges": "bytes",
+            "bytes": 1048576,
+            "contentType": "application/octet-stream",
+            "status": 200
+        },
+        "missing": {
+            "status": 404
+        },
+        "pending": false,
+        "range": {
+            "bytes": 10,
+            "contentRange": "bytes 10-19/4096",
+            "first": 10,
+            "last": 19,
+            "status": 206
+        },
+        "range416": {
+            "contentRange": "bytes */4096",
+            "status": 416
+        },
+        "rangeSuffix": {
+            "bytes": 5,
+            "contentRange": "bytes 4091-4095/4096",
+            "status": 206
+        },
+        "sw": {
+            "error": "TypeError: Failed to register a ServiceWorker for scope ('http://localhost/') with script ('http://localhost/sw.js'): An unknown error occurred when fetching the script."
+        },
+        "traversal": {
+            "body": "404 not found",
+            "status": 404
+        },
+        "traversalEncoded": {
+            "body": "403 forbidden: path escapes route root",
+            "status": 403
+        }
+    },
+    "routeDir": "C:/tmp/scratch/tenderbrowser-m0/routesite",
+    "routeHost": "localhost",
+    "routeLog": [
+        {
+            "contentLength": 2879,
+            "method": "GET",
+            "path": "/index.html",
+            "range": "",
+            "resourceContext": 1,
+            "status": 200,
+            "url": "http://localhost/index.html"
+        },
+        {
+            "contentLength": 30,
+            "method": "GET",
+            "path": "/app.js",
+            "range": "",
+            "resourceContext": 6,
+            "status": 200,
+            "url": "http://localhost/app.js"
+        },
+        {
+            "contentLength": 30,
+            "method": "GET",
+            "path": "/app.js",
+            "range": "",
+            "resourceContext": 7,
+            "status": 200,
+            "url": "http://localhost/app.js"
+        },
+        {
+            "contentLength": 1048576,
+            "method": "GET",
+            "path": "/data.bin",
+            "range": "",
+            "resourceContext": 7,
+            "status": 200,
+            "url": "http://localhost/data.bin"
+        },
+        {
+            "contentLength": 13,
+            "method": "GET",
+            "path": "/favicon.ico",
+            "range": "",
+            "resourceContext": 16,
+            "status": 404,
+            "url": "http://localhost/favicon.ico"
+        },
+        {
+            "contentLength": 10,
+            "method": "GET",
+            "path": "/range.bin",
+            "range": "bytes=10-19",
+            "resourceContext": 7,
+            "status": 206,
+            "url": "http://localhost/range.bin"
+        },
+        {
+            "contentLength": 5,
+            "method": "GET",
+            "path": "/range.bin",
+            "range": "bytes=-5",
+            "resourceContext": 7,
+            "status": 206,
+            "url": "http://localhost/range.bin"
+        },
+        {
+            "contentLength": 0,
+            "method": "GET",
+            "path": "/range.bin",
+            "range": "bytes=99999-",
+            "resourceContext": 7,
+            "status": 416,
+            "url": "http://localhost/range.bin"
+        },
+        {
+            "contentLength": 13,
+            "method": "GET",
+            "path": "/secret.txt",
+            "range": "",
+            "resourceContext": 7,
+            "status": 404,
+            "url": "http://localhost/secret.txt"
+        },
+        {
+            "contentLength": 38,
+            "method": "GET",
+            "path": "/../secret.txt",
+            "range": "",
+            "resourceContext": 7,
+            "status": 403,
+            "url": "http://localhost/..%2fsecret.txt"
+        },
+        {
+            "contentLength": 13,
+            "method": "GET",
+            "path": "/nope.txt",
+            "range": "",
+            "resourceContext": 7,
+            "status": 404,
+            "url": "http://localhost/nope.txt"
+        }
+    ],
+    "runtime": "159.0.4402.78",
+    "timestamp": "2026-12-24T16:44:35",
+    "url": "http://localhost/index.html",
+    "window": {
+        "devicePixelRatio": 1.5,
+        "geometryLogical": [
+            0,
+            0,
+            1280,
+            820
+        ],
+        "physicalSize": [
+            1920,
+            1230
+        ],
+        "visible": true
+    }
+}

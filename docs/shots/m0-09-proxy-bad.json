@@ -1,0 +1,15 @@
+{
+    "navigation": {
+        "success": false,
+        "webErrorStatus": 9
+    },
+    "ok": true,
+    "raw": "\"{\\\"title\\\":\\\"probe.invalid\\\",\\\"text\\\":\\\"你尚未连接\\\\n\\\\n代理服务器可能有问题，或地址不正确。\\\\n\\\\n请尝试：\\\\n\\\\n正在与你的组织联系\\\\n检查代理地址\\\\nERR_PROXY_CONNECTION_FAILED\\\\nMicrosoft Edge\\\",\\\"href\\\":\\\"chrome-error://chromewebdata/\\\"}\"",
+    "result": {
+        "href": "chrome-error://chromewebdata/",
+        "text": "你尚未连接\n\n代理服务器可能有问题，或地址不正确。\n\n请尝试：\n\n正在与你的组织联系\n检查代理地址\nERR_PROXY_CONNECTION_FAILED\nMicrosoft Edge",
+        "title": "probe.invalid"
+    },
+    "timestamp": "2026-12-24T16:46:05",
+    "url": "http://probe.invalid/index.html"
+}

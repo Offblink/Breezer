@@ -1,0 +1,76 @@
+{
+    "navigation": {
+        "success": true,
+        "webErrorStatus": 0
+    },
+    "ok": true,
+    "okSecond": true,
+    "raw": "\"{\\\"title\\\":\\\"《绝区零》耀嘉音EP | 十万次心跳_哔哩哔哩_bilibili\\\",\\\"href\\\":\\\"https://www.bilibili.com/video/BV1mSUez2Epe/\\\",\\\"video\\\":{\\\"paused\\\":false,\\\"currentTime\\\":5.331288,\\\"duration\\\":239,\\\"readyState\\\":4,\\\"videoWidth\\\":640,\\\"videoHeight\\\":360,\\\"error\\\":0,\\\"muted\\\":false,\\\"volume\\\":1,\\\"srcScheme\\\":\\\"blob\\\"},\\\"danmakuNodes\\\":6,\\\"qualities\\\":[\\\"1080P 高码率大会员\\\",\\\"1080P 高清登录即享\\\",\\\"720P 准高清登录即享\\\",\\\"480P 标清登录即享\\\",\\\"360P 流畅\\\",\\\"自动(360P 流畅)\\\"],\\\"controls\\\":{\\\"fullscreen\\\":true,\\\"wide\\\":true,\\\"danmaku\\\":false,\\\"play\\\":true},\\\"hasUnsupported\\\":false}\"",
+    "rawSecond": "\"{\\\"title\\\":\\\"《绝区零》耀嘉音EP | 十万次心跳_哔哩哔哩_bilibili\\\",\\\"href\\\":\\\"https://www.bilibili.com/video/BV1mSUez2Epe/\\\",\\\"video\\\":{\\\"paused\\\":false,\\\"currentTime\\\":7.831959,\\\"duration\\\":239,\\\"readyState\\\":4,\\\"videoWidth\\\":640,\\\"videoHeight\\\":360,\\\"error\\\":0,\\\"muted\\\":false,\\\"volume\\\":1,\\\"srcScheme\\\":\\\"blob\\\"},\\\"danmakuNodes\\\":13,\\\"qualities\\\":[\\\"1080P 高码率大会员\\\",\\\"1080P 高清登录即享\\\",\\\"720P 准高清登录即享\\\",\\\"480P 标清登录即享\\\",\\\"360P 流畅\\\",\\\"自动(360P 流畅)\\\"],\\\"controls\\\":{\\\"fullscreen\\\":true,\\\"wide\\\":true,\\\"danmaku\\\":false,\\\"play\\\":true},\\\"hasUnsupported\\\":false}\"",
+    "result": {
+        "controls": {
+            "danmaku": false,
+            "fullscreen": true,
+            "play": true,
+            "wide": true
+        },
+        "danmakuNodes": 6,
+        "hasUnsupported": false,
+        "href": "https://www.bilibili.com/video/BV1mSUez2Epe/",
+        "qualities": [
+            "1080P 高码率大会员",
+            "1080P 高清登录即享",
+            "720P 准高清登录即享",
+            "480P 标清登录即享",
+            "360P 流畅",
+            "自动(360P 流畅)"
+        ],
+        "title": "《绝区零》耀嘉音EP | 十万次心跳_哔哩哔哩_bilibili",
+        "video": {
+            "currentTime": 5.331288,
+            "duration": 239,
+            "error": 0,
+            "muted": false,
+            "paused": false,
+            "readyState": 4,
+            "srcScheme": "blob",
+            "videoHeight": 360,
+            "videoWidth": 640,
+            "volume": 1
+        }
+    },
+    "resultSecond": {
+        "controls": {
+            "danmaku": false,
+            "fullscreen": true,
+            "play": true,
+            "wide": true
+        },
+        "danmakuNodes": 13,
+        "hasUnsupported": false,
+        "href": "https://www.bilibili.com/video/BV1mSUez2Epe/",
+        "qualities": [
+            "1080P 高码率大会员",
+            "1080P 高清登录即享",
+            "720P 准高清登录即享",
+            "480P 标清登录即享",
+            "360P 流畅",
+            "自动(360P 流畅)"
+        ],
+        "title": "《绝区零》耀嘉音EP | 十万次心跳_哔哩哔哩_bilibili",
+        "video": {
+            "currentTime": 7.831959,
+            "duration": 239,
+            "error": 0,
+            "muted": false,
+            "paused": false,
+            "readyState": 4,
+            "srcScheme": "blob",
+            "videoHeight": 360,
+            "videoWidth": 640,
+            "volume": 1
+        }
+    },
+    "timestamp": "2026-12-24T16:48:31",
+    "url": "https://www.bilibili.com/video/BV1mSUez2Epe/"
+}

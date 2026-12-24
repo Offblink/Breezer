@@ -1,0 +1,36 @@
+{
+    "events": [
+        {
+            "engine": "native",
+            "kind": "download-starting",
+            "mime": "text/plain",
+            "suggested": "blob.txt",
+            "target": "C:/tmp/scratch/tenderbrowser-m0/dl-gui-blob2/blob.txt",
+            "uri": "blob:http://127.0.0.1:8766/0a51dda1-531b-47ba-891a-20b980cea40a"
+        },
+        {
+            "kind": "done",
+            "path": "C:/tmp/scratch/tenderbrowser-m0/dl-gui-blob2/blob.txt",
+            "sha256": "8179d5bf74469d7993eb3b29f9c921a81a79cbd7e2d3224a488873d2a30fe2f9",
+            "size": 19,
+            "state": 2,
+            "url": "blob:http://127.0.0.1:8766/0a51dda1-531b-47ba-891a-20b980cea40a",
+            "via": "native"
+        }
+    ],
+    "files": [
+        {
+            "name": "blob.txt",
+            "path": "C:/tmp/scratch/tenderbrowser-m0/dl-gui-blob2/blob.txt",
+            "sha256": "8179d5bf74469d7993eb3b29f9c921a81a79cbd7e2d3224a488873d2a30fe2f9",
+            "size": 19,
+            "via": "native"
+        }
+    ],
+    "leftoverParts": [
+    ],
+    "outDir": "C:/tmp/scratch/tenderbrowser-m0/dl-gui-blob2",
+    "stillActive": false,
+    "timestamp": "2026-12-24T16:47:33",
+    "url": "http://127.0.0.1:8766/dl/page.html"
+}
