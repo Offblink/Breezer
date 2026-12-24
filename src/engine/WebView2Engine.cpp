@@ -96,10 +96,131 @@ QString fileNameFromDisposition(const QString &disposition)
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// Shared environment state
+// ---------------------------------------------------------------------------
+
+class WebView2EnvState : public std::enable_shared_from_this<WebView2EnvState>
+{
+public:
+    QPointer<WebView2Env> q;
+    ComPtr<ICoreWebView2Environment> env;
+    ComPtr<ICoreWebView2EnvironmentOptions> options; // must outlive async env creation
+    QString runtimeVersion;
+    QString lastError;
+    bool started = false;
+    bool ready = false;
+    bool failed = false;
+    bool closed = false;
+
+    void fail(const QString &message)
+    {
+        lastError = message;
+        failed = true;
+        if (q)
+            emit q->failed(message);
+    }
+
+    void initialize(const QString &userDataDir, const QStringList &browserArguments)
+    {
+        if (started)
+            return;
+        started = true;
+        if (!QDir().mkpath(userDataDir)) {
+            fail(QStringLiteral("Cannot create user data dir: %1").arg(userDataDir));
+            return;
+        }
+
+        LPWSTR version = nullptr;
+        if (SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(nullptr, &version)) && version)
+            runtimeVersion = takeCoString(version);
+        if (runtimeVersion.isEmpty()) {
+            fail(QStringLiteral("WebView2 Runtime not installed"));
+            return;
+        }
+
+        const QString args = browserArguments.join(QLatin1Char(' '));
+        if (!args.isEmpty()) {
+            auto opts = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+            if (opts) {
+                opts->put_AdditionalBrowserArguments(args.toStdWString().c_str());
+                options = static_cast<ICoreWebView2EnvironmentOptions *>(opts.Get());
+            }
+        }
+
+        auto self = shared_from_this();
+        const std::wstring nativeDir = QDir::toNativeSeparators(userDataDir).toStdWString();
+        const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
+            nullptr, nativeDir.c_str(), options.Get(),
+            Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                [self](HRESULT result, ICoreWebView2Environment *env) -> HRESULT {
+                    if (self->closed)
+                        return S_OK;
+                    if (FAILED(result) || !env) {
+                        self->fail(QStringLiteral("CreateCoreWebView2Environment failed: %1")
+                                       .arg(hresultToString(result)));
+                        return S_OK;
+                    }
+                    self->env = env;
+                    self->ready = true;
+                    if (self->q)
+                        emit self->q->ready();
+                    return S_OK;
+                }).Get());
+        if (FAILED(hr))
+            fail(QStringLiteral("CreateCoreWebView2EnvironmentWithOptions failed: %1")
+                     .arg(hresultToString(hr)));
+    }
+};
+
+WebView2Env::WebView2Env(QObject *parent)
+    : QObject(parent)
+    , m_state(std::make_shared<WebView2EnvState>())
+{
+    m_state->q = this;
+}
+
+WebView2Env::~WebView2Env()
+{
+    m_state->closed = true;
+    m_state->q = nullptr;
+    m_state->options.Reset();
+    m_state->env.Reset();
+}
+
+void WebView2Env::initialize(const QString &userDataDir, const QStringList &browserArguments)
+{
+    m_state->initialize(userDataDir, browserArguments);
+}
+
+bool WebView2Env::isReady() const
+{
+    return m_state->ready;
+}
+
+bool WebView2Env::isFailed() const
+{
+    return m_state->failed;
+}
+
+QString WebView2Env::runtimeVersion() const
+{
+    return m_state->runtimeVersion;
+}
+
+QString WebView2Env::lastError() const
+{
+    return m_state->lastError;
+}
+
+// ---------------------------------------------------------------------------
+// Per-tab engine
+// ---------------------------------------------------------------------------
+
 struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl> {
     QPointer<WebView2Engine> q;
-    ComPtr<ICoreWebView2Environment> env;
-    ComPtr<ICoreWebView2EnvironmentOptions> options; // must outlive the async env creation
+    QPointer<WebView2Env> envHost;
+    std::shared_ptr<WebView2EnvState> envState;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
     HWND parent = nullptr;
@@ -108,26 +229,22 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
     bool visible = true;
     bool ready = false;
     bool closed = false;
-    bool started = false;
-    QString runtimeVersion;
+    bool initialized = false;
     QString lastError;
     QString pendingUrl;
     QString userAgent;
+    qreal zoomFactor = 1.0;
+    std::function<bool(int, int)> accelHandler;
 
     bool routeProbeEnabled = false;
     QString routeHost;
     QString routeRootDir;
     QJsonArray routeLog;
-    bool downloadProbeEnabled = false;
-    QString downloadOutDir;
+    bool downloadEnabled = false;
+    QString downloadDir;
     QJsonArray downloadEvents;
     QList<QPointer<SimpleDownload>> customDownloads;
     int nativePending = 0;
-
-    void handleRouteRequest(ICoreWebView2WebResourceRequestedEventArgs *args);
-    void onDownloadStarting(ICoreWebView2DownloadStartingEventArgs *args);
-    void startCustomDownload(const QUrl &url, const QString &target, const QString &cookieHeader);
-    QString uniqueTarget(const QString &fileName) const;
 
     ~Impl()
     {
@@ -136,7 +253,6 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
             controller.Reset();
         }
         webview.Reset();
-        env.Reset();
     }
 
     void fail(const QString &message)
@@ -144,6 +260,13 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
         lastError = message;
         if (q)
             emit q->failed(message);
+    }
+
+    void emitDownload(const QJsonObject &ev)
+    {
+        downloadEvents.append(ev);
+        if (q)
+            emit q->downloadEvent(ev);
     }
 
     void applyBounds()
@@ -160,10 +283,10 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
 
     void createController()
     {
-        if (closed || !env || !parent)
+        if (closed || !envState || !envState->env || !parent)
             return;
         auto self = shared_from_this();
-        const HRESULT hr = env->CreateCoreWebView2Controller(
+        const HRESULT hr = envState->env->CreateCoreWebView2Controller(
             parent,
             Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                 [self](HRESULT result, ICoreWebView2Controller *ctrl) -> HRESULT {
@@ -176,67 +299,50 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
 
     void wireEvents();
     void onControllerCreated(HRESULT hr, ICoreWebView2Controller *ctrl);
+    void handleRouteRequest(ICoreWebView2WebResourceRequestedEventArgs *args);
+    void onDownloadStarting(ICoreWebView2DownloadStartingEventArgs *args);
+    void startCustomDownload(const QUrl &url, const QString &target, const QString &cookieHeader);
+    QString uniqueTarget(const QString &fileName) const;
 };
 
-WebView2Engine::WebView2Engine(QObject *parent)
+WebView2Engine::WebView2Engine(WebView2Env *env, QObject *parent)
     : BrowserEngine(parent)
     , m_impl(std::make_shared<Impl>())
 {
     m_impl->q = this;
+    m_impl->envHost = env;
+    if (env)
+        m_impl->envState = env->m_state;
 }
 
 WebView2Engine::~WebView2Engine() = default;
 
-void WebView2Engine::initialize(void *parentHwnd, const QString &userDataDir,
-                                const QStringList &browserArguments)
+void WebView2Engine::initialize(void *parentHwnd)
 {
     auto impl = m_impl;
-    if (impl->started)
+    if (impl->initialized)
         return;
-    impl->started = true;
+    impl->initialized = true;
     impl->parent = static_cast<HWND>(parentHwnd);
-
-    if (!QDir().mkpath(userDataDir)) {
-        impl->fail(QStringLiteral("Cannot create user data dir: %1").arg(userDataDir));
+    if (!impl->envState || !impl->envHost) {
+        impl->fail(QStringLiteral("WebView2 environment not provided"));
         return;
     }
-
-    LPWSTR version = nullptr;
-    if (SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(nullptr, &version)) && version)
-        impl->runtimeVersion = takeCoString(version);
-    if (impl->runtimeVersion.isEmpty()) {
+    if (!impl->envState->failed && impl->envHost->runtimeVersion().isEmpty())
         impl->fail(QStringLiteral("WebView2 Runtime not installed"));
+    if (impl->envState->failed) {
+        impl->fail(impl->envState->lastError);
         return;
     }
-
-    const QString args = browserArguments.join(QLatin1Char(' '));
-    if (!args.isEmpty()) {
-        auto opts = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
-        if (opts) {
-            opts->put_AdditionalBrowserArguments(args.toStdWString().c_str());
-            impl->options = static_cast<ICoreWebView2EnvironmentOptions *>(opts.Get());
-        }
+    if (impl->envState->ready) {
+        impl->createController();
+        return;
     }
-
-    const std::wstring nativeDir = QDir::toNativeSeparators(userDataDir).toStdWString();
-    const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-        nullptr, nativeDir.c_str(), impl->options.Get(),
-        Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [impl](HRESULT result, ICoreWebView2Environment *env) -> HRESULT {
-                if (impl->closed)
-                    return S_OK;
-                if (FAILED(result) || !env) {
-                    impl->fail(QStringLiteral("CreateCoreWebView2Environment failed: %1")
-                                   .arg(hresultToString(result)));
-                    return S_OK;
-                }
-                impl->env = env;
-                impl->createController();
-                return S_OK;
-            }).Get());
-    if (FAILED(hr))
-        impl->fail(QStringLiteral("CreateCoreWebView2EnvironmentWithOptions failed: %1")
-                       .arg(hresultToString(hr)));
+    QObject::connect(impl->envHost, &WebView2Env::ready, this,
+                     [impl]() { impl->createController(); }, Qt::SingleShotConnection);
+    QObject::connect(impl->envHost, &WebView2Env::failed, this,
+                     [impl](const QString &message) { impl->fail(message); },
+                     Qt::SingleShotConnection);
 }
 
 void WebView2Engine::Impl::onControllerCreated(HRESULT hr, ICoreWebView2Controller *ctrl)
@@ -269,7 +375,7 @@ void WebView2Engine::Impl::onControllerCreated(HRESULT hr, ICoreWebView2Controll
     ComPtr<ICoreWebView2Settings> settings;
     if (SUCCEEDED(webview->get_Settings(&settings)) && settings) {
         settings->put_IsStatusBarEnabled(FALSE);
-        settings->put_AreDefaultContextMenusEnabled(FALSE);
+        settings->put_AreDefaultContextMenusEnabled(TRUE); // event fires only when enabled; handler sets Handled
         settings->put_IsWebMessageEnabled(TRUE);
         ComPtr<ICoreWebView2Settings2> settings2;
         if (SUCCEEDED(settings.As(&settings2)) && settings2) {
@@ -279,6 +385,7 @@ void WebView2Engine::Impl::onControllerCreated(HRESULT hr, ICoreWebView2Controll
         }
     }
 
+    controller->put_ZoomFactor(zoomFactor);
     wireEvents();
     applyBounds();
     controller->put_IsVisible(visible ? TRUE : FALSE);
@@ -349,7 +456,7 @@ void WebView2Engine::Impl::wireEvents()
 
     webview->add_NavigationCompleted(
         Callback<ICoreWebView2NavigationCompletedEventHandler>(
-            [self](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
+            [self](ICoreWebView2 *sender, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
                 if (self->closed || !self->q)
                     return S_OK;
                 BOOL ok = FALSE;
@@ -358,14 +465,23 @@ void WebView2Engine::Impl::wireEvents()
                     args->get_IsSuccess(&ok);
                     args->get_WebErrorStatus(&status);
                 }
+                // DocumentTitleChanged only fires when the title changes across
+                // navigations; re-emitting here keeps the tab title fresh when
+                // a page with the same title is reloaded/re-navigated.
+                if (ok && sender) {
+                    LPWSTR title = nullptr;
+                    if (SUCCEEDED(sender->get_DocumentTitle(&title)) && title) {
+                        const QString t = takeCoString(title);
+                        if (!t.isEmpty())
+                            emit self->q->titleChanged(t);
+                    }
+                }
                 emit self->q->loadingChanged(false);
                 emit self->q->navigationCompleted(ok != FALSE, int(status), QString());
                 return S_OK;
             }).Get(),
         nullptr);
 
-    // M0: no tab UI yet — keep popups from spawning uncontrolled WebView2
-    // windows; navigate the same view to the requested URL.
     webview->add_NewWindowRequested(
         Callback<ICoreWebView2NewWindowRequestedEventHandler>(
             [self](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
@@ -374,17 +490,105 @@ void WebView2Engine::Impl::wireEvents()
                 LPWSTR uri = nullptr;
                 args->get_Uri(&uri);
                 const QString url = uri ? takeCoString(uri) : QString();
+                BOOL userInitiated = FALSE;
+                args->get_IsUserInitiated(&userInitiated);
                 args->put_Handled(TRUE);
-                if (!url.isEmpty() && self->webview && self->ready) {
-                    const std::wstring w = url.toStdWString();
-                    self->webview->Navigate(w.c_str());
+                if (!url.isEmpty())
+                    emit self->q->newWindowRequested(url, userInitiated != FALSE);
+                return S_OK;
+            }).Get(),
+        nullptr);
+
+    webview->add_ContainsFullScreenElementChanged(
+        Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
+            [self](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+                if (self->closed || !self->q || !sender)
+                    return S_OK;
+                BOOL full = FALSE;
+                sender->get_ContainsFullScreenElement(&full);
+                emit self->q->fullScreenChanged(full != FALSE);
+                return S_OK;
+            }).Get(),
+        nullptr);
+
+    ComPtr<ICoreWebView2_11> w11;
+    if (SUCCEEDED(webview.As(&w11)) && w11) {
+        w11->add_ContextMenuRequested(
+            Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+                [self](ICoreWebView2 *, ICoreWebView2ContextMenuRequestedEventArgs *args) -> HRESULT {
+                    if (self->closed || !self->q || !args)
+                        return S_OK;
+                    POINT pt{0, 0};
+                    args->get_Location(&pt);
+                    bool editable = false;
+                    bool hasSelection = false;
+                    QString linkUri;
+                    ComPtr<ICoreWebView2ContextMenuTarget> target;
+                    if (SUCCEEDED(args->get_ContextMenuTarget(&target)) && target) {
+                        BOOL edit = FALSE;
+                        BOOL hasSel = FALSE;
+                        BOOL hasLink = FALSE;
+                        target->get_IsEditable(&edit);
+                        target->get_HasSelection(&hasSel);
+                        target->get_HasLinkUri(&hasLink);
+                        editable = edit != FALSE;
+                        hasSelection = hasSel != FALSE;
+                        if (hasLink) {
+                            LPWSTR link = nullptr;
+                            if (SUCCEEDED(target->get_LinkUri(&link)) && link)
+                                linkUri = takeCoString(link);
+                        }
+                    }
+                    args->put_Handled(TRUE);
+                    emit self->q->contextMenuRequested(pt.x, pt.y, editable, hasSelection, linkUri);
+                    return S_OK;
+                }).Get(),
+            nullptr);
+    }
+
+    controller->add_AcceleratorKeyPressed(
+        Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+            [self](ICoreWebView2Controller *, ICoreWebView2AcceleratorKeyPressedEventArgs *args)
+                -> HRESULT {
+                if (self->closed || !args)
+                    return S_OK;
+                COREWEBVIEW2_KEY_EVENT_KIND kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                args->get_KeyEventKind(&kind);
+                if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)
+                    return S_OK;
+                UINT vk = 0;
+                args->get_VirtualKey(&vk);
+                int mods = 0;
+                if (GetKeyState(VK_CONTROL) & 0x8000)
+                    mods |= 0x04000000; // Qt::ControlModifier
+                if (GetKeyState(VK_SHIFT) & 0x8000)
+                    mods |= 0x02000000; // Qt::ShiftModifier
+                if (GetKeyState(VK_MENU) & 0x8000)
+                    mods |= 0x08000000; // Qt::AltModifier
+                if (self->accelHandler && self->accelHandler(int(vk), mods)) {
+                    args->put_Handled(TRUE);
+                    return S_OK;
                 }
                 return S_OK;
             }).Get(),
         nullptr);
 
-    // M0-b route probe: intercept every request and filter by host inside the
-    // handler (non-matching hosts pass through untouched).
+    controller->add_ZoomFactorChanged(
+        Callback<ICoreWebView2ZoomFactorChangedEventHandler>(
+            [self](ICoreWebView2Controller *sender, IUnknown *) -> HRESULT {
+                if (self->closed || !self->q || !sender)
+                    return S_OK;
+                double f = 1.0;
+                if (SUCCEEDED(sender->get_ZoomFactor(&f))) {
+                    self->zoomFactor = f;
+                    emit self->q->zoomChanged(qreal(f));
+                }
+                return S_OK;
+            }).Get(),
+        nullptr);
+
+    // Route probe (M0-b): only enabled when configureRouteProbe() was called.
     if (routeProbeEnabled) {
         webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
         webview->add_WebResourceRequested(
@@ -397,7 +601,9 @@ void WebView2Engine::Impl::wireEvents()
             nullptr);
     }
 
-    if (downloadProbeEnabled) {
+    // Download interception: active whenever a download directory is set
+    // (M0 probe sets it explicitly; the shell sets it for every tab).
+    if (downloadEnabled) {
         ComPtr<ICoreWebView2_4> w4;
         if (SUCCEEDED(webview.As(&w4)) && w4) {
             w4->add_DownloadStarting(
@@ -414,7 +620,7 @@ void WebView2Engine::Impl::wireEvents()
 
 void WebView2Engine::Impl::handleRouteRequest(ICoreWebView2WebResourceRequestedEventArgs *args)
 {
-    if (!args || !env)
+    if (!args || !envState || !envState->env)
         return;
     ComPtr<ICoreWebView2WebResourceRequest> request;
     if (FAILED(args->get_Request(&request)) || !request)
@@ -539,8 +745,8 @@ void WebView2Engine::Impl::handleRouteRequest(ICoreWebView2WebResourceRequestedE
     ComPtr<ICoreWebView2WebResourceResponse> response;
     const std::wstring reasonW = reason.toStdWString();
     const std::wstring headersW = headers.toStdWString();
-    if (SUCCEEDED(env->CreateWebResourceResponse(stream, status, reasonW.c_str(),
-                                                 headersW.c_str(), &response))
+    if (SUCCEEDED(envState->env->CreateWebResourceResponse(stream, status, reasonW.c_str(),
+                                                           headersW.c_str(), &response))
         && response) {
         args->put_Response(response.Get());
     }
@@ -574,10 +780,10 @@ QString WebView2Engine::Impl::uniqueTarget(const QString &fileName) const
                                 : QStringLiteral("%1 (%2).%3").arg(stem).arg(n).arg(suffix);
     };
     int n = 0;
-    QString candidate = QDir(downloadOutDir).filePath(make(n));
+    QString candidate = QDir(downloadDir).filePath(make(n));
     while (QFileInfo::exists(candidate) || QFileInfo::exists(candidate + QStringLiteral(".part"))
            || QFileInfo::exists(candidate + QStringLiteral(".part.lock")))
-        candidate = QDir(downloadOutDir).filePath(make(++n));
+        candidate = QDir(downloadDir).filePath(make(++n));
     return candidate;
 }
 
@@ -587,7 +793,7 @@ void WebView2Engine::Impl::startCustomDownload(const QUrl &url, const QString &t
     auto self = shared_from_this();
     auto *dl = new SimpleDownload(q);
     dl->setUserAgent(userAgent);
-    dl->setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); // local probe; M4 wires proxy config
+    dl->setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); // M4 wires proxy config
     QString referer;
     if (webview) {
         LPWSTR src = nullptr;
@@ -596,17 +802,29 @@ void WebView2Engine::Impl::startCustomDownload(const QUrl &url, const QString &t
     }
     QJsonObject startEv;
     startEv.insert(QStringLiteral("kind"), QStringLiteral("custom-start"));
+    startEv.insert(QStringLiteral("key"), target);
     startEv.insert(QStringLiteral("url"), url.toString());
     startEv.insert(QStringLiteral("target"), target);
     startEv.insert(QStringLiteral("cookiesPresent"), !cookieHeader.isEmpty());
-    downloadEvents.append(startEv);
+    emitDownload(startEv);
     customDownloads.append(dl);
+    QObject::connect(dl, &SimpleDownload::progress, q,
+                     [self, target](qint64 received, qint64 total) {
+                         QJsonObject ev;
+                         ev.insert(QStringLiteral("kind"), QStringLiteral("download-progress"));
+                         ev.insert(QStringLiteral("key"), target);
+                         ev.insert(QStringLiteral("via"), QStringLiteral("segmented-probe"));
+                         ev.insert(QStringLiteral("received"), double(received));
+                         ev.insert(QStringLiteral("total"), double(total));
+                         self->emitDownload(ev);
+                     });
     QObject::connect(dl, &SimpleDownload::finished, q,
-                     [self, dl, url](bool ok, const QString &path, const QString &error,
-                                     int exitCode) {
+                     [self, dl, url, target](bool ok, const QString &path, const QString &error,
+                                             int exitCode) {
                          QJsonObject ev;
                          ev.insert(QStringLiteral("kind"),
                                    ok ? QStringLiteral("done") : QStringLiteral("failed"));
+                         ev.insert(QStringLiteral("key"), target);
                          ev.insert(QStringLiteral("via"), QStringLiteral("segmented-probe"));
                          ev.insert(QStringLiteral("url"), url.toString());
                          ev.insert(QStringLiteral("path"), path);
@@ -617,8 +835,9 @@ void WebView2Engine::Impl::startCustomDownload(const QUrl &url, const QString &t
                          ev.insert(QStringLiteral("exitCode"), exitCode);
                          if (!error.isEmpty())
                              ev.insert(QStringLiteral("error"), error);
-                         ev.insert(QStringLiteral("events"), dl->events());
                          self->downloadEvents.append(ev);
+                         if (self->q)
+                             emit self->q->downloadEvent(ev);
                          dl->deleteLater();
                      });
     dl->start(url, target, cookieHeader, referer, QString());
@@ -655,16 +874,19 @@ void WebView2Engine::Impl::onDownloadStarting(ICoreWebView2DownloadStartingEvent
 
     QJsonObject ev;
     ev.insert(QStringLiteral("kind"), QStringLiteral("download-starting"));
+    ev.insert(QStringLiteral("key"), target);
     ev.insert(QStringLiteral("uri"), uri);
+    ev.insert(QStringLiteral("url"), uri);
     ev.insert(QStringLiteral("suggested"), suggested);
+    ev.insert(QStringLiteral("name"), suggested);
     ev.insert(QStringLiteral("mime"), mime);
     ev.insert(QStringLiteral("target"), target);
+    ev.insert(QStringLiteral("engine"), replayable ? QStringLiteral("segmented") : QStringLiteral("native"));
 
     if (replayable) {
-        ev.insert(QStringLiteral("engine"), QStringLiteral("segmented-probe"));
         args->put_Handled(TRUE);
         args->put_Cancel(TRUE);
-        downloadEvents.append(ev);
+        emitDownload(ev);
         auto self = shared_from_this();
         ComPtr<ICoreWebView2Deferral> deferral;
         args->GetDeferral(&deferral);
@@ -712,16 +934,34 @@ void WebView2Engine::Impl::onDownloadStarting(ICoreWebView2DownloadStartingEvent
     } else {
         // blob: / data: etc: WebView2's native downloader, written to a .part
         // path then renamed on completion so the real name is never half-written.
-        ev.insert(QStringLiteral("engine"), QStringLiteral("native"));
         args->put_Handled(TRUE);
         args->put_Cancel(FALSE);
         const QString partPath = target + QStringLiteral(".part");
         const std::wstring partW = QDir::toNativeSeparators(partPath).toStdWString();
         args->put_ResultFilePath(partW.c_str());
-        downloadEvents.append(ev);
+        emitDownload(ev);
         ++nativePending;
         auto self = shared_from_this();
         if (op) {
+            op->add_BytesReceivedChanged(
+                Callback<ICoreWebView2BytesReceivedChangedEventHandler>(
+                    [self, target](ICoreWebView2DownloadOperation *sender, IUnknown *) -> HRESULT {
+                        if (self->closed || !sender)
+                            return S_OK;
+                        INT64 recv = 0;
+                        INT64 total = 0;
+                        sender->get_BytesReceived(&recv);
+                        sender->get_TotalBytesToReceive(&total);
+                        QJsonObject pev;
+                        pev.insert(QStringLiteral("kind"), QStringLiteral("download-progress"));
+                        pev.insert(QStringLiteral("key"), target);
+                        pev.insert(QStringLiteral("via"), QStringLiteral("native"));
+                        pev.insert(QStringLiteral("received"), double(recv));
+                        pev.insert(QStringLiteral("total"), double(total));
+                        self->emitDownload(pev);
+                        return S_OK;
+                    }).Get(),
+                nullptr);
             op->add_StateChanged(
                 Callback<ICoreWebView2StateChangedEventHandler>(
                     [self, partPath, target, uri](ICoreWebView2DownloadOperation *sender,
@@ -742,6 +982,7 @@ void WebView2Engine::Impl::onDownloadStarting(ICoreWebView2DownloadStartingEvent
                         QJsonObject ev;
                         ev.insert(QStringLiteral("kind"),
                                   completed ? QStringLiteral("done") : QStringLiteral("failed"));
+                        ev.insert(QStringLiteral("key"), target);
                         ev.insert(QStringLiteral("via"), QStringLiteral("native"));
                         ev.insert(QStringLiteral("url"), uri);
                         ev.insert(QStringLiteral("path"), finalPath);
@@ -757,6 +998,8 @@ void WebView2Engine::Impl::onDownloadStarting(ICoreWebView2DownloadStartingEvent
                                 ev.insert(QStringLiteral("interruptReason"), int(reason));
                         }
                         self->downloadEvents.append(ev);
+                        if (self->q)
+                            emit self->q->downloadEvent(ev);
                         if (self->nativePending > 0)
                             --self->nativePending;
                         return S_OK;
@@ -835,6 +1078,32 @@ void WebView2Engine::stop()
 {
     if (m_impl->ready && m_impl->webview)
         m_impl->webview->Stop();
+}
+
+void WebView2Engine::setZoom(qreal factor)
+{
+    auto impl = m_impl;
+    const qreal clamped = qBound(0.25, factor, 5.0);
+    impl->zoomFactor = clamped;
+    if (impl->controller && !impl->closed && impl->ready)
+        impl->controller->put_ZoomFactor(clamped);
+    emit zoomChanged(clamped);
+}
+
+qreal WebView2Engine::zoom() const
+{
+    if (m_impl->controller && !m_impl->closed && m_impl->ready) {
+        double f = 1.0;
+        if (SUCCEEDED(m_impl->controller->get_ZoomFactor(&f)))
+            return qreal(f);
+    }
+    return m_impl->zoomFactor;
+}
+
+void WebView2Engine::openDevTools()
+{
+    if (m_impl->ready && m_impl->webview)
+        m_impl->webview->OpenDevToolsWindow();
 }
 
 void WebView2Engine::executeScript(const QString &script,
@@ -928,12 +1197,25 @@ void WebView2Engine::close()
         impl->controller.Reset();
     }
     impl->webview.Reset();
-    impl->env.Reset();
+}
+
+void WebView2Engine::setDownloadDir(const QString &dir)
+{
+    auto impl = m_impl;
+    impl->downloadDir = QDir::cleanPath(dir);
+    impl->downloadEnabled = !impl->downloadDir.isEmpty();
+    if (impl->downloadEnabled)
+        QDir().mkpath(impl->downloadDir);
+}
+
+void WebView2Engine::setAcceleratorHandler(std::function<bool(int, int)> handler)
+{
+    m_impl->accelHandler = std::move(handler);
 }
 
 QString WebView2Engine::runtimeVersion() const
 {
-    return m_impl->runtimeVersion;
+    return m_impl->envState ? m_impl->envState->runtimeVersion : QString();
 }
 
 QString WebView2Engine::lastError() const
@@ -949,6 +1231,11 @@ QRect WebView2Engine::controllerBounds() const
     return QRect();
 }
 
+QString WebView2Engine::userAgent() const
+{
+    return m_impl->userAgent;
+}
+
 void WebView2Engine::configureRouteProbe(const QString &host, const QString &rootDir)
 {
     m_impl->routeProbeEnabled = !host.isEmpty() && !rootDir.isEmpty();
@@ -958,9 +1245,7 @@ void WebView2Engine::configureRouteProbe(const QString &host, const QString &roo
 
 void WebView2Engine::enableDownloadProbe(const QString &outDir)
 {
-    m_impl->downloadProbeEnabled = true;
-    m_impl->downloadOutDir = QDir::cleanPath(outDir);
-    QDir().mkpath(m_impl->downloadOutDir);
+    setDownloadDir(outDir);
 }
 
 QJsonArray WebView2Engine::routeLog() const

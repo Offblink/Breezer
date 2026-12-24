@@ -37,6 +37,7 @@ public:
 
 signals:
     void finished(bool ok, const QString &path, const QString &error, int exitCode);
+    void progress(qint64 received, qint64 total);
 
 private:
     void onReadyRead();

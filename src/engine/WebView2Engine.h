@@ -3,19 +3,24 @@
 #include "engine/BrowserEngine.h"
 
 #include <QJsonArray>
+#include <QJsonObject>
+#include <functional>
 #include <memory>
 
+class WebView2Env;
+
+// One engine = one WebView2 controller/webview (one tab). All engines share a
+// single WebView2Env (same user data folder, same process).
 class WebView2Engine : public BrowserEngine
 {
     Q_OBJECT
 public:
-    explicit WebView2Engine(QObject *parent = nullptr);
+    explicit WebView2Engine(WebView2Env *env, QObject *parent = nullptr);
     ~WebView2Engine() override;
 
-    // parentHwnd is the top-level window HWND; userDataDir is the WebView2
-    // profile folder (EBWebView). browserArguments feed AdditionalBrowserArguments.
-    void initialize(void *parentHwnd, const QString &userDataDir,
-                    const QStringList &browserArguments);
+    // parentHwnd is the top-level window HWND; the controller is parented to it
+    // and positioned in physical pixels via setBounds().
+    void initialize(void *parentHwnd);
 
     void setBounds(const QRect &physicalBounds, qreal dpr) override;
     void setVisible(bool visible) override;
@@ -25,27 +30,63 @@ public:
     void forward() override;
     void reload(bool bypassCache) override;
     void stop() override;
+    void setZoom(qreal factor) override;
+    qreal zoom() const override;
+    void openDevTools() override;
     void executeScript(const QString &script,
                        std::function<void(const QString &rawResult, bool ok)> callback) override;
     void clickAt(double x, double y, std::function<void(bool ok)> callback) override;
     void close() override;
 
+    // Destination directory for intercepted downloads. Empty = do not
+    // intercept (WebView2 native download behaviour).
+    void setDownloadDir(const QString &dir);
+    // Called for accelerator keys while the page has focus; return true to
+    // mark the key as handled by the shell.
+    void setAcceleratorHandler(std::function<bool(int virtualKey, int modifiers)> handler);
+
     QString runtimeVersion() const;
     QString lastError() const;
     QRect controllerBounds() const;
+    QString userAgent() const;
 
     // M0-b probes:
-    // Serves requests for `host` from `rootDir` via WebResourceRequested
-    // (host + subresources + Range), leaving every other host untouched.
     void configureRouteProbe(const QString &host, const QString &rootDir);
-    // Intercepts DownloadStarting: replayable http(s) GETs go to our own
-    // downloader (with WebView2 cookies); blob/data stay with the native engine.
     void enableDownloadProbe(const QString &outDir);
     QJsonArray routeLog() const;
     QJsonArray downloadEvents() const;
     bool hasActiveDownloads() const;
 
+signals:
+    // Download lifecycle for the UI: download-starting / download-progress /
+    // done / failed (same objects also accumulate in downloadEvents()).
+    void downloadEvent(const QJsonObject &event);
+
 private:
     struct Impl;
     std::shared_ptr<Impl> m_impl;
+};
+
+// Shared WebView2 environment (user data folder + browser arguments). Create
+// once per process, then construct WebView2Engine instances against it.
+class WebView2Env : public QObject
+{
+    Q_OBJECT
+public:
+    explicit WebView2Env(QObject *parent = nullptr);
+    ~WebView2Env() override;
+
+    void initialize(const QString &userDataDir, const QStringList &browserArguments);
+    bool isReady() const;
+    bool isFailed() const;
+    QString runtimeVersion() const;
+    QString lastError() const;
+
+signals:
+    void ready();
+    void failed(const QString &message);
+
+private:
+    friend class WebView2Engine;
+    std::shared_ptr<class WebView2EnvState> m_state;
 };

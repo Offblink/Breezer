@@ -653,6 +653,8 @@ CREATE TABLE IF NOT EXISTS permissions(
 
 **开发/部署约定（沿用 Tender 工作方式）**：构建 `cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8`；测试 `ctest --preset windows-msvc-release --output-on-failure`；绿后直接部署 `build/release/Release/TenderBrowser.exe` → `dist/`（dist 需含 Qt 运行时；`tools/package.ps1` 负责 windeployqt + WebView2Loader.dll）；自动部署不等待用户点名。
 
+**2026-12-24 范围裁决（用户）**：M1 简化为「标签条/工具栏/omnibox/收藏夹栏（带文件夹）；主菜单只做 缩放(- 100% + 全屏)/下载/设置；右键菜单只做 检查」；其余窗体壳与快捷键由实现自定。已落地并验证，细节与限制见 `docs/HANDOFF.md` §6。
+
 ## 13. 验证策略与 CLI
 
 - 单元/合同测试（Qt Test）：URL 解析、omnibox 排序、route matcher、路径安全、MIME/Range 解析、下载 probe/landing/spans/lock/adaptive（假 HTTP 服务器用 `QTcpServer` 在测试内起四种形状）、session 序列化、store schema。

@@ -26,6 +26,9 @@ public:
     virtual void forward() = 0;
     virtual void reload(bool bypassCache) = 0;
     virtual void stop() = 0;
+    virtual void setZoom(qreal factor) = 0;
+    virtual qreal zoom() const = 0;
+    virtual void openDevTools() = 0;
     // rawResult is the JSON text WebView2 returns for the script's value.
     virtual void executeScript(const QString &script,
                                std::function<void(const QString &rawResult, bool ok)> callback) = 0;
@@ -42,4 +45,9 @@ signals:
     void historyChanged(bool canGoBack, bool canGoForward);
     void navigationCompleted(bool success, int webErrorStatus, const QString &error);
     void failed(const QString &message);
+    void zoomChanged(qreal factor);
+    void fullScreenChanged(bool fullScreen);
+    void newWindowRequested(const QString &url, bool userInitiated);
+    void contextMenuRequested(int x, int y, bool editable, bool hasSelection,
+                              const QString &linkUri);
 };

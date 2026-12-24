@@ -20,6 +20,10 @@ set(APP_SOURCES
     src/core/CompatProbe.cpp
     src/core/ProbeParse.h
     src/core/ProbeParse.cpp
+    src/core/Omnibox.h
+    src/core/Omnibox.cpp
+    src/core/BrowserStore.h
+    src/core/BrowserStore.cpp
     src/core/route/RouteProbeHelpers.h
     src/core/route/RouteProbeHelpers.cpp
     src/core/download/SimpleDownload.h
@@ -42,6 +46,9 @@ qt_add_qml_module(TenderBrowser
     QML_FILES
         qml/Expressive.qml
         qml/BrowserWindow.qml
+        qml/NewTabPage.qml
+        qml/SettingsPage.qml
+        qml/DownloadsPage.qml
     SOURCES ${APP_SOURCES}
 )
 
@@ -69,10 +76,12 @@ if(BUILD_TESTING)
         tests/test_core.cpp
         src/core/CompatProbe.h src/core/CompatProbe.cpp
         src/core/ProbeParse.h src/core/ProbeParse.cpp
+        src/core/Omnibox.h src/core/Omnibox.cpp
+        src/core/BrowserStore.h src/core/BrowserStore.cpp
         src/core/route/RouteProbeHelpers.h src/core/route/RouteProbeHelpers.cpp
     )
     target_include_directories(TenderBrowserTests PRIVATE src)
     target_compile_definitions(TenderBrowserTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
-    target_link_libraries(TenderBrowserTests PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+    target_link_libraries(TenderBrowserTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Test)
     add_test(NAME TenderBrowserTests COMMAND TenderBrowserTests)
 endif()

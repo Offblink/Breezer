@@ -1,0 +1,258 @@
+import QtQuick
+import TenderBrowser
+
+Item {
+    id: page
+    objectName: "downloadsPage"
+    anchors.fill: parent
+
+    readonly property var items: browser ? browser.downloads : []
+
+    Rectangle {
+        anchors.fill: parent
+        color: Expressive.surface
+    }
+
+    Item {
+        id: header
+        x: 32
+        y: 32
+        width: page.width - 64
+        height: 64
+
+        Column {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 4
+            Text {
+                text: "下载"
+                color: Expressive.content
+                font.family: Expressive.fontFamily
+                font.pixelSize: 32
+                font.weight: Font.Normal
+            }
+            Text {
+                text: "进行中的任务与本次会话的下载记录"
+                color: Expressive.contentVariant
+                font.family: Expressive.fontFamily
+                font.pixelSize: 13
+            }
+        }
+
+        Row {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+
+            ActionButton {
+                text: "打开文件夹"
+                glyph: "\uE838"
+                onClicked: browser.openDownloadFolder("")
+            }
+            ActionButton {
+                text: "清除已完成"
+                glyph: "\uE74D"
+                visible: page.items.length > 0
+                onClicked: browser.clearFinishedDownloads()
+            }
+        }
+    }
+
+    // Empty state
+    Column {
+        visible: page.items.length === 0
+        anchors.centerIn: parent
+        anchors.verticalCenterOffset: 20
+        spacing: 8
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "\uE896"
+            color: Expressive.withAlpha(Expressive.contentVariant, 0.3)
+            font.family: "Segoe MDL2 Assets"
+            font.pixelSize: 40
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "没有下载任务"
+            color: Expressive.content
+            font.family: Expressive.fontFamily
+            font.pixelSize: 22
+            font.weight: Font.Medium
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "在网页中点击下载链接后，任务会显示在这里"
+            color: Expressive.contentVariant
+            font.family: Expressive.fontFamily
+            font.pixelSize: 14
+        }
+    }
+
+    ListView {
+        id: dlList
+        visible: page.items.length > 0
+        x: 32
+        y: header.y + header.height + 12
+        width: page.width - 64
+        height: page.height - y - 24
+        clip: true
+        spacing: 8
+        model: page.items
+
+        delegate: Rectangle {
+            width: dlList.width
+            height: 76
+            radius: Expressive.shapeLgInc
+            color: Expressive.surfaceContainerLow
+            border.width: 1
+            border.color: Expressive.outlineVariant
+
+            Rectangle {
+                id: dlIcon
+                width: 40
+                height: 40
+                radius: Expressive.shapeMd
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                color: Expressive.surfaceContainerHigh
+
+                Text {
+                    anchors.centerIn: parent
+                    text: modelData.state === "done" ? "\uE73E"
+                        : (modelData.state === "failed" ? "\uE783" : "\uE896")
+                    color: modelData.state === "failed" ? Expressive.error
+                         : (modelData.state === "done" ? Expressive.primary : Expressive.content)
+                    font.family: "Segoe MDL2 Assets"
+                    font.pixelSize: 16
+                }
+            }
+
+            Column {
+                id: dlInfo
+                anchors.left: dlIcon.right
+                anchors.leftMargin: 14
+                anchors.right: dlActions.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+
+                Text {
+                    width: parent.width
+                    text: modelData.name && modelData.name.length > 0 ? modelData.name : "下载文件"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 15
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    width: parent.width
+                    text: {
+                        if (modelData.state === "done") {
+                            var size = modelData.received || 0
+                            return "已完成 · " + formatSize(size)
+                        }
+                        if (modelData.state === "failed")
+                            return "失败" + (modelData.error && modelData.error.length > 0 ? " · " + modelData.error : "")
+                        var total = modelData.total || 0
+                        var recv = modelData.received || 0
+                        if (total > 0)
+                            return "正在下载 · " + formatSize(recv) + " / " + formatSize(total)
+                        return "正在下载" + (recv > 0 ? " · " + formatSize(recv) : "")
+                    }
+                    color: modelData.state === "failed" ? Expressive.error : Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                }
+
+                Rectangle {
+                    visible: modelData.state === "active"
+                    width: parent.width
+                    height: 4
+                    radius: Expressive.shapeFull
+                    color: Expressive.surfaceContainerHighest
+
+                    Rectangle {
+                        width: {
+                            var total = modelData.total || 0
+                            var recv = modelData.received || 0
+                            if (total <= 0)
+                                return 0
+                            return Math.max(0, Math.min(1, recv / total)) * parent.width
+                        }
+                        height: parent.height
+                        radius: Expressive.shapeFull
+                        color: Expressive.primary
+                    }
+                }
+            }
+
+            Row {
+                id: dlActions
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                ActionButton {
+                    visible: modelData.state === "done" || modelData.state === "failed"
+                    text: "打开所在文件夹"
+                    glyph: "\uE838"
+                    onClicked: browser.openDownloadFolder(modelData.path ? modelData.path : modelData.key)
+                }
+            }
+
+            function formatSize(bytes) {
+                if (bytes >= 1024 * 1024 * 1024)
+                    return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " GB"
+                if (bytes >= 1024 * 1024)
+                    return (bytes / (1024 * 1024)).toFixed(1) + " MB"
+                if (bytes >= 1024)
+                    return (bytes / 1024).toFixed(1) + " KB"
+                return bytes + " B"
+            }
+        }
+    }
+
+    component ActionButton: Rectangle {
+        property string text: ""
+        property string glyph: ""
+        signal clicked()
+        implicitWidth: btnRow.implicitWidth + 24
+        height: 34
+        radius: Expressive.shapeFull
+        color: btnMouse.containsMouse ? Expressive.surfaceContainerHighest : Expressive.surfaceContainerHigh
+        border.width: 1
+        border.color: Expressive.outlineVariant
+
+        Row {
+            id: btnRow
+            anchors.centerIn: parent
+            spacing: 6
+            Text {
+                visible: parent.parent.glyph.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: parent.parent.glyph
+                color: Expressive.contentVariant
+                font.family: "Segoe MDL2 Assets"
+                font.pixelSize: 13
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: parent.parent.text
+                color: Expressive.content
+                font.family: Expressive.fontFamily
+                font.pixelSize: 13
+            }
+        }
+        MouseArea {
+            id: btnMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: parent.clicked()
+        }
+    }
+}

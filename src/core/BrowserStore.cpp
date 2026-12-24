@@ -1,0 +1,296 @@
+#include "core/BrowserStore.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QVariant>
+#include <QUuid>
+
+BrowserStore::BrowserStore(QObject *parent)
+    : QObject(parent)
+    , m_connectionName(QStringLiteral("tenderbrowser_store_") + QUuid::createUuid().toString(QUuid::Id128))
+{
+}
+
+BrowserStore::~BrowserStore()
+{
+    close();
+}
+
+bool BrowserStore::open(const QString &dbPath, QString *error)
+{
+    close();
+    if (!QDir().mkpath(QFileInfo(dbPath).absolutePath())) {
+        if (error)
+            *error = QStringLiteral("cannot create directory for %1").arg(dbPath);
+        return false;
+    }
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+    db.setDatabaseName(dbPath);
+    if (!db.open()) {
+        if (error)
+            *error = db.lastError().text();
+        QSqlDatabase::removeDatabase(m_connectionName);
+        return false;
+    }
+    QSqlQuery q(db);
+    q.exec(QStringLiteral("PRAGMA journal_mode=WAL"));
+    q.exec(QStringLiteral("PRAGMA busy_timeout=3000"));
+
+    const QStringList schema = {
+        QStringLiteral("CREATE TABLE IF NOT EXISTS bookmark_folders("
+                       "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                       "name TEXT NOT NULL,"
+                       "position INTEGER NOT NULL DEFAULT 0,"
+                       "created_at INTEGER NOT NULL)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS bookmarks("
+                       "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                       "title TEXT NOT NULL DEFAULT '',"
+                       "url TEXT NOT NULL UNIQUE,"
+                       "folder_id INTEGER NOT NULL DEFAULT 0,"
+                       "position INTEGER NOT NULL DEFAULT 0,"
+                       "created_at INTEGER NOT NULL)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_bookmarks_folder ON bookmarks(folder_id, position)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS zoom("
+                       "host TEXT PRIMARY KEY,"
+                       "factor REAL NOT NULL)")
+    };
+    for (const QString &sql : schema) {
+        if (!q.exec(sql)) {
+            if (error)
+                *error = q.lastError().text();
+            close();
+            return false;
+        }
+    }
+    m_open = true;
+    return true;
+}
+
+void BrowserStore::close()
+{
+    if (QSqlDatabase::contains(m_connectionName)) {
+        {
+            QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+            if (db.isOpen())
+                db.close();
+        }
+        QSqlDatabase::removeDatabase(m_connectionName);
+    }
+    m_open = false;
+}
+
+bool BrowserStore::isOpen() const
+{
+    return m_open;
+}
+
+bool BrowserStore::exec(const QString &sql)
+{
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    return db.isOpen() && QSqlQuery(db).exec(sql);
+}
+
+QList<BookmarkFolder> BrowserStore::folders() const
+{
+    QList<BookmarkFolder> result;
+    if (!m_open)
+        return result;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    if (!q.exec(QStringLiteral("SELECT id, name, position FROM bookmark_folders "
+                               "ORDER BY position, id")))
+        return result;
+    while (q.next()) {
+        BookmarkFolder f;
+        f.id = q.value(0).toInt();
+        f.name = q.value(1).toString();
+        f.position = q.value(2).toInt();
+        result.append(f);
+    }
+    return result;
+}
+
+QList<Bookmark> BrowserStore::bookmarks() const
+{
+    QList<Bookmark> result;
+    if (!m_open)
+        return result;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    if (!q.exec(QStringLiteral("SELECT id, title, url, folder_id, position, created_at "
+                               "FROM bookmarks ORDER BY folder_id, position, id")))
+        return result;
+    while (q.next()) {
+        Bookmark b;
+        b.id = q.value(0).toInt();
+        b.title = q.value(1).toString();
+        b.url = q.value(2).toString();
+        b.folderId = q.value(3).toInt();
+        b.position = q.value(4).toInt();
+        b.createdAt = q.value(5).toLongLong();
+        result.append(b);
+    }
+    return result;
+}
+
+QList<Bookmark> BrowserStore::bookmarksInFolder(int folderId) const
+{
+    QList<Bookmark> result;
+    if (!m_open)
+        return result;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT id, title, url, folder_id, position, created_at "
+                             "FROM bookmarks WHERE folder_id = ? ORDER BY position, id"));
+    q.addBindValue(folderId);
+    if (!q.exec())
+        return result;
+    while (q.next()) {
+        Bookmark b;
+        b.id = q.value(0).toInt();
+        b.title = q.value(1).toString();
+        b.url = q.value(2).toString();
+        b.folderId = q.value(3).toInt();
+        b.position = q.value(4).toInt();
+        b.createdAt = q.value(5).toLongLong();
+        result.append(b);
+    }
+    return result;
+}
+
+std::optional<Bookmark> BrowserStore::bookmarkForUrl(const QString &url) const
+{
+    if (!m_open)
+        return std::nullopt;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT id, title, url, folder_id, position, created_at "
+                             "FROM bookmarks WHERE url = ?"));
+    q.addBindValue(url);
+    if (!q.exec() || !q.next())
+        return std::nullopt;
+    Bookmark b;
+    b.id = q.value(0).toInt();
+    b.title = q.value(1).toString();
+    b.url = q.value(2).toString();
+    b.folderId = q.value(3).toInt();
+    b.position = q.value(4).toInt();
+    b.createdAt = q.value(5).toLongLong();
+    return b;
+}
+
+int BrowserStore::addFolder(const QString &name)
+{
+    if (!m_open)
+        return 0;
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return 0;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery maxQ(db);
+    int nextPos = 0;
+    if (maxQ.exec(QStringLiteral("SELECT COALESCE(MAX(position), -1) + 1 FROM bookmark_folders"))
+        && maxQ.next())
+        nextPos = maxQ.value(0).toInt();
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("INSERT INTO bookmark_folders(name, position, created_at) VALUES(?,?,?)"));
+    q.addBindValue(trimmed);
+    q.addBindValue(nextPos);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    if (!q.exec())
+        return 0;
+    return q.lastInsertId().toInt();
+}
+
+int BrowserStore::upsertBookmark(const QString &title, const QString &url, int folderId)
+{
+    if (!m_open || url.isEmpty())
+        return 0;
+    if (const auto existing = bookmarkForUrl(url)) {
+        updateBookmark(existing->id, title.isEmpty() ? existing->title : title, url, folderId);
+        return existing->id;
+    }
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery maxQ(db);
+    int nextPos = 0;
+    maxQ.prepare(QStringLiteral("SELECT COALESCE(MAX(position), -1) + 1 FROM bookmarks WHERE folder_id = ?"));
+    maxQ.addBindValue(folderId);
+    if (maxQ.exec() && maxQ.next())
+        nextPos = maxQ.value(0).toInt();
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("INSERT INTO bookmarks(title, url, folder_id, position, created_at) "
+                             "VALUES(?,?,?,?,?)"));
+    q.addBindValue(title.isEmpty() ? url : title);
+    q.addBindValue(url);
+    q.addBindValue(folderId);
+    q.addBindValue(nextPos);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    if (!q.exec())
+        return 0;
+    return q.lastInsertId().toInt();
+}
+
+bool BrowserStore::updateBookmark(int id, const QString &title, const QString &url, int folderId)
+{
+    if (!m_open || id <= 0 || url.isEmpty())
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("UPDATE bookmarks SET title = ?, url = ?, folder_id = ? WHERE id = ?"));
+    q.addBindValue(title.isEmpty() ? url : title);
+    q.addBindValue(url);
+    q.addBindValue(folderId);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool BrowserStore::removeBookmark(int id)
+{
+    if (!m_open || id <= 0)
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("DELETE FROM bookmarks WHERE id = ?"));
+    q.addBindValue(id);
+    return q.exec();
+}
+
+qreal BrowserStore::zoomForHost(const QString &host) const
+{
+    if (!m_open || host.isEmpty())
+        return 1.0;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT factor FROM zoom WHERE host = ?"));
+    q.addBindValue(host.toLower());
+    if (q.exec() && q.next()) {
+        const qreal f = q.value(0).toDouble();
+        if (f >= 0.25 && f <= 5.0)
+            return f;
+    }
+    return 1.0;
+}
+
+void BrowserStore::setZoomForHost(const QString &host, qreal factor)
+{
+    if (!m_open || host.isEmpty())
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (qFuzzyCompare(factor, 1.0)) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("DELETE FROM zoom WHERE host = ?"));
+        q.addBindValue(host.toLower());
+        q.exec();
+        return;
+    }
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("INSERT INTO zoom(host, factor) VALUES(?, ?) "
+                             "ON CONFLICT(host) DO UPDATE SET factor = excluded.factor"));
+    q.addBindValue(host.toLower());
+    q.addBindValue(factor);
+    q.exec();
+}

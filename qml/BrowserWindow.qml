@@ -14,15 +14,48 @@ Window {
     visible: true
     title: (browser && browser.title.length > 0 ? browser.title + " — " : "") + "TenderBrowser"
 
-    readonly property bool isMaximized: win.visibility === Window.Maximized
+    Binding {
+        target: Expressive
+        property: "dark"
+        value: browser ? browser.darkTheme : true
+    }
+
+    readonly property bool isMaximized: visibility === Window.Maximized
+    readonly property bool fullScreenMode: browser ? browser.fullScreen : false
+    readonly property bool showChrome: !fullScreenMode
     readonly property int tabStripHeight: 44
     readonly property int toolbarHeight: 52
-    readonly property int chromeHeight: tabStripHeight + toolbarHeight
+    readonly property int bookmarkBarHeight: 34
+    readonly property bool barVisible: showChrome && browser.bookmarksBarVisible
+    readonly property int chromeHeight: showChrome
+        ? tabStripHeight + toolbarHeight + (barVisible ? bookmarkBarHeight : 0)
+        : 0
+    readonly property string internalPage: browser ? browser.internalPage : ""
+    readonly property bool reduced: browser ? browser.reducedMotion : false
 
-    function displayUrl(u) {
+    function displayUrl(u, full) {
         if (!u || u === "about:blank")
             return ""
-        return u
+        var s = String(u)
+        if (!full) {
+            s = s.replace(/^https?:\/\//, "")
+            if (s.length > 1 && s.charAt(s.length - 1) === "/")
+                s = s.slice(0, -1)
+        }
+        return s
+    }
+
+    function toggleMaximize() {
+        if (win.isMaximized || win.fullScreenMode)
+            win.showNormal()
+        else
+            win.showMaximized()
+    }
+
+    function focusOmnibox() {
+        win.requestActivate()
+        omniboxInput.forceActiveFocus()
+        omniboxInput.selectAll()
     }
 
     function reportGeometry() {
@@ -33,11 +66,14 @@ Window {
     }
 
     // NOTE: Qt Quick's swapchain composites over the WebView2 child HWND, so
-    // QML must only paint the chrome (and nothing in the content rect); the
-    // content region stays transparent for the engine to show through.
+    // QML paints only the chrome; the content rect stays transparent and the
+    // engine shows through. Internal QML pages cover the whole content rect
+    // after the engine is hidden.
 
+    // ---- chrome (tab strip + toolbar + bookmarks bar) ----
     Item {
         id: chrome
+        visible: win.showChrome
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -45,27 +81,21 @@ Window {
 
         Rectangle {
             anchors.fill: parent
-            radius: win.isMaximized ? 0 : Expressive.shapeXl
+            radius: win.isMaximized || win.fullScreenMode ? 0 : Expressive.shapeXl
             color: Expressive.surfaceContainer
         }
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: win.isMaximized ? parent.height : Math.max(0, parent.height - Expressive.shapeXl)
+            height: win.isMaximized || win.fullScreenMode ? parent.height : Math.max(0, parent.height - Expressive.shapeXl)
             color: Expressive.surfaceContainer
-        }
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Expressive.outlineVariant
         }
 
         // ---- tab strip (44) ----
         Item {
             id: tabStrip
+            objectName: "tabStrip"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -78,28 +108,154 @@ Window {
                     if (mouse.button === Qt.LeftButton)
                         win.startSystemMove()
                 }
-                onDoubleClicked: {
-                    if (win.isMaximized)
-                        win.showNormal()
-                    else
-                        win.showMaximized()
-                }
-            }
-
-            Text {
-                anchors.left: parent.left
-                anchors.leftMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
-                text: browser && browser.title.length > 0 ? browser.title : "TenderBrowser"
-                color: Expressive.contentVariant
-                font.family: Expressive.fontFamily
-                font.pixelSize: 13
-                font.weight: Font.Medium
-                elide: Text.ElideRight
-                width: Math.min(implicitWidth, parent.width - 160)
+                onDoubleClicked: win.toggleMaximize()
             }
 
             Row {
+                id: tabRow
+                anchors.left: parent.left
+                anchors.leftMargin: 8
+                anchors.right: winControls.left
+                anchors.rightMargin: 8
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                spacing: 2
+                clip: true
+
+                Repeater {
+                    model: browser ? browser.tabs : []
+                    delegate: Rectangle {
+                        id: tabItem
+                        width: 168
+                        height: 36
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: Expressive.shapeMd
+                        color: modelData.active ? Expressive.surfaceContainerHigh
+                             : (tabMouse.containsMouse ? Expressive.hover : "transparent")
+                        clip: true
+
+                        Rectangle {
+                            width: 16
+                            height: 16
+                            radius: Expressive.shapeXs
+                            color: Expressive.secondaryContainer
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.letter
+                                color: Expressive.contentSecondaryContainer
+                                font.family: Expressive.fontFamily
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 34
+                            anchors.right: closeBtn.left
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.title.length > 0 ? modelData.title : "新标签页"
+                            color: modelData.active ? Expressive.content : Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            font.weight: modelData.active ? Font.Medium : Font.Normal
+                            elide: Text.ElideRight
+                        }
+
+                        Rectangle {
+                            id: closeBtn
+                            width: 24
+                            height: 24
+                            radius: Expressive.shapeFull
+                            anchors.right: parent.right
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: modelData.active || tabMouse.containsMouse || closeMouse.containsMouse
+                            color: closeMouse.containsMouse ? Expressive.hover : "transparent"
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "\uE8BB"
+                                color: Expressive.content
+                                font.family: "Segoe MDL2 Assets"
+                                font.pixelSize: 10
+                            }
+                            MouseArea {
+                                id: closeMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: browser.closeTab(index)
+                            }
+                        }
+
+                        Rectangle {
+                            visible: modelData.loading
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            height: 2
+                            radius: Expressive.shapeFull
+                            color: Expressive.primary
+                        }
+
+                        Rectangle {
+                            visible: modelData.active && !modelData.loading
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            height: 3
+                            radius: Expressive.shapeFull
+                            color: Expressive.primary
+                        }
+
+                        MouseArea {
+                            id: tabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                            onClicked: (mouse) => {
+                                if (mouse.button === Qt.MiddleButton)
+                                    browser.closeTab(index)
+                                else
+                                    browser.selectTab(index)
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: newTabBtn
+                    width: 36
+                    height: 36
+                    anchors.verticalCenter: parent.verticalCenter
+                    radius: Expressive.shapeMd
+                    color: newTabMouse.containsMouse ? Expressive.hover : "transparent"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "\uE710"
+                        color: Expressive.content
+                        font.family: "Segoe MDL2 Assets"
+                        font.pixelSize: 14
+                    }
+                    MouseArea {
+                        id: newTabMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: browser.newTab("")
+                    }
+                }
+            }
+
+            Row {
+                id: winControls
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
@@ -111,12 +267,7 @@ Window {
                 }
                 WinButton {
                     glyph: win.isMaximized ? "\uE923" : "\uE922"
-                    onClicked: {
-                        if (win.isMaximized)
-                            win.showNormal()
-                        else
-                            win.showMaximized()
-                    }
+                    onClicked: win.toggleMaximize()
                 }
                 WinButton {
                     glyph: "\uE8BB"
@@ -129,6 +280,7 @@ Window {
         // ---- toolbar (52) ----
         Item {
             id: toolbar
+            objectName: "toolbar"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: tabStrip.bottom
@@ -144,15 +296,18 @@ Window {
                 NavButton {
                     glyph: "\uE72B"
                     active: browser ? browser.canGoBack : false
+                    tooltip: "后退"
                     onClicked: browser.goBack()
                 }
                 NavButton {
                     glyph: "\uE72A"
                     active: browser ? browser.canGoForward : false
+                    tooltip: "前进"
                     onClicked: browser.goForward()
                 }
                 NavButton {
                     glyph: browser && browser.loading ? "\uE711" : "\uE72C"
+                    tooltip: browser && browser.loading ? "停止" : "刷新"
                     onClicked: {
                         if (browser.loading)
                             browser.stopLoading()
@@ -164,22 +319,44 @@ Window {
 
             Rectangle {
                 id: omnibox
+                objectName: "omnibox"
                 anchors.left: navLeft.right
                 anchors.leftMargin: 8
-                anchors.right: goButton.left
+                anchors.right: toolbarActions.left
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 height: 40
                 radius: Expressive.shapeLg
-                color: Expressive.surfaceContainerHigh
-                border.width: urlInput.activeFocus ? 2 : 1
-                border.color: urlInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                color: omniboxInput.activeFocus ? Expressive.surfaceContainerHighest
+                                                : Expressive.surfaceContainerHigh
+                border.width: omniboxInput.activeFocus ? 2 : 1
+                border.color: omniboxInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+
+                Text {
+                    id: urlIcon
+                    anchors.left: parent.left
+                    anchors.leftMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: {
+                        var u = browser ? browser.url : ""
+                        if (u.indexOf("https://") === 0)
+                            return "\uE72E"
+                        if (u.indexOf("tenderbrowser://") === 0)
+                            return "\uE774"
+                        return "\uE774"
+                    }
+                    color: Expressive.contentVariant
+                    font.family: "Segoe MDL2 Assets"
+                    font.pixelSize: 14
+                }
 
                 TextInput {
-                    id: urlInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 14
-                    anchors.rightMargin: 14
+                    id: omniboxInput
+                    anchors.left: urlIcon.right
+                    anchors.leftMargin: 8
+                    anchors.right: starBtn.left
+                    anchors.rightMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
                     verticalAlignment: TextInput.AlignVCenter
                     color: Expressive.content
                     selectionColor: Expressive.primaryContainer
@@ -187,65 +364,780 @@ Window {
                     font.family: Expressive.fontFamily
                     font.pixelSize: 14
                     clip: true
-                    text: win.displayUrl(browser ? browser.url : "")
-                    onAccepted: browser.navigateRequested(text)
+                    text: win.displayUrl(browser ? browser.url : "", false)
+                    onAccepted: {
+                        var t = text
+                        text = win.displayUrl(browser.url, false)
+                        omniboxInput.focus = false
+                        browser.navigateRequested(t)
+                    }
+                    onActiveFocusChanged: {
+                        if (activeFocus) {
+                            text = win.displayUrl(browser.url, true)
+                            selectAll()
+                        } else {
+                            text = win.displayUrl(browser.url, false)
+                        }
+                    }
                     Keys.onPressed: (event) => {
                         if (event.key === Qt.Key_Escape) {
-                            urlInput.text = win.displayUrl(browser.url)
-                            urlInput.focus = false
-                            contentArea.forceActiveFocus()
+                            text = win.displayUrl(browser.url, false)
+                            omniboxInput.focus = false
                             event.accepted = true
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: starBtn
+                    anchors.right: parent.right
+                    anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 28
+                    height: 28
+                    radius: Expressive.shapeFull
+                    color: starMouse.containsMouse ? Expressive.hover : "transparent"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: browser && browser.isBookmarked ? "\uE735" : "\uE734"
+                        color: browser && browser.isBookmarked ? Expressive.primary : Expressive.contentVariant
+                        font.family: "Segoe MDL2 Assets"
+                        font.pixelSize: 14
+                    }
+                    MouseArea {
+                        id: starMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: browser.openBookmarkDialog()
+                    }
+                }
+            }
+
+            Row {
+                id: toolbarActions
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                NavButton {
+                    glyph: "\uE896"
+                    tooltip: "下载"
+                    onClicked: browser.openInternal("downloads")
+                }
+                NavButton {
+                    id: menuButton
+                    glyph: "\uE712"
+                    tooltip: "菜单"
+                    onClicked: mainMenu.popup()
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: Expressive.outlineVariant
+            }
+        }
+
+        // ---- bookmarks bar (34) ----
+        Rectangle {
+            id: bookmarkBar
+            objectName: "bookmarkBar"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: toolbar.bottom
+            height: win.bookmarkBarHeight
+            visible: win.barVisible
+            color: Expressive.surfaceContainer
+
+            Row {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                spacing: 2
+                clip: true
+
+                Repeater {
+                    model: browser ? browser.bookmarksBar : []
+                    delegate: Rectangle {
+                        id: barItem
+                        height: 28
+                        width: barContent.implicitWidth + 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: Expressive.shapeSm
+                        color: barMouse.containsMouse ? Expressive.hover : "transparent"
+
+                        Row {
+                            id: barContent
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.type === "folder" ? "\uE8B7" : "\uE7C3"
+                                color: Expressive.contentVariant
+                                font.family: "Segoe MDL2 Assets"
+                                font.pixelSize: 14
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.title
+                                color: Expressive.content
+                                font.family: Expressive.fontFamily
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
+                        MouseArea {
+                            id: barMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: {
+                                if (modelData.type === "folder") {
+                                    var p = barItem.mapToGlobal(0, barItem.height + 2)
+                                    folderMenu.openFor(modelData.id, p.x, p.y)
+                                } else {
+                                    browser.openUrl(modelData.url)
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            NavButton {
-                id: goButton
+            Rectangle {
+                anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                width: 56
-                glyph: "Go"
-                glyphSize: 14
-                onClicked: browser.navigateRequested(urlInput.text)
+                anchors.bottom: parent.bottom
+                height: 1
+                color: Expressive.outlineVariant
             }
         }
     }
 
-    // Content rect: WebView2 renders here as a native child HWND. Nothing in
-    // QML may be layered on top of this item (airspace rule).
+    // ---- content rect ----
     Item {
         id: contentArea
         objectName: "contentArea"
         x: 0
-        y: win.chromeHeight
+        y: win.showChrome ? win.chromeHeight : 0
         width: win.width
-        height: win.height - win.chromeHeight
+        height: win.height - y
 
         onXChanged: win.reportGeometry()
         onYChanged: win.reportGeometry()
         onWidthChanged: win.reportGeometry()
         onHeightChanged: win.reportGeometry()
+
+        Loader {
+            anchors.fill: parent
+            active: win.internalPage !== ""
+            visible: win.internalPage !== ""
+            sourceComponent: win.internalPage === "newtab" ? newTabComp
+                : win.internalPage === "settings" ? settingsComp
+                : win.internalPage === "downloads" ? downloadsComp
+                : null
+        }
     }
+
+    Component { id: newTabComp; NewTabPage {} }
+    Component { id: settingsComp; SettingsPage {} }
+    Component { id: downloadsComp; DownloadsPage {} }
+
+    // ---- main menu (separate popup window) ----
+    Window {
+        id: mainMenu
+        objectName: "menuWindow"
+        flags: Qt.Popup | Qt.FramelessWindowHint
+        color: "transparent"
+        width: 300
+        height: menuCol.implicitHeight + 12
+
+        function popup() {
+            var p = menuButton.mapToGlobal(0, menuButton.height + 4)
+            x = Math.min(p.x, Math.max(0, win.x + win.width - width - 8))
+            y = p.y
+            visible = true
+            requestActivate()
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeLg
+            color: Expressive.surfaceContainerHigh
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Column {
+                id: menuCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 6
+                spacing: 2
+
+                Item {
+                    width: menuCol.width - 12
+                    height: 38
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "缩放"
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                    }
+
+                    Row {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+
+                        MenuIconButton {
+                            glyph: "\uE738"
+                            onClicked: browser.zoomOut()
+                        }
+                        Text {
+                            width: 52
+                            height: 32
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            text: (browser ? browser.zoomPercent : 100) + "%"
+                            color: Expressive.content
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                        }
+                        MenuIconButton {
+                            glyph: "\uE710"
+                            onClicked: browser.zoomIn()
+                        }
+                        MenuIconButton {
+                            glyph: browser && browser.fullScreen ? "\uE73F" : "\uE740"
+                            onClicked: {
+                                mainMenu.visible = false
+                                browser.toggleFullScreen()
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: menuCol.width - 12
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
+
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE896"
+                    text: "下载"
+                    shortcut: "Ctrl+J"
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.openInternal("downloads")
+                    }
+                }
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE713"
+                    text: "设置"
+                    shortcut: ""
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.openInternal("settings")
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- bookmark folder popup (separate window) ----
+    Window {
+        id: folderMenu
+        objectName: "bookmarkFolderMenu"
+        flags: Qt.Popup | Qt.FramelessWindowHint
+        color: "transparent"
+        width: 280
+        height: items.length === 0 ? 60 : Math.min(420, items.length * 36 + 16)
+        property int folderId: 0
+        property var items: []
+
+        function openFor(id, gx, gy) {
+            folderId = id
+            items = browser.bookmarksInFolder(id)
+            x = Math.min(gx, Math.max(0, (win.screen ? win.screen.desktopAvailableWidth : 1920) - width - 8))
+            y = gy
+            visible = true
+            requestActivate()
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeLg
+            color: Expressive.surfaceContainerHigh
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Text {
+                visible: folderMenu.items.length === 0
+                anchors.centerIn: parent
+                text: "收藏夹为空"
+                color: Expressive.contentVariant
+                font.family: Expressive.fontFamily
+                font.pixelSize: 13
+            }
+
+            ListView {
+                id: folderList
+                anchors.fill: parent
+                anchors.margins: 8
+                visible: folderMenu.items.length > 0
+                clip: true
+                model: folderMenu.items
+                spacing: 2
+
+                delegate: Rectangle {
+                    width: folderList.width
+                    height: 34
+                    radius: Expressive.shapeMd
+                    color: folderItemMouse.containsMouse ? Expressive.hover : "transparent"
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.title
+                        elide: Text.ElideRight
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                    }
+                    MouseArea {
+                        id: folderItemMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: {
+                            folderMenu.visible = false
+                            browser.openUrl(modelData.url)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- page context menu (separate popup window) ----
+    Window {
+        id: contextMenu
+        objectName: "contextMenuWindow"
+        flags: Qt.Popup | Qt.FramelessWindowHint
+        color: "transparent"
+        visible: browser ? browser.contextMenuVisible : false
+        x: browser ? browser.contextMenuX : 0
+        y: browser ? browser.contextMenuY : 0
+        width: 170
+        height: ctxCol.implicitHeight + 12
+
+        onVisibleChanged: {
+            if (!visible && browser && browser.contextMenuVisible)
+                browser.closeContextMenu()
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeLg
+            color: Expressive.surfaceContainerHigh
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Column {
+                id: ctxCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 6
+                spacing: 2
+
+                MenuRow {
+                    width: ctxCol.width - 12
+                    glyph: "\uE7C5"
+                    text: "检查"
+                    shortcut: "F12"
+                    itemEnabled: browser ? browser.devToolsEnabled : false
+                    onClicked: browser.inspectFromContextMenu()
+                }
+            }
+        }
+    }
+
+    // ---- bookmark dialog (separate window) ----
+    Window {
+        id: bookmarkDialog
+        objectName: "bookmarkDialog"
+        flags: Qt.Dialog | Qt.FramelessWindowHint
+        transientParent: win
+        color: "transparent"
+        width: 420
+        height: dlgCol.implicitHeight + 40
+        visible: browser ? browser.bookmarkDialogVisible : false
+        x: win.x + Math.round((win.width - width) / 2)
+        y: win.y + Math.round((win.height - height) / 2) - 40
+        property int selectedFolder: 0
+
+        onVisibleChanged: {
+            if (visible) {
+                titleInput.text = browser.bookmarkDialogTitle
+                urlInput.text = browser.bookmarkDialogUrl
+                selectedFolder = browser.bookmarkDialogFolderId
+                newFolderInput.text = ""
+                requestActivate()
+                titleInput.forceActiveFocus()
+                titleInput.selectAll()
+            }
+        }
+        Keys.onEscapePressed: browser.closeBookmarkDialog()
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeXl
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Column {
+                id: dlgCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 20
+                spacing: 10
+
+                Text {
+                    text: browser && browser.bookmarkDialogEditId > 0 ? "编辑收藏" : "添加收藏"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 16
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "名称"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                }
+                Rectangle {
+                    width: parent.width
+                    height: 40
+                    radius: Expressive.shapeLg
+                    color: Expressive.surfaceContainerHigh
+                    border.width: titleInput.activeFocus ? 2 : 1
+                    border.color: titleInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                    TextInput {
+                        id: titleInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Expressive.content
+                        selectionColor: Expressive.primaryContainer
+                        selectedTextColor: Expressive.contentPrimaryContainer
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                        clip: true
+                        Keys.onEscapePressed: browser.closeBookmarkDialog()
+                    }
+                }
+                Text {
+                    text: "网址"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                }
+                Rectangle {
+                    width: parent.width
+                    height: 40
+                    radius: Expressive.shapeLg
+                    color: Expressive.surfaceContainerHigh
+                    border.width: urlInput.activeFocus ? 2 : 1
+                    border.color: urlInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                    TextInput {
+                        id: urlInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Expressive.content
+                        selectionColor: Expressive.primaryContainer
+                        selectedTextColor: Expressive.contentPrimaryContainer
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                        clip: true
+                        Keys.onEscapePressed: browser.closeBookmarkDialog()
+                    }
+                }
+                Text {
+                    text: "保存到"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                }
+                Rectangle {
+                    width: parent.width
+                    height: Math.min(160, folderCol.implicitHeight + 8)
+                    radius: Expressive.shapeLg
+                    color: Expressive.surfaceContainerLow
+                    border.width: 1
+                    border.color: Expressive.outlineVariant
+                    clip: true
+
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        contentWidth: width
+                        contentHeight: folderCol.implicitHeight
+                        clip: true
+
+                        Column {
+                            id: folderCol
+                            width: parent.width
+                            spacing: 0
+
+                            FolderRow {
+                                width: folderCol.width
+                                name: "书签栏"
+                                selected: bookmarkDialog.selectedFolder === 0
+                                onClicked: bookmarkDialog.selectedFolder = 0
+                            }
+                            Repeater {
+                                model: browser ? browser.folders : []
+                                delegate: FolderRow {
+                                    width: folderCol.width
+                                    name: modelData.name
+                                    selected: bookmarkDialog.selectedFolder === modelData.id
+                                    onClicked: bookmarkDialog.selectedFolder = modelData.id
+                                }
+                            }
+                        }
+                    }
+                }
+                Row {
+                    width: parent.width
+                    spacing: 8
+
+                    Rectangle {
+                        width: parent.width - newFolderBtn.width - 8
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: Expressive.surfaceContainerHigh
+                        border.width: 1
+                        border.color: newFolderInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                        TextInput {
+                            id: newFolderInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Expressive.content
+                            selectionColor: Expressive.primaryContainer
+                            selectedTextColor: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            clip: true
+                            onAccepted: newFolderBtn.create()
+                            Keys.onEscapePressed: browser.closeBookmarkDialog()
+                        }
+                    }
+                    Rectangle {
+                        id: newFolderBtn
+                        width: 76
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: newFolderMouse.containsMouse ? Expressive.surfaceContainerHighest : Expressive.secondaryContainer
+
+                        function create() {
+                            var name = newFolderInput.text.trim()
+                            if (name.length === 0)
+                                return
+                            var id = browser.createFolder(name)
+                            if (id > 0) {
+                                bookmarkDialog.selectedFolder = id
+                                newFolderInput.text = ""
+                            }
+                        }
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "新建文件夹"
+                            color: Expressive.contentSecondaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: newFolderMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: newFolderBtn.create()
+                        }
+                    }
+                }
+                Item {
+                    width: parent.width
+                    height: 36
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: browser && browser.bookmarkDialogEditId > 0
+                        width: 72
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: removeMouse.containsMouse ? Expressive.error : "transparent"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "移除"
+                            color: removeMouse.containsMouse ? Expressive.contentError : Expressive.error
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: removeMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: browser.deleteBookmark(browser.bookmarkDialogEditId)
+                        }
+                    }
+                    Rectangle {
+                        id: cancelBtn
+                        anchors.right: saveBtn.left
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 72
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: cancelMouse.containsMouse ? Expressive.hover : "transparent"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "取消"
+                            color: Expressive.content
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                        }
+                        MouseArea {
+                            id: cancelMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: browser.closeBookmarkDialog()
+                        }
+                    }
+                    Rectangle {
+                        id: saveBtn
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 84
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: Expressive.primaryContainer
+                        Text {
+                            anchors.centerIn: parent
+                            text: "保存"
+                            color: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: saveMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: browser.saveBookmark(titleInput.text, urlInput.text, bookmarkDialog.selectedFolder)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- shortcuts (chrome/QML focus; page focus is handled by the engine) ----
+    Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab("") }
+    Shortcut { sequence: "Ctrl+W"; onActivated: browser.closeTab(browser.activeTabIndex) }
+    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: browser.reopenClosedTab() }
+    Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.handleShortcutKey(Qt.Key_Tab, Qt.ControlModifier) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.handleShortcutKey(Qt.Key_Backtab, Qt.ControlModifier | Qt.ShiftModifier) }
+    Shortcut { sequence: "Ctrl+L"; onActivated: win.focusOmnibox() }
+    Shortcut { sequence: "Alt+D"; onActivated: win.focusOmnibox() }
+    Shortcut { sequence: "F5"; onActivated: browser.reload() }
+    Shortcut { sequence: "Ctrl+R"; onActivated: browser.reload() }
+    Shortcut { sequence: "F11"; onActivated: browser.toggleFullScreen() }
+    Shortcut { sequence: "F12"; onActivated: browser.handleShortcutKey(Qt.Key_F12, 0) }
+    Shortcut { sequence: "Ctrl+J"; onActivated: browser.openInternal("downloads") }
+    Shortcut { sequence: "Ctrl+D"; onActivated: browser.openBookmarkDialog() }
+    Shortcut { sequence: "Ctrl+0"; onActivated: browser.zoomReset() }
+    Shortcut { sequence: "Ctrl+="; onActivated: browser.zoomIn() }
+    Shortcut { sequence: "Ctrl+Plus"; onActivated: browser.zoomIn() }
+    Shortcut { sequence: "Ctrl+-"; onActivated: browser.zoomOut() }
+    Shortcut { sequence: "Esc"; onActivated: browser.handleShortcutKey(Qt.Key_Escape, 0) }
 
     Connections {
         target: browser
         function onUrlChanged() {
-            if (!urlInput.activeFocus)
-                urlInput.text = win.displayUrl(browser.url)
+            if (!omniboxInput.activeFocus)
+                omniboxInput.text = win.displayUrl(browser.url, false)
         }
+        function onFocusOmniboxRequested() {
+            win.focusOmnibox()
+        }
+    }
+
+    // ---- window resize handles (top edge/corners; the WebView2 child covers
+    // the rest of the border area, so only the chrome edge is reachable) ----
+    MouseArea {
+        visible: !win.isMaximized && !win.fullScreenMode
+        anchors.left: parent.left
+        anchors.top: parent.top
+        width: 8
+        height: 10
+        cursorShape: Qt.SizeFDiagCursor
+        onPressed: win.startSystemResize(Qt.LeftEdge | Qt.TopEdge)
+    }
+    MouseArea {
+        visible: !win.isMaximized && !win.fullScreenMode
+        anchors.right: parent.right
+        anchors.top: parent.top
+        width: 8
+        height: 10
+        cursorShape: Qt.SizeBDiagCursor
+        onPressed: win.startSystemResize(Qt.RightEdge | Qt.TopEdge)
+    }
+    MouseArea {
+        visible: !win.isMaximized && !win.fullScreenMode
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 4
+        cursorShape: Qt.SizeVerCursor
+        onPressed: win.startSystemResize(Qt.TopEdge)
     }
 
     Component.onCompleted: {
         win.reportGeometry()
-        urlInput.focus = false
+        omniboxInput.focus = false
     }
 
     component NavButton: Rectangle {
         property string glyph: ""
-        property int glyphSize: 18
+        property int glyphSize: 16
         property bool active: true
+        property string tooltip: ""
         signal clicked()
         width: 40
         height: 40
@@ -257,7 +1149,7 @@ Window {
             anchors.centerIn: parent
             text: parent.glyph
             color: Expressive.content
-            font.family: Expressive.fontFamily
+            font.family: "Segoe MDL2 Assets"
             font.pixelSize: parent.glyphSize
         }
         MouseArea {
@@ -287,6 +1179,118 @@ Window {
         }
         MouseArea {
             id: winMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: parent.clicked()
+        }
+    }
+
+    component MenuRow: Rectangle {
+        property string glyph: ""
+        property string text: ""
+        property string shortcut: ""
+        property bool itemEnabled: true
+        signal clicked()
+        height: 34
+        radius: Expressive.shapeMd
+        color: rowMouse.containsMouse && itemEnabled ? Expressive.hover : "transparent"
+        opacity: itemEnabled ? 1.0 : 0.38
+
+        Text {
+            visible: parent.glyph.length > 0
+            anchors.left: parent.left
+            anchors.leftMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.glyph
+            color: Expressive.contentVariant
+            font.family: "Segoe MDL2 Assets"
+            font.pixelSize: 14
+        }
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: parent.glyph.length > 0 ? 36 : 12
+            anchors.right: shortcutText.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.text
+            color: Expressive.content
+            font.family: Expressive.fontFamily
+            font.pixelSize: 14
+            elide: Text.ElideRight
+        }
+        Text {
+            id: shortcutText
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.shortcut
+            color: Expressive.contentVariant
+            font.family: Expressive.fontFamily
+            font.pixelSize: 12
+        }
+        MouseArea {
+            id: rowMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: parent.itemEnabled
+            onClicked: parent.clicked()
+        }
+    }
+
+    component MenuIconButton: Rectangle {
+        property string glyph: ""
+        signal clicked()
+        width: 32
+        height: 32
+        radius: Expressive.shapeFull
+        color: iconMouse.containsMouse ? Expressive.hover : "transparent"
+        Text {
+            anchors.centerIn: parent
+            text: parent.glyph
+            color: Expressive.content
+            font.family: "Segoe MDL2 Assets"
+            font.pixelSize: 13
+        }
+        MouseArea {
+            id: iconMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: parent.clicked()
+        }
+    }
+
+    component FolderRow: Rectangle {
+        property string name: ""
+        property bool selected: false
+        signal clicked()
+        height: 32
+        radius: Expressive.shapeSm
+        color: rowMouse.containsMouse ? Expressive.hover : (selected ? Expressive.primaryContainer : "transparent")
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: 10
+            anchors.right: checkMark.left
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.name
+            elide: Text.ElideRight
+            color: parent.selected ? Expressive.contentPrimaryContainer : Expressive.content
+            font.family: Expressive.fontFamily
+            font.pixelSize: 13
+        }
+        Text {
+            id: checkMark
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            visible: parent.selected
+            text: "\uE73E"
+            color: Expressive.contentPrimaryContainer
+            font.family: "Segoe MDL2 Assets"
+            font.pixelSize: 12
+        }
+        MouseArea {
+            id: rowMouse
             anchors.fill: parent
             hoverEnabled: true
             onClicked: parent.clicked()

@@ -1,6 +1,9 @@
 #include <QtTest>
+#include <QTemporaryDir>
 
+#include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
+#include "core/Omnibox.h"
 #include "core/ProbeParse.h"
 #include "core/route/RouteProbeHelpers.h"
 
@@ -16,7 +19,86 @@ private slots:
     void mimeByExtension();
     void rejectsEscapingPaths();
     void parsesSingleRange();
+    void normalizesOmniboxInput();
+    void mapsInternalPages();
+    void storesBookmarksAndZoom();
 };
+
+void TestCore::normalizesOmniboxInput()
+{
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("https://example.com/a")),
+             QStringLiteral("https://example.com/a"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("example.com")),
+             QStringLiteral("https://example.com"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("localhost:3000/x")),
+             QStringLiteral("http://localhost:3000/x"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("127.0.0.1:8080")),
+             QStringLiteral("http://127.0.0.1:8080"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("hello world")),
+             tb::searchUrl(QStringLiteral("hello world"), QStringLiteral("bing")));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("tenderbrowser://settings")),
+             QStringLiteral("tenderbrowser://settings"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("?rust")),
+             QStringLiteral("https://www.bing.com/search?q=rust"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("rust"), QStringLiteral("baidu")),
+             QStringLiteral("https://www.baidu.com/s?wd=rust"));
+    QVERIFY(tb::normalizeOmniboxInput(QStringLiteral("")).isEmpty());
+}
+
+void TestCore::mapsInternalPages()
+{
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://newtab")),
+             QStringLiteral("newtab"));
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://settings")),
+             QStringLiteral("settings"));
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://downloads")),
+             QStringLiteral("downloads"));
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("https://example.com")), QString());
+    QCOMPARE(tb::internalUrlForPage(QStringLiteral("settings")),
+             QStringLiteral("tenderbrowser://settings"));
+}
+
+void TestCore::storesBookmarksAndZoom()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    BrowserStore store;
+    QString error;
+    QVERIFY2(store.open(dir.filePath(QStringLiteral("browser.db")), &error), qPrintable(error));
+
+    const int fid = store.addFolder(QStringLiteral("学习"));
+    QVERIFY(fid > 0);
+    QCOMPARE(store.folders().size(), 1);
+    QCOMPARE(store.folders().first().name, QStringLiteral("学习"));
+
+    const int id = store.upsertBookmark(QStringLiteral("Example"), QStringLiteral("https://example.com/"), fid);
+    QVERIFY(id > 0);
+    QCOMPARE(store.bookmarksInFolder(fid).size(), 1);
+    QCOMPARE(store.bookmarksInFolder(0).size(), 0);
+    QVERIFY(store.bookmarkForUrl(QStringLiteral("https://example.com/")).has_value());
+
+    // Upsert by URL moves folder / updates title, does not duplicate.
+    const int sameId = store.upsertBookmark(QStringLiteral("Example 2"), QStringLiteral("https://example.com/"), 0);
+    QCOMPARE(sameId, id);
+    QCOMPARE(store.bookmarksInFolder(0).size(), 1);
+    QCOMPARE(store.bookmarksInFolder(fid).size(), 0);
+    QCOMPARE(store.bookmarkForUrl(QStringLiteral("https://example.com/"))->title,
+             QStringLiteral("Example 2"));
+
+    QVERIFY(store.updateBookmark(id, QStringLiteral("Example 3"), QStringLiteral("https://example.com/"), fid));
+    QCOMPARE(store.bookmarksInFolder(fid).first().title, QStringLiteral("Example 3"));
+
+    // Zoom persists per host; 1.0 clears the row.
+    QCOMPARE(store.zoomForHost(QStringLiteral("example.com")), 1.0);
+    store.setZoomForHost(QStringLiteral("Example.com"), 1.5);
+    QCOMPARE(store.zoomForHost(QStringLiteral("example.com")), 1.5);
+    store.setZoomForHost(QStringLiteral("example.com"), 1.0);
+    QCOMPARE(store.zoomForHost(QStringLiteral("example.com")), 1.0);
+
+    QVERIFY(store.removeBookmark(id));
+    QVERIFY(!store.bookmarkForUrl(QStringLiteral("https://example.com/")).has_value());
+    store.close();
+}
 
 void TestCore::mimeByExtension()
 {

@@ -1,0 +1,333 @@
+import QtQuick
+import TenderBrowser
+
+Item {
+    id: page
+    objectName: "settingsPage"
+    anchors.fill: parent
+
+    Rectangle {
+        anchors.fill: parent
+        color: Expressive.surface
+    }
+
+    Flickable {
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: col.implicitHeight + 64
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        Column {
+            id: col
+            x: Math.max(24, Math.round((parent.width - 880) / 2))
+            y: 32
+            width: Math.min(880, parent.width - 48)
+            spacing: 16
+
+            Text {
+                text: "设置"
+                color: Expressive.content
+                font.family: Expressive.fontFamily
+                font.pixelSize: 32
+                font.weight: Font.Normal
+            }
+            Text {
+                text: "外观、浏览器与关于"
+                color: Expressive.contentVariant
+                font.family: Expressive.fontFamily
+                font.pixelSize: 14
+            }
+            Item { width: 1; height: 4 }
+
+            // ---- 外观 ----
+            SectionCard {
+                width: col.width
+                title: "外观"
+
+                SettingRow {
+                    width: parent.width
+                    label: "主题"
+                    desc: "跟随系统、浅色或深色"
+                    Row {
+                        spacing: 4
+                        SegButton {
+                            text: "跟随系统"
+                            active: browser.themeMode === "system"
+                            onClicked: browser.setThemeMode("system")
+                        }
+                        SegButton {
+                            text: "浅色"
+                            active: browser.themeMode === "light"
+                            onClicked: browser.setThemeMode("light")
+                        }
+                        SegButton {
+                            text: "深色"
+                            active: browser.themeMode === "dark"
+                            onClicked: browser.setThemeMode("dark")
+                        }
+                    }
+                }
+                SettingRow {
+                    width: parent.width
+                    label: "显示书签栏"
+                    desc: "有收藏夹时在工具栏下方显示"
+                    ToggleSwitch {
+                        checked: browser.showBookmarksBar
+                        onToggled: (value) => browser.setShowBookmarksBar(value)
+                    }
+                }
+                SettingRow {
+                    width: parent.width
+                    label: "减少动效"
+                    desc: "关闭弹簧与位移动效"
+                    ToggleSwitch {
+                        checked: browser.reducedMotion
+                        onToggled: (value) => browser.setReducedMotion(value)
+                    }
+                }
+            }
+
+            // ---- 浏览器 ----
+            SectionCard {
+                width: col.width
+                title: "浏览器"
+
+                SettingRow {
+                    width: parent.width
+                    label: "允许开发者工具"
+                    desc: "F12 与右键「检查」；关闭后不可打开"
+                    ToggleSwitch {
+                        checked: browser.devToolsEnabled
+                        onToggled: (value) => browser.setDevToolsEnabled(value)
+                    }
+                }
+            }
+
+            // ---- 下载 ----
+            SectionCard {
+                width: col.width
+                title: "下载"
+
+                SettingRow {
+                    width: parent.width
+                    label: "下载目录"
+                    desc: browser.downloadDir
+                    DialogButton {
+                        text: "打开文件夹"
+                        onClicked: browser.openDownloadDir()
+                    }
+                }
+            }
+
+            // ---- 关于 ----
+            SectionCard {
+                width: col.width
+                title: "关于"
+
+                InfoRow {
+                    width: parent.width
+                    label: "版本"
+                    value: "TenderBrowser " + browser.appVersion
+                }
+                InfoRow {
+                    width: parent.width
+                    label: "WebView2 Runtime"
+                    value: browser.webView2Version.length > 0 ? browser.webView2Version : "检测中…"
+                }
+                InfoRow {
+                    width: parent.width
+                    label: "配置目录"
+                    value: browser.configDir
+                    buttonText: "打开"
+                    onButtonClicked: browser.openConfigDir()
+                }
+            }
+        }
+    }
+
+    component SectionCard: Column {
+        id: card
+        property string title: ""
+        default property alias content: bodyColumn.data
+        spacing: 8
+
+        Text {
+            text: card.title
+            color: Expressive.contentVariant
+            font.family: Expressive.fontFamily
+            font.pixelSize: 14
+            font.weight: Font.Medium
+        }
+        Rectangle {
+            width: card.width
+            height: bodyColumn.implicitHeight + 16
+            radius: Expressive.shapeLgInc
+            color: Expressive.surfaceContainerLow
+            border.width: 1
+            border.color: Expressive.outlineVariant
+
+            Column {
+                id: bodyColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 8
+                spacing: 0
+            }
+        }
+    }
+
+    component SettingRow: Item {
+        property string label: ""
+        property string desc: ""
+        property var control: null
+        default property alias content: controlSlot.data
+        height: 60
+
+        Column {
+            anchors.left: parent.left
+            anchors.right: controlSlot.left
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            Text {
+                text: parent.parent.label
+                color: Expressive.content
+                font.family: Expressive.fontFamily
+                font.pixelSize: 15
+            }
+            Text {
+                width: parent.parent.width
+                text: parent.parent.desc
+                color: Expressive.contentVariant
+                font.family: Expressive.fontFamily
+                font.pixelSize: 12
+                elide: Text.ElideMiddle
+            }
+        }
+        Row {
+            id: controlSlot
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+        }
+    }
+
+    component InfoRow: Item {
+        property string label: ""
+        property string value: ""
+        property string buttonText: ""
+        signal buttonClicked()
+        height: 44
+
+        Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.label
+            color: Expressive.contentVariant
+            font.family: Expressive.fontFamily
+            font.pixelSize: 14
+        }
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: 160
+            anchors.right: infoButton.visible ? infoButton.left : parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.value
+            color: Expressive.content
+            font.family: Expressive.fontFamily
+            font.pixelSize: 14
+            elide: Text.ElideMiddle
+        }
+        DialogButton {
+            id: infoButton
+            visible: parent.buttonText.length > 0
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.buttonText
+            onClicked: parent.buttonClicked()
+        }
+    }
+
+    component ToggleSwitch: Rectangle {
+        property bool checked: false
+        property bool hovered: toggleMouse.containsMouse
+        signal toggled(bool value)
+        width: 44
+        height: 24
+        radius: Expressive.shapeFull
+        color: checked ? Expressive.primary : Expressive.surfaceContainerHighest
+        border.width: checked ? 0 : 1
+        border.color: Expressive.outline
+
+        Rectangle {
+            x: checked ? parent.width - width - 3 : 3
+            y: 3
+            width: 18
+            height: 18
+            radius: Expressive.shapeFull
+            color: checked ? Expressive.contentPrimary : Expressive.contentVariant
+        }
+        MouseArea {
+            id: toggleMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: parent.toggled(!parent.checked)
+        }
+    }
+
+    component SegButton: Rectangle {
+        property string text: ""
+        property bool active: false
+        signal clicked()
+        implicitWidth: segText.implicitWidth + 24
+        height: 32
+        radius: Expressive.shapeFull
+        color: active ? Expressive.primaryContainer
+             : (segMouse.containsMouse ? Expressive.hover : Expressive.surfaceContainerHigh)
+
+        Text {
+            id: segText
+            anchors.centerIn: parent
+            text: parent.text
+            color: parent.active ? Expressive.contentPrimaryContainer : Expressive.content
+            font.family: Expressive.fontFamily
+            font.pixelSize: 13
+            font.weight: parent.active ? Font.Medium : Font.Normal
+        }
+        MouseArea {
+            id: segMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: parent.clicked()
+        }
+    }
+
+    component DialogButton: Rectangle {
+        property string text: ""
+        signal clicked()
+        implicitWidth: btnText.implicitWidth + 20
+        height: 32
+        radius: Expressive.shapeLg
+        color: btnMouse.containsMouse ? Expressive.surfaceContainerHighest : Expressive.surfaceContainerHigh
+        border.width: 1
+        border.color: Expressive.outlineVariant
+
+        Text {
+            id: btnText
+            anchors.centerIn: parent
+            text: parent.text
+            color: Expressive.content
+            font.family: Expressive.fontFamily
+            font.pixelSize: 13
+        }
+        MouseArea {
+            id: btnMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: parent.clicked()
+        }
+    }
+}

@@ -187,6 +187,7 @@ void SimpleDownload::onReadyRead()
         ev.insert(QStringLiteral("received"), m_file->size());
         ev.insert(QStringLiteral("total"), m_total);
         addEvent(QStringLiteral("progress"), ev);
+        emit progress(m_file->size(), m_total);
     }
 }
 

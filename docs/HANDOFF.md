@@ -1,8 +1,8 @@
 # TenderBrowser HANDOFF（M0-a / M0-b 完成）
 
 - 日期：2026-12-24
-- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；尚未开始 M1。
-- 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`
+- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版，按用户 2026-12-24 裁决范围）已落地并验证**（见 §6）；M2–M6 未开始。
+- 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`
 - 环境：WebView2 Runtime 159.0.4402.78；WebView2 SDK 1.0.3719.77（`~/.nuget/packages/microsoft.web.webview2`）；Qt 6.8.3 msvc2022_64；本机显示 1493×933 逻辑 @ 150%（物理 2240×1400）；VS 2022 Build Tools。
 
 ## 1. 门结果
@@ -70,10 +70,76 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 ## 5. 未完成 / 下一步
 
-- **M1**：Tender 风格完整窗口壳（标签条/工具栏/omnibox 建议、快捷键、窗口控制与 120ms 几何动画、最大化/贴靠、内部新标签页 QML）。当前只有最小 chrome 与单 WebView2。
+- **M1**：✅ 按用户裁决**简化版**已落地（多标签、工具栏、omnibox、收藏夹/文件夹、缩放、下载页、设置页、右键检查、F11）——见 §6；未做的部分（omnibox 建议、120ms 几何动画、贴靠）见 §6.5。
 - M2：标签系统（多 controller、后台 suspend、拖拽、会话恢复）、新窗口/弹窗策略、查找/缩放/DevTools/右键菜单/权限/外部协议/错误页、`ContainsFullScreenElementChanged` 窗口全屏、`ProcessFailed`。
 - M3：RouteRules/RouteHandler/LocalStaticServer/ProxyConfig 正式化；SW 兜底（CDP Fetch）决策；本地 HTML 静态服务（随机端口+token）。
 - M4：Flower 完整语义的分段引擎（AdaptivePool、Spans、条子/锁/续传、并发队列）替换 `SimpleDownload` 骨架；目标文件重名/`(1)`、暂停/取消。
 - M5：SQLite（history/bookmarks/downloads/zoom/permissions）、session.json、清浏览数据、`tenderbrowser://diagnostics`。
 - M6：默认浏览器注册与 `ms-settings:defaultapps?registeredAppUser=...`、`--assoc-probe`、单实例 `QLocalServer`、托盘/任务栏 AUMID/图标、打包安装脚本、`--uninstall-cleanup`。
 - 依赖：M0 未加 QML 组件库（只复制了 `Expressive.qml`）；M1 按 UIUX 需要再同步 `qml/components/` 并扩展 `tools/sync-tender-ui.ps1` 清单。
+
+## 6. M1（简化版）实现与验证（2026-12-24）
+
+### 6.1 范围（用户裁决）
+
+用户明确要求把 M1 简化到截图框选/勾选的功能：
+
+- 框选：标签条（标签 + 新建 `+` + 窗口控制）、工具栏（后退/前进/刷新、omnibox + 星标）、**收藏夹栏（文件夹，如 学习/英语/…）**。
+- 主菜单勾选：**缩放（`− 100% +` 与全屏）**、**下载**、**设置**。
+- 页面右键菜单勾选：**检查（DevTools）**。
+- "其他窗体壳、快捷键等不干预" → 由实现决定（保留 Tender 风格无边框/圆角/拖窗/双击最大化/F11 全屏/常用快捷键）。
+
+### 6.2 已实现
+
+- **多标签**：`ShellController` 持有 `QVector<Tab>`；每标签独立 `WebView2Engine`（共享 `WebView2Env` 环境/用户数据）。支持新建/关闭/切换、中键关闭、末标签关闭后自动新标签、最近关闭栈（`Ctrl+Shift+T`）、`Ctrl+Tab`/`Ctrl+Shift+Tab`/`Ctrl+1..9`。内部页标签（新标签/设置/下载）不创建 controller。
+- **标签条/工具栏**：44 / 52 高；标签 168×36、favicon 首字母色块（站点 favicon 抓取留后续）、加载中底条；omnibox 聚焦全选并显示完整 URL、失焦省略 scheme、Enter 导航、Esc 还原；星标按钮（已收藏填充）。
+- **omnibox 解析**（`src/core/Omnibox.*`）：显式 scheme / 本地路径 / localhost / IP / host-with-dot → URL；空格/中文/`?` → 搜索（bing/baidu/google/duckduckgo，默认 bing）；`tenderbrowser://newtab|settings|downloads` → 内部页。
+- **收藏夹（书签，带文件夹）**：SQLite `browser.db` 新增 `bookmark_folders` 与 `bookmarks.folder_id`（`BrowserStore`）；书签栏显示文件夹 + 根书签（`folder_id=0`）；点文件夹弹独立 `Qt.Popup` 窗口列出其中书签；星标/`Ctrl+D` 打开收藏编辑对话框（独立窗口）：标题、URL、保存到书签栏/文件夹、新建文件夹、移除；无收藏或设置关闭时书签栏不占高度。
+- **主菜单**（独立 popup 窗口）：缩放 `− 100% +`、全屏切换（F11）、下载（Ctrl+J → 下载页）、设置。缩放按站点持久化（`zoom` 表），步进 25–500%，主窗口与页面同步生效。
+- **右键菜单**（`ContextMenuRequested` + 独立 popup 窗口）：勾选 检查（F12）→ `OpenDevToolsWindow()`；`browser.devTools=false` 时置灰。注意：WebView2 只在 `AreDefaultContextMenusEnabled=true` 时抛 `ContextMenuRequested`（M0 曾设为 false），现在保持 true 并由 handler `put_Handled(TRUE)` 全部接管。
+- **下载**：每标签 engine 设置下载目录（默认 `%USERPROFILE%\Downloads`，`config.ini` 的 `browser.downloadDir` 可覆盖）→ `DownloadStarting`：可重放 http(s) GET 走 `SimpleDownload`（带 Cookie、`.part` 原子改名），blob/data 走原生回退（`.part` + 完成后改名）；`ShellController` 收集 `download-starting/progress/done/failed` 事件渲染下载页（进行中进度条、完成/失败、打开所在文件夹、清除已完成）。M0 `--download-test`/`--download-probe` 继续可用（事件字段保留）。
+- **设置页**（`tenderbrowser://settings`，QML）：主题（跟随系统/浅色/深色，实时生效）、显示书签栏、减少动效、允许开发者工具、下载目录（打开）、关于（版本/WebView2/配置目录）。QSettings INI 键为 `[General]` 下 `theme.mode`、`motion.reduced`、`browser.bookmarksBar`、`browser.devTools`、`browser.downloadDir`（点号是键名的一部分，不要写成 `[browser]` 段）。
+- **新标签页**（QML）：Tender 标题 + 搜索框（Enter 导航）+ 设置/下载快捷入口。
+- **全屏**：F11 切全屏（隐藏 chrome，内容填满，Esc 退出）；HTML5 `ContainsFullScreenElementChanged` 也接同一开关。
+- **快捷键**：QML `Shortcut`（chrome 焦点）+ WebView2 `AcceleratorKeyPressed`（页面焦点）双通道，都进 `ShellController::processShortcut`：Ctrl+T/W/Shift+T/Tab/1..9、Ctrl+L/Alt+D、F5/Ctrl+R/Ctrl+Shift+R、Alt+←/→、Ctrl+=/-/0、Ctrl+D、Ctrl+J、F11、F12/Ctrl+Shift+I、Esc（菜单→对话框→全屏→停止）。
+- **窗体**：无边框透明窗口 + Tender 圆角（`SetWindowRgn`，最大化/全屏清空）、拖标签条空白移动、双击最大化、顶部/上角 resize 热区（内容区被 WebView2 子 HWND 覆盖，其余边缘的 resize 留后续）。
+- **M0 探针回归**：`--compat-probe`/`--probe`/`--eval-file`/`--route-probe`/`--download-test`/`--grab-window` 全部保留，改走 active tab 的 engine。
+
+### 6.3 新增/改动文件
+
+```
+新增: src/core/Omnibox.{h,cpp}       URL/搜索/内部页解析 + 单测
+新增: src/core/BrowserStore.{h,cpp}   SQLite: bookmark_folders / bookmarks / zoom + 单测
+新增: qml/NewTabPage.qml  qml/SettingsPage.qml  qml/DownloadsPage.qml
+重写: src/engine/WebView2Engine.{h,cpp}  WebView2Env（共享环境）+ 每标签 engine（zoom/devtools/context menu/newWindow/accelerator/fullscreen/download events）
+重写: src/shell/ShellController.{h,cpp}  多标签 + 书签 + 下载 + 设置 + 菜单/右键 + 快捷键 + 探针
+重写: qml/BrowserWindow.qml               标签条/工具栏/omnibox/书签栏/主菜单/右键菜单/收藏对话框/文件夹弹层
+改动: src/core/download/SimpleDownload.{h,cpp}  新增 progress 信号
+改动: CMakeLists.txt / tests/test_core.cpp (12 tests)
+```
+
+### 6.4 验证（2026-12-24）
+
+- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8` 通过；`tools/package.ps1` 部署 `dist/`。
+- 单测：`TenderBrowserTests.exe`（Qt bin 进 PATH）12 passed（含新增 Omnibox 解析 2 项、BrowserStore 书签/文件夹/zoom 1 项）。
+- 探针回归：`--route-probe` 200 `/index.html` + 404 favicon；`--download-test` 事件 `download-starting → custom-start → download-progress → done`，文件 2,097,152 B，无 `.part` 残留。
+- 真机（150% DPI，隔离 `--config-dir` + 本地 `python -m http.server`）：
+  - 网页 + 书签栏（6 文件夹 + 根书签）截图 `m1-01-web.png`；空配置无书签时书签栏隐藏 `m1-05-fresh-nobar.png`。
+  - 新标签页 `m1-02-newtab.png`；设置页亮/暗 `m1-03-settings.png` / `m1-06-settings-dark.png`（切深色实时生效，`config.ini` 写入 `theme.mode=dark`、`browser.bookmarksBar=false`）。
+  - 主菜单 `m1-08-menu.png`：点 `+` 两次 100%→125%，页面同步放大，`zoom` 表落 `127.0.0.1=1.25`。
+  - 右键菜单 `m1-09-context-menu.png`：点 检查 → 打开 `DevTools - 127.0.0.1:8765/index.html` 窗口，Alt+F4 关闭。
+  - 收藏对话框 `m1-10-bookmark-dialog.png`：把测试页从书签栏移入「学习」文件夹并保存 → 书签栏根书签消失、学习文件夹保留；点「学习」弹文件夹弹层 → 点书签导航成功，标签/窗口标题回到正确文档标题（顺带修掉"重导航同标题时标题停在主机名"的 bug：`NavigationCompleted` 时重读 `DocumentTitle`）。
+  - 下载：点页内 `sample.bin` 链接 → `downloads/sample.bin` 2 MiB，sha256 与源一致，无 `.part`；下载页显示 `已完成 · 2.0 MB`（`m1-07-downloads-done.png`）。
+  - 多标签：`+` 新建新标签页 → 搜索框输入 `127.0.0.1:8765/index.html` 回车导航 → 两标签切换；`Ctrl+L`（页面焦点）聚焦 omnibox 全选 → 输入 `tenderbrowser://downloads` 回车；`Ctrl+W` 关当前标签回落另一标签。
+  - `F11` 全屏 2240×1400（隐藏 chrome），`Esc` 还原 1920×1230。
+
+### 6.5 已知限制（本次简化范围外，留给后续）
+
+- 会话恢复/窗口几何记忆、历史页、omnibox 建议（历史/书签/标签）、站点 favicon 抓取（当前首字母色块）、标签拖拽重排/拖出成新窗口、标签悬停预览。
+- 下载列表仅内存（重启消失）；暂停/继续/取消与 M4 分段引擎未做；下载 toast 无。
+- 收藏：文件夹重命名/删除/排序 UI 未做（新建/移动/移除书签已有）；书签编辑 URL 已有但无导航栏外入口。
+- 右键菜单只有「检查」；编辑/链接/图片/选区项未做。
+- 设置页未含强调色选择、搜索引擎选择、默认浏览器、清浏览数据、路由/代理（M3/M5/M6）。
+- 4 边/8 向 resize 仅顶部与上角；内容区边缘由 WebView2 子 HWND 接管，需要 `WM_NCHITTEST` 或 native child 处理后再补。
+- `--open-url` 打开已存在实例的单实例转发（M6）未做。
+
