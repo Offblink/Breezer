@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(TenderBrowser VERSION 0.1.0 LANGUAGES CXX)
+project(TenderBrowser VERSION 0.2.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,8 @@ set(APP_SOURCES
     src/core/NavigationRules.cpp
     src/core/BrowserStore.h
     src/core/BrowserStore.cpp
+    src/core/DefaultBrowser.h
+    src/core/DefaultBrowser.cpp
     src/core/route/RouteProbeHelpers.h
     src/core/route/RouteProbeHelpers.cpp
     src/core/route/RouteRules.h
@@ -51,8 +53,16 @@ set(APP_SOURCES
     src/shell/ShellController.cpp
 )
 
-qt_add_executable(TenderBrowser WIN32 src/main.cpp ${APP_SOURCES})
+qt_add_executable(TenderBrowser WIN32 src/main.cpp assets/tenderbrowser.rc ${APP_SOURCES})
+set_source_files_properties(assets/tenderbrowser.rc PROPERTIES
+    COMPILE_FLAGS "/I \"${CMAKE_CURRENT_SOURCE_DIR}/assets\"")
 set_target_properties(TenderBrowser PROPERTIES OUTPUT_NAME "TenderBrowser")
+
+qt_add_resources(TenderBrowser "tenderbrowser_icons"
+    PREFIX "/icons"
+    BASE "assets"
+    FILES assets/tenderbrowser.ico
+)
 
 set_source_files_properties(qml/Expressive.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
@@ -103,6 +113,7 @@ if(BUILD_TESTING)
         src/core/Omnibox.h src/core/Omnibox.cpp
         src/core/NavigationRules.h src/core/NavigationRules.cpp
         src/core/BrowserStore.h src/core/BrowserStore.cpp
+        src/core/DefaultBrowser.h src/core/DefaultBrowser.cpp
         src/core/route/RouteProbeHelpers.h src/core/route/RouteProbeHelpers.cpp
         src/core/route/RouteRules.h src/core/route/RouteRules.cpp
         src/core/route/RouteHandler.h src/core/route/RouteHandler.cpp
@@ -115,6 +126,7 @@ if(BUILD_TESTING)
     )
     target_include_directories(TenderBrowserTests PRIVATE src)
     target_compile_definitions(TenderBrowserTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
-    target_link_libraries(TenderBrowserTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Test)
+    target_link_libraries(TenderBrowserTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Test
+                          shell32 advapi32)
     add_test(NAME TenderBrowserTests COMMAND TenderBrowserTests)
 endif()

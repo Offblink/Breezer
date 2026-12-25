@@ -46,6 +46,7 @@ public:
     void cancel(const QString &key);
     void retry(const QString &key);
     void cancelAll();
+    void pauseAll();
     int activeCount() const { return m_active; }
     QVector<DownloadRequest> activeRequests() const;
 

@@ -1972,6 +1972,12 @@ Window {
             border.width: 1
             border.color: Expressive.glassBorder
 
+            // Hover anywhere on the toast (including its action/close buttons)
+            // pauses the auto-hide timer; child MouseAreas must not break it.
+            HoverHandler {
+                onHoveredChanged: browser.setToastHover(hovered)
+            }
+
             MouseArea {
                 anchors.fill: parent
                 onClicked: browser.toastOpenDownloads()
@@ -2055,6 +2061,66 @@ Window {
                         anchors.fill: parent
                         hoverEnabled: true
                         onClicked: browser.dismissToast()
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- close confirmation (separate dialog window) ----
+    Window {
+        id: closeConfirmDialog
+        objectName: "closeConfirmDialog"
+        flags: Qt.Dialog | Qt.FramelessWindowHint
+        transientParent: win
+        color: "transparent"
+        width: 420
+        height: closeCol.implicitHeight + 40
+        visible: browser ? browser.closeConfirmVisible : false
+        x: win.x + Math.round((win.width - width) / 2)
+        y: win.y + Math.round((win.height - height) / 2) - 40
+        Keys.onEscapePressed: browser.respondCloseConfirm(false)
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeXl
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Column {
+                id: closeCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 20
+                spacing: 12
+                Text {
+                    text: "有下载正在进行"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 18
+                    font.weight: Font.Medium
+                }
+                Text {
+                    width: parent.width
+                    text: "关闭窗口会暂停进行中的下载并保留 .part，下次可继续。仍要关闭吗？"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: 8
+                    DialogBtn {
+                        text: "取消"
+                        onClicked: browser.respondCloseConfirm(false)
+                    }
+                    DialogBtn {
+                        text: "仍要关闭"
+                        primary: true
+                        onClicked: browser.respondCloseConfirm(true)
                     }
                 }
             }

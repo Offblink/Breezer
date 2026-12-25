@@ -2,6 +2,7 @@
 
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
+#include "core/DefaultBrowser.h"
 #include "core/NavigationRules.h"
 #include "core/download/DownloadManager.h"
 #include "core/Omnibox.h"
@@ -10,12 +11,15 @@
 #include "core/route/RouteRules.h"
 #include "engine/WebView2Engine.h"
 
+#include <QAbstractNativeEventFilter>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QIcon>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
@@ -36,6 +40,7 @@
 #include <QSharedPointer>
 #include <QStandardPaths>
 #include <QStyleHints>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QWindow>
@@ -424,6 +429,35 @@ void shellOpenExternal(const QString &url)
     ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+// Intercepts WM_CLOSE on every browser main window so closing with active
+// downloads can ask for confirmation (Qt 6 QQuickWindow::closing cannot cancel
+// a close). Non-browser top-level windows (dialogs/popups) pass through.
+class CloseEventFilter : public QAbstractNativeEventFilter
+{
+public:
+    bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *) override
+    {
+        if (eventType != "windows_generic_MSG" && eventType != "windows_dispatcher_MSG")
+            return false;
+        MSG *msg = static_cast<MSG *>(message);
+        if (!msg || msg->message != WM_CLOSE)
+            return false;
+        for (const QPointer<ShellController> &w : g_windows) {
+            if (!w || !w->mainWindow())
+                continue;
+            if (reinterpret_cast<HWND>(w->mainWindow()->winId()) != msg->hwnd)
+                continue;
+            if (w->closeConfirmed())
+                return false; // let the confirmed close through
+            QMetaObject::invokeMethod(w.data(), "handleCloseRequested", Qt::QueuedConnection);
+            return true;
+        }
+        return false;
+    }
+};
+
+CloseEventFilter *g_closeFilter = nullptr;
+
 } // namespace
 
 ShellController::ShellController(const LaunchOptions &options, QObject *parent)
@@ -461,6 +495,32 @@ bool ShellController::start()
     m_settings = std::make_unique<QSettings>(
         QDir(m_options.configDir).filePath(QStringLiteral("config.ini")), QSettings::IniFormat);
     loadSettings();
+    m_toastTimer = new QTimer(this);
+    m_toastTimer->setSingleShot(true);
+    connect(m_toastTimer, &QTimer::timeout, this, [this]() { dismissToast(); });
+
+    // M6: idempotent HKCU capability registration on the default profile only;
+    // scratch/test profiles (--config-dir) never touch the user's registry.
+    refreshDefaultBrowser();
+    if (!probeMode && m_options.defaultProfile && !m_isChild) {
+        tb::DefaultBrowser db;
+        const tb::DefaultBrowserProbe pr =
+            db.probe(tb::DefaultBrowser::exePath(), m_takeoverHtml);
+        const bool needs = !pr.urlProgIdExists || !pr.urlCommandMatches || !pr.htmlProgIdExists
+            || !pr.htmlCommandMatches || !pr.capabilitiesExists || !pr.registeredAppExists
+            || pr.htmlAssociationDeclared != m_takeoverHtml;
+        if (needs) {
+            QString err;
+            if (!db.registerCapabilities(tb::DefaultBrowser::exePath(), m_takeoverHtml, &err))
+                qWarning().noquote() << "TenderBrowser: assoc register:" << err;
+            refreshDefaultBrowser();
+        }
+    }
+    if (m_store && m_store->isOpen()) {
+        const QHash<QString, QString> storedFavicons = m_store->favicons(500);
+        for (auto it = storedFavicons.constBegin(); it != storedFavicons.constEnd(); ++it)
+            m_favicons.insert(it.key(), it.value());
+    }
 
     // ---- download manager (M4): process-wide queue + concurrency ----
     if (!g_downloadManager) {
@@ -516,6 +576,7 @@ bool ShellController::start()
         qWarning() << "TenderBrowser: root object is not a QQuickWindow";
         return false;
     }
+    m_window->setIcon(QIcon(QStringLiteral(":/icons/tenderbrowser.ico")));
 
     // ---- initial window geometry ----
     QRect geom;
@@ -615,6 +676,10 @@ bool ShellController::start()
     }
 
     g_windows.append(this);
+    if (!g_closeFilter) {
+        g_closeFilter = new CloseEventFilter();
+        qApp->installNativeEventFilter(g_closeFilter);
+    }
 
     // ---- initial tabs ----
     if (!m_options.restoreUrls.isEmpty()) {
@@ -1001,8 +1066,11 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
             return;
         t->favicon = dataUri;
         const QString host = QUrl(t->url).host().toLower();
-        if (!host.isEmpty() && m_favicons.value(host) != dataUri)
+        if (!host.isEmpty() && m_favicons.value(host) != dataUri) {
             m_favicons.insert(host, dataUri);
+            if (m_store && m_store->isOpen())
+                m_store->setFavicon(host, dataUri);
+        }
         emit tabsChanged();
         if (!host.isEmpty()) {
             emit bookmarksChanged();
@@ -1405,6 +1473,8 @@ void ShellController::openInternal(const QString &page)
     t->url = p == QLatin1String("newtab") ? QString() : tb::internalUrlForPage(p);
     t->title = pageTitle(p);
     t->loading = false;
+    if (p == QLatin1String("settings"))
+        refreshDefaultBrowser();
     t->canGoBack = false;
     t->canGoForward = false;
     updateVisibility();
@@ -1843,29 +1913,63 @@ void ShellController::showStatus(const QString &message)
 void ShellController::showDownloadToast(const QString &title, const QString &subtitle,
                                         bool failed, const QString &path)
 {
+    m_toastQueue.append(ToastItem{title, subtitle, failed, path});
+    if (!m_toastVisible)
+        showNextToast();
+    else
+        emit toastChanged();
+}
+
+void ShellController::showNextToast()
+{
+    if (m_toastQueue.isEmpty()) {
+        m_toastVisible = false;
+        m_toastHovered = false;
+        m_toastRemainingMs = 0;
+        emit toastChanged();
+        return;
+    }
+    const ToastItem item = m_toastQueue.takeFirst();
     m_toastVisible = true;
-    m_toastTitle = title;
-    m_toastSubtitle = subtitle;
-    m_toastFailed = failed;
-    m_toastActionPath = path;
-    m_toastActionText = failed ? QStringLiteral("查看") : QStringLiteral("打开所在文件夹");
-    const int serial = ++m_toastSerial;
+    m_toastTitle = item.title;
+    m_toastSubtitle = item.subtitle;
+    m_toastFailed = item.failed;
+    m_toastActionPath = item.path;
+    m_toastActionText = item.failed ? QStringLiteral("查看") : QStringLiteral("打开所在文件夹");
+    m_toastHovered = false;
+    m_toastRemainingMs = 4000;
     emit toastChanged();
-    QTimer::singleShot(4000, this, [this, serial]() {
-        if (m_toastSerial == serial && m_toastVisible) {
-            m_toastVisible = false;
-            emit toastChanged();
-        }
-    });
+    if (m_toastTimer)
+        m_toastTimer->start(4000);
 }
 
 void ShellController::dismissToast()
 {
-    if (!m_toastVisible)
+    if (!m_toastVisible && m_toastQueue.isEmpty())
         return;
+    if (m_toastTimer)
+        m_toastTimer->stop();
     m_toastVisible = false;
-    ++m_toastSerial;
+    m_toastHovered = false;
+    m_toastRemainingMs = 0;
     emit toastChanged();
+    if (!m_toastQueue.isEmpty())
+        showNextToast();
+}
+
+void ShellController::setToastHover(bool hovered)
+{
+    if (m_toastHovered == hovered || !m_toastVisible || !m_toastTimer)
+        return;
+    m_toastHovered = hovered;
+    if (hovered) {
+        if (m_toastTimer->isActive()) {
+            m_toastRemainingMs = qMax(600, m_toastTimer->remainingTime());
+            m_toastTimer->stop();
+        }
+    } else if (!m_toastTimer->isActive()) {
+        m_toastTimer->start(qMax(600, m_toastRemainingMs));
+    }
 }
 
 void ShellController::toastAction()
@@ -1921,6 +2025,12 @@ void ShellController::clearBrowsingData(bool history, bool cache, bool cookies, 
     if (history && m_store) {
         m_store->clearHistory();
         emit historyStoreChanged();
+    }
+    if ((history || cookies) && m_store) {
+        m_store->clearFavicons();
+        m_favicons.clear();
+        emit historyStoreChanged();
+        emit bookmarksChanged();
     }
     if (downloads)
         clearFinishedDownloads();
@@ -3519,6 +3629,9 @@ void ShellController::loadSettings()
     m_showBookmarksBar = m_settings->value(QStringLiteral("browser.bookmarksBar"), true).toBool();
     m_devToolsEnabled = m_settings->value(QStringLiteral("browser.devTools"), true).toBool();
     m_restoreSession = m_settings->value(QStringLiteral("browser.restoreSession"), true).toBool();
+    m_takeoverHtml = m_settings->value(QStringLiteral("assoc.takeoverHtml"), false).toBool();
+    m_confirmCloseWithDownloads =
+        m_settings->value(QStringLiteral("browser.confirmCloseWithDownloads"), false).toBool();
     m_searchEngine = m_settings->value(QStringLiteral("browser.searchEngine"), QStringLiteral("bing")).toString();
     if (!isValidSearchEngine(m_searchEngine))
         m_searchEngine = QStringLiteral("bing");
@@ -3694,6 +3807,185 @@ void ShellController::setDownloadSegmented(bool on)
     saveSetting(QStringLiteral("browser.downloadSegmented"), on);
     applyDownloadSettingsToEngines();
     emit settingsChanged();
+}
+
+// ---------------------------------------------------------------------------
+// M6: default browser / single instance / close confirmation
+// ---------------------------------------------------------------------------
+
+QWindow *ShellController::mainWindow() const
+{
+    return m_window;
+}
+
+void ShellController::refreshDefaultBrowser()
+{
+    tb::DefaultBrowser db;
+    m_defaultBrowser = db.probe(tb::DefaultBrowser::exePath(), m_takeoverHtml).isDefault();
+    emit defaultBrowserChanged();
+}
+
+void ShellController::openDefaultAppsSettings()
+{
+    if (tb::DefaultBrowser::openDefaultAppsSettings())
+        showStatus(QStringLiteral("已打开 Windows 默认应用设置：找到 TenderBrowser 并设为默认"));
+    else
+        showStatus(QStringLiteral("无法打开 Windows 默认应用设置"));
+    refreshDefaultBrowser();
+}
+
+void ShellController::setTakeoverHtml(bool on)
+{
+    if (m_takeoverHtml == on)
+        return;
+    m_takeoverHtml = on;
+    saveSetting(QStringLiteral("assoc.takeoverHtml"), on);
+    tb::DefaultBrowser db;
+    QString err;
+    if (!db.setTakeoverHtml(on, tb::DefaultBrowser::exePath(), &err))
+        showStatus(QStringLiteral("更新 HTML 关联失败：") + err);
+    emit settingsChanged();
+}
+
+void ShellController::setConfirmCloseWithDownloads(bool on)
+{
+    if (m_confirmCloseWithDownloads == on)
+        return;
+    m_confirmCloseWithDownloads = on;
+    saveSetting(QStringLiteral("browser.confirmCloseWithDownloads"), on);
+    emit settingsChanged();
+}
+
+void ShellController::setHistoryMaxItems(int n)
+{
+    n = qBound(100, n, 100000);
+    if (m_historyMaxItems == n)
+        return;
+    m_historyMaxItems = n;
+    saveSetting(QStringLiteral("history.maxItems"), n);
+    if (m_store && m_store->isOpen()) {
+        m_store->trimHistory(n);
+        emit historyStoreChanged();
+    }
+    emit settingsChanged();
+}
+
+bool ShellController::hasActiveDownloads() const
+{
+    for (const QVariantMap &m : m_downloads) {
+        const QString st = m.value(QStringLiteral("state")).toString();
+        if (st == QLatin1String("active") || st == QLatin1String("queued")
+            || st == QLatin1String("probing"))
+            return true;
+    }
+    return false;
+}
+
+void ShellController::pauseDownloadsForExit()
+{
+    if (!g_downloadManager)
+        return;
+    int otherWindows = 0;
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (w && w != this)
+            ++otherWindows;
+    }
+    if (otherWindows > 0)
+        return;
+    g_downloadManager->pauseAll();
+    // Give aborted replies a chance to deliver finishStop (persists the .part
+    // sidecar and emits download-stopped so browser.db records "paused").
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 500) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (!g_downloadManager->hasActive())
+            break;
+        QThread::msleep(10);
+    }
+}
+
+void ShellController::handleCloseRequested()
+{
+    if (!m_window || m_closing)
+        return;
+    if (m_closeConfirmed || !m_confirmCloseWithDownloads || !hasActiveDownloads()
+        || m_options.quitAfterMs > 0) {
+        m_closeConfirmed = true;
+        if (m_confirmCloseWithDownloads || hasActiveDownloads())
+            pauseDownloadsForExit();
+        m_window->close();
+        return;
+    }
+    if (m_closeConfirmVisible)
+        return;
+    m_closeConfirmVisible = true;
+    emit closeConfirmChanged();
+}
+
+void ShellController::respondCloseConfirm(bool close)
+{
+    if (!m_closeConfirmVisible)
+        return;
+    m_closeConfirmVisible = false;
+    emit closeConfirmChanged();
+    if (close) {
+        m_closeConfirmed = true;
+        pauseDownloadsForExit();
+        if (m_window)
+            m_window->close();
+    }
+}
+
+void ShellController::activateWindow()
+{
+    if (!m_window)
+        return;
+    if (m_window->windowState() & Qt::WindowMinimized)
+        m_window->showNormal();
+    else if (!m_window->isVisible())
+        m_window->show();
+    m_window->raise();
+    m_window->requestActivate();
+    const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    if (hwnd)
+        SetForegroundWindow(hwnd);
+}
+
+void ShellController::handleSecondInstance(const QString &message)
+{
+    const QList<tb::SecondInstanceMessage> msgs = tb::parseSecondInstanceMessages(message);
+    if (msgs.isEmpty())
+        return;
+    bool openUrlSeen = false;
+    for (const tb::SecondInstanceMessage &m : msgs) {
+        switch (m.kind) {
+        case tb::SecondInstanceMessage::OpenUrl:
+            // Default-browser handoff: open the link in a new tab of the
+            // existing window so an internal page or in-progress tab is kept.
+            newTab(m.value);
+            openUrlSeen = true;
+            break;
+        case tb::SecondInstanceMessage::OpenPath:
+            if (QFileInfo::exists(m.value))
+                openLocalPath(m.value);
+            break;
+        case tb::SecondInstanceMessage::NewTab:
+            newTab(m.value);
+            break;
+        case tb::SecondInstanceMessage::NewWindow:
+            newWindow(m.value);
+            break;
+        case tb::SecondInstanceMessage::Settings:
+            if (!openUrlSeen)
+                openInternal(QStringLiteral("settings"));
+            break;
+        case tb::SecondInstanceMessage::Activate:
+        default:
+            break;
+        }
+    }
+    activateWindow();
 }
 
 // ---------------------------------------------------------------------------
@@ -4336,6 +4628,8 @@ void ShellController::finishAndQuit()
     if (m_finished)
         return;
     m_finished = true;
+    if (g_downloadManager)
+        g_downloadManager->pauseAll();
     shutdown();
     QTimer::singleShot(350, qApp, []() { QCoreApplication::quit(); });
 }
@@ -4531,6 +4825,8 @@ void ShellController::onWindowClosing()
     if (!g_windows.isEmpty()) {
         writeSessionFile(false, nullptr);
     } else {
+        if (g_downloadManager)
+            g_downloadManager->pauseAll();
         writeSessionFile(true, this);
     }
     shutdown();

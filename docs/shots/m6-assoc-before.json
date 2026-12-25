@@ -1,0 +1,23 @@
+{
+    "capabilitiesExists": false,
+    "defaultHttp": false,
+    "defaultHttpProgId": "MSEdgeHTM",
+    "defaultHttps": false,
+    "defaultHttpsProgId": "MSEdgeHTM",
+    "exePath": "C:\\Users\\37549\\Desktop\\Vibe Coding\\useful\\TenderBrowser\\build\\release\\Release\\TenderBrowser.exe",
+    "htmUserChoice": "MSEdgeHTM",
+    "htmlAssociationDeclared": false,
+    "htmlCommand": "",
+    "htmlCommandMatches": false,
+    "htmlProgIdExists": false,
+    "htmlUserChoice": "MSEdgeHTM",
+    "isDefault": false,
+    "registeredAppExists": false,
+    "registeredAppValue": "",
+    "takeoverHtml": false,
+    "timestamp": "2026-12-25T17:34:00",
+    "urlCommand": "",
+    "urlCommandMatches": false,
+    "urlProgId": "TenderBrowser.URL",
+    "urlProgIdExists": false
+}

@@ -203,6 +203,50 @@ Item {
                         onToggled: (value) => browser.setRestoreSession(value)
                     }
                 }
+                SettingRow {
+                    width: parent.width
+                    label: "关闭前确认进行中的下载"
+                    desc: "有下载进行中时关闭窗口先确认一次（关闭会暂停下载并保留 .part）"
+                    ToggleSwitch {
+                        checked: browser.confirmCloseWithDownloads
+                        onToggled: (value) => browser.setConfirmCloseWithDownloads(value)
+                    }
+                }
+            }
+
+            // ---- 默认浏览器 ----
+            SectionCard {
+                width: col.width
+                title: "默认浏览器"
+
+                SettingRow {
+                    width: parent.width
+                    label: browser.defaultBrowser ? "当前是默认浏览器" : "当前不是默认浏览器"
+                    desc: "注册 http/https 能力后，在 Windows 设置中把 TenderBrowser 设为默认（不修改 HKLM）"
+                    DialogButton {
+                        text: "设为默认…"
+                        onClicked: browser.openDefaultAppsSettings()
+                    }
+                }
+                SettingRow {
+                    width: parent.width
+                    label: "接管 .html / .htm 文件"
+                    desc: "在「打开方式」中声明 TenderBrowser（默认关闭；不改变当前默认浏览器）"
+                    ToggleSwitch {
+                        checked: browser.takeoverHtml
+                        onToggled: (value) => browser.setTakeoverHtml(value)
+                    }
+                }
+                Text {
+                    width: parent.width
+                    leftPadding: 4
+                    bottomPadding: 8
+                    text: "点击「设为默认…」会打开系统设置页面：找到 TenderBrowser（Tender 浏览器）并设为默认。"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
             }
 
             // ---- 路由与代理 ----
@@ -298,6 +342,29 @@ Item {
                 width: col.width
                 title: "数据"
 
+                SettingRow {
+                    width: parent.width
+                    label: "历史记录条数上限"
+                    desc: "超过上限时裁剪最早访问的条目（100–100000，默认 5000）"
+                    DialogButton {
+                        text: "−"
+                        onClicked: browser.setHistoryMaxItems(browser.historyMaxItems - 500)
+                    }
+                    Text {
+                        width: 56
+                        height: 32
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: browser ? String(browser.historyMaxItems) : ""
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                    }
+                    DialogButton {
+                        text: "+"
+                        onClicked: browser.setHistoryMaxItems(browser.historyMaxItems + 500)
+                    }
+                }
                 SettingRow {
                     width: parent.width
                     label: "清除浏览数据…"

@@ -1,8 +1,8 @@
-# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 / M3 / M4 / M5 完成）
+# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 / M3 / M4 / M5 / M6 完成）
 
 - 日期：2026-12-25
-- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；**M3 路由与代理已落地并验证**（见 §8）；**M4 分段下载引擎已落地并验证**（见 §9）；**M5 数据与诊断已落地并验证**（见 §10）；M6 未开始。
-- 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`、`docs/shots/m2-*`、`docs/shots/m3-*`、`docs/shots/m4-*`、`docs/shots/m5-*.png`（截图 + JSON）
+- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；**M3 路由与代理已落地并验证**（见 §8）；**M4 分段下载引擎已落地并验证**（见 §9）；**M5 数据与诊断已落地并验证**（见 §10）；**M6 默认浏览器与发布 + M5 余项已落地并验证**（见 §11）；全部里程碑完成。
+- 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`、`docs/shots/m2-*`、`docs/shots/m3-*`、`docs/shots/m4-*`、`docs/shots/m5-*.png`、`docs/shots/m6-*`（截图 + JSON）
 - 环境：WebView2 Runtime 159.0.4402.78；WebView2 SDK 1.0.3719.77（`~/.nuget/packages/microsoft.web.webview2`）；Qt 6.8.3 msvc2022_64；本机显示 1493×933 逻辑 @ 150%（物理 2240×1400）；VS 2022 Build Tools。
 
 ## 1. 门结果
@@ -373,4 +373,84 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - 清除浏览数据不清理 WebView2 自动填充/密码/WebAuthn 等其它 profile 数据（仅 history/cache/cookies/站点数据）；清 Cookie 后已打开页面不会即时刷新登录态。
 - 权限管理是 TenderBrowser 自身 `permissions` 表（实际 WebView2 设置仍由每次 `PermissionRequested` 查表决定），未写回 WebView2 profile 默认权限。
 - 历史页搜索/书签页搜索为前端过滤（最多取最近 500 条历史）；`history.maxItems` 未在设置页暴露（仅 config.ini）。
-- `qml/Expressive.qml` 已偏离 Tender 源；`tools/sync-tender-ui.ps1` 未改（重跑会覆盖 accent 段）。
+- `qml/Expressive.qml` 已偏离 Tender 源；`tools/sync-tender-ui.ps1` 已改为检测 `TenderBrowser accent extension` 标记并保留本地文件（`-Force` 才覆盖），manifest 记本地哈希。
+
+## 11. M6 默认浏览器与发布 + M5 余项实现与验证（2026-12-25）
+
+### 11.1 已实现
+
+- **默认浏览器注册与检测**（`src/core/DefaultBrowser.{h,cpp}`，HKCU only，幂等，从不改 UserChoice）：
+  - ProgID：`TenderBrowser.URL`（`URL Protocol` 空值、`DefaultIcon=<exe>,0`、`shell\open\command="<exe>" --open-url "%1"`）与 `TenderBrowser.html`（`"<exe>" --open "%1"`）。
+  - `HKCU\Software\TenderBrowser\Capabilities`（ApplicationName/Description/Icon、`URLAssociations\http|https=TenderBrowser.URL`、可选 `FileAssociations\.html|.htm=TenderBrowser.html`）+ `RegisteredApplications` 的 `TenderBrowser` 项。
+  - 默认检测读 `UrlAssociations\http|https\UserChoice\ProgId`（与 `TenderBrowser.URL` 比对）；`.html/.htm` 读 `FileExts\.html\UserChoice\ProgId` 仅用于探测展示。
+  - 「设为默认…」打开 `ms-settings:defaultapps?registeredAppUser=TenderBrowser`（失败退 `ms-settings:defaultapps`），不在程序内强写 `UserChoice`。
+  - `--assoc-probe <file>`（只读 JSON）、`--register-assoc`（写入后输出 JSON）、`--uninstall-cleanup [--purge]`（删自建键/值，绝不删除用户 UserChoice；`--purge` 额外删配置目录）。
+  - 常规启动（仅默认配置目录、非探针、非子窗口）幂等补齐缺失/不匹配的能力键；`--config-dir` / `TENDER_BROWSER_CONFIG_DIR` 的隔离配置不碰注册表。
+- **单实例与转发**（`src/main.cpp` + `ShellController::handleSecondInstance`）：
+  - `QLocalServer` 名字：默认配置 `TenderBrowser.SingleInstance`；显式配置目录用 `TenderBrowser.SingleInstance.<sha1(configDir)前10位>`（scratch/测试不并入真实实例）。
+  - 消息：`open-url:<url>`、`new-tab:<url>`、`new-window:<url>`、`open:<path>`、`settings`、`activate`；URL 只接受 http/https/tenderbrowser（`javascript:`/`file:`/控制字符一律拒绝）；`open` 校验路径存在；无参启动发 `activate`；探针/`--allow-multiple` 跳过单实例。
+  - `open-url` 转发到已有实例开新标签；`new-window` 开新窗口（同进程）；`settings` 打开设置页；`activate` 恢复最小化/置前（发送端 `AllowSetForegroundWindow`）。
+  - 转发失败（显式请求但无法构造合法消息/路径不存在）按启动新实例处理。
+- **AUMID 与图标**：
+  - `SetCurrentProcessExplicitAppUserModelID(L"TenderBrowser")`；`QGuiApplication::setWindowIcon` + 主窗 `setIcon` 使用 `:/icons/tenderbrowser.ico`。
+  - `assets/tenderbrowser.ico`（9 档 16–256，手写 DIB + AND 掩码，cobalt 圆角方块 + 白色地球）与 `assets/tenderbrowser.rc`（`1 ICON`）；CMake 启用 `RC` 并 `qt_add_resources` 打进 Qt 资源。
+- **设置页**：新增「默认浏览器」卡片（当前是否默认、设为默认按钮、接管 `.html/.htm` 开关、说明文案）与「关闭前确认进行中的下载」开关；「数据」区新增历史记录条数上限（−/+ 500，100–100000，立即裁剪）。
+- **安装脚本**：`tools/install.ps1`（照 Tender 模式：固定 `%LOCALAPPDATA%\Programs\TenderBrowser`、停目标路径实例、复制、SHA256 校验、启动；`-Check` / `-NoStart` / `-Source` / `-Target`）。
+- **关闭确认**（`browser.confirmCloseWithDownloads`，默认开）：原生 `WM_CLOSE` 事件过滤器拦截主窗关闭 → 有 active/queued/probing 下载且开关开时弹独立 `closeConfirmDialog` 窗口；「仍要关闭」→ 先同步暂停所有下载（`DownloadManager::pauseAll()` + 最多 500ms `processEvents` 等 abort 回调落 sidecar/写 DB paused）→ 关闭窗口；正常无下载关闭直接关；探针 `--quit-after` 不弹。
+- **Toast 多队列 + 悬停暂停**：`m_toastQueue` 顺序展示（每条 4s，关闭/超时后自动展示下一条）；`HoverHandler` 覆盖整卡（含操作/关闭按钮）悬停暂停计时，离开后按剩余时间续跑。
+- **favicon 落库**：`favicons(host PK, data, updated_at)` 表；`faviconChanged` 写入（上限 64KB）；启动加载 500 条供历史/书签/新标签页复用；清浏览数据（history 或 cookies）一并清 favicons。
+- **`tools/sync-tender-ui.ps1`**：检测 `Expressive.qml` 本地 accent 扩展标记后保留本地文件（`-Force` 覆盖），manifest 写本地哈希。
+
+### 11.2 新增 / 改动文件
+
+```
+新增: src/core/DefaultBrowser.{h,cpp}   HKCU 能力注册/默认检测/probe/unregister + 单实例消息解析/格式化/服务器名
+新增: assets/tenderbrowser.ico  assets/tenderbrowser.rc
+新增: tools/install.ps1
+改动: src/main.cpp                      0.2.0；AUMID/图标；--new-window/--settings/--assoc-probe/--register-assoc/--uninstall-cleanup/--purge/--allow-multiple；单实例 server/forward
+改动: src/core/BrowserStore.{h,cpp}     favicons 表 + setFavicon/favicons/clearFavicons
+改动: src/core/download/DownloadManager.{h,cpp}  pauseAll()；析构改为 pause（保留 .part），不再 cancel 删除
+改动: src/shell/ShellController.{h,cpp} 默认浏览器状态/设置/单实例处理/激活；WM_CLOSE 过滤器 + 关闭确认 + pauseDownloadsForExit；toast 队列/悬停；历史上限；favicon 持久化；M6 属性
+改动: qml/SettingsPage.qml              默认浏览器卡片、关闭确认开关、历史条数上限
+改动: qml/BrowserWindow.qml             closeConfirmDialog 窗口；toast HoverHandler
+改动: qml/Expressive.qml                accent 扩展标记注释
+改动: CMakeLists.txt                    RC/资源/DefaultBrowser/0.2.0/测试链接 shell32 advapi32
+改动: tools/sync-tender-ui.ps1          保留本地 Expressive；qml/tender-ui.sha256 更新
+改动: tests/test_core.cpp               42 tests（+storesFavicons、defaultBrowserRegistrationAndProbe、secondInstanceMessages）
+```
+
+### 11.3 验证（2026-12-25，`dist/TenderBrowser.exe` 已更新，SHA256 与 build/install 一致）
+
+- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8`；`tools/package.ps1` → `dist/`。
+- 单测：`TenderBrowserTests.exe -platform offscreen` → **42 passed, 0 failed**（新增 favicons 表；DefaultBrowser 注册/命令匹配/`.html` 开关/默认检测/清理不碰 UserChoice；单实例消息白名单/解析/分档服务器名）。
+- `--assoc-probe` / `--register-assoc` / `--uninstall-cleanup`：`docs/shots/m6-assoc-before.json`（未注册、default=http/https=MSEdgeHTM）→ register（urlProgIdExists/urlCommandMatches/capabilities/registeredApp 全 true）→ cleanup（自建键清零，UserChoice 仍 MSEdgeHTM）。`.html` 开关：config 置 `assoc.takeoverHtml=true` → register 后 `htmlAssociationDeclared=true`、`Classes\.html\OpenWithProgids` 有 `TenderBrowser.html`、`FileAssociations\.html/.htm` 写入；cleanup 后移除，`.html\UserChoice` 仍 MSEdgeHTM。
+- 单实例（隔离配置 `cfg-si`）：实例 A 打开 `index.html`（4s 后标题 SI Alpha）；实例 B `--open-url page2.html` 6ms 返回、A 单进程且 `session.json` 两标签（SI Alpha 标题 + SI Beta）；`--settings` 91ms 返回；`--new-window page2.html` 116ms 返回，同 PID，`session.json` 两个窗口。
+- 图标：PE 资源解析（RT_GROUP_ICON/RT_ICON）→ 9 档 DIB 全部满足 `40 + s*4*s + ((s+31)//32*4)*s`，9/9 含 AND 掩码；解码 256 存 `docs/shots/m6-06-icon-256.png`（视觉为 cobalt 圆角方块 + 白地球）。
+- 安装与干净目录：`tools/install.ps1 -Target C:/tmp/scratch/tb-m6/install-target -NoStart` → build/dist/installed SHA256 相同；从安装目录启动 `--version` = `TenderBrowser 0.2.0`、`--help` 68 行；安装目录起 GUI 抓设置页 `docs/shots/m6-08-installed-settings.png`；`--quit-after` 退出码 0；窗口 `WM_GETICON` (big/small) 非空、标题「新标签页 — TenderBrowser」。
+- 设置页：`docs/shots/m6-01-settings.png`（顶部）、`docs/shots/m6-02-default-browser.png`（滚轮下翻后：当前不是默认浏览器 / 设为默认… / 接管 .html / .htm 开关 / 关闭前确认进行中的下载开关）。
+- 关闭确认 + 优雅暂停（`confirmCloseWithDownloads=true`，慢速 Range 服务器 40MB）：点击下载 → 4.39MB part + sidecar + lock → `WM_CLOSE` → 进程存活、弹独立 630×240 物理（420×160 逻辑）「有下载正在进行」对话框（`docs/shots/m6-03-close-confirm.png`）→ 点「仍要关闭」→ 进程退出、`.part` 17MB + `slow.bin.part.json`（spans 两段）保留、`browser.db` downloads 行 `state=paused`、received=16,973,824。
+- Toast 队列 + 悬停暂停（两下载 a1/a2 依次点）：第一条 `a1.bin 下载完成`（`docs/shots/m6-04-toast-hover.png`：光标停在「打开所在文件夹」按钮上 4.7s 仍是 a1）；移开后第一条按剩余时间到期，第二条 `a2.bin 下载完成` 接续（`docs/shots/m6-05-toast-queue2.png`），再 4s 消失。
+- favicon 落库：访问带 `/fav.png` 的页后 `browser.db favicons` 行 `('127.0.0.1', 826, 'data:image/png;base64,iVBORw0K')`；重启打开 `tenderbrowser://history` 两行均显示真实图标（`docs/shots/m6-07-history-favicon.png`）。
+- 真机窗口/安装/单实例/关闭确认/Toast 测试全部在隔离 `--config-dir` 下进行；注册表验证后已 cleanup，用户当前默认浏览器未改动（仍 MSEdgeHTM）。
+
+### 11.4 M6 踩过的坑
+
+1. **`UserChoiceLatest` 哈希加速路径未启用**：用 Tender 的 `UserChoiceLatestHash` 对现有 `https`/`http` `UserChoiceLatest`（`8t+J6ILY8Eg=` / `usmNk9P7bTs=`）尝试 assoc=`https`/`http` + 三种 salt 排列均不匹配（URL 协议的 canonical 输入/键位与 FileExts 不同）；按 SPEC「先 probe 验证再决定」的规则，**只保留 Settings 深链主路径**，不写 UserChoice。
+2. **WM_CLOSE 不能在 `QQuickWindow::closing` 取消**：Qt 6 opening/closing 只是通知；用 `QAbstractNativeEventFilter` 拦主窗 `WM_CLOSE`（`closeConfirmed()` 时放行，否则排队调用 `handleCloseRequested` 并消费）；只有主窗 hwnd 被拦，弹窗/浮层正常关闭。`--quit-after` 直接放行，避免探针弹窗。
+3. **下载管理器析构会 `cancel()` 删掉 `.part`**：原 `~DownloadManager` 对每个 job `task->cancel()`，正常关窗（而非强杀）时 sidecar/part 被清空；改为 active/queued 先 `pause()`（同步 persist 条子）再 `delete`，paused/failed-with-part 不动。
+4. **abort 是异步的**：`pause()` 在活连接上只 abort reply，`finishStop()` 要等事件循环回调；直接关窗会来不及写 sidecar/paused。`pauseDownloadsForExit()`（仅最后一个窗口）里 `pauseAll()` 后最多 500ms `processEvents` + 10ms sleep 等到 `!hasActive()`。
+5. **Toast 悬停被操作按钮吃掉**：父 `MouseArea` 的 hover 在光标移到子按钮（自带 `hoverEnabled` 的 `MouseArea`）时变成 exit，导致计时恢复；改用根 `Rectangle` 上的 `HoverHandler`（跨子项持续跟踪），操作按钮悬停也暂停。
+6. **无控制台 GUI 应用的 `--version` 输出**：PowerShell `& exe --version` 不等待 GUI 子系统进程、拿不到输出；要 `& exe --version | Out-String`（管道才等待并捕获 stdout）。
+7. **单实例键按配置目录分档**：固定键会让 scratch 验证并入用户真实实例、或让并行测试互抢；默认配置才用固定名，显式配置用哈希后缀。
+8. **图标必须 DIB 条目 + AND 掩码**：Pillow 直接写 ico / PNG 条目嵌 exe 有历史花屏风险；用 Pillow 只做 resize，手写 40B BITMAPINFOHEADER + bottom-up BGRA + 全零 AND 掩码，再用纯 Python PE 资源解析逐档校验。
+
+### 11.5 已知限制
+
+- 默认浏览器切换仍需用户在 Windows 设置页确认（未启用/未验证 UserChoiceLatest 哈希写入）；程序内不会静默改用户默认。
+- 单实例转发 URL 仅接受 http/https/tenderbrowser（`file:` 走本地静态服务需 `--open` 路径，转发时校验存在）；显式 `--config-dir` 与默认实例互相隔离。
+- `--uninstall-cleanup` 不删除用户 `UserChoice` 与 `%APPDATA%`（除非 `--purge`）；不自动删除安装目录（需用户/安装器删）。
+- 关闭确认只统计 segmented 的 active/queued/probing；原生回退下载（blob/4xx）不参与确认。
+- Toast 同时只显示一条（队列按到达顺序，无堆叠）；悬停暂停只在桌面指针悬停时生效。
+- favicon 仅缓存最近 500 个 host，最大 64KB/条；清 cookies 或历史会同时清 favicon。
+- Service Worker 应答仍绕过路由（M0/M3 限制不变）。
+

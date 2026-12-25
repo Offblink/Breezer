@@ -1,3 +1,4 @@
+#include "core/DefaultBrowser.h"
 #include "core/download/DownloadEngine.h"
 #include "core/route/RouteRules.h"
 #include "shell/ShellController.h"
@@ -10,8 +11,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
 #include <QNetworkProxyQuery>
@@ -24,6 +28,14 @@
 #include <cstdio>
 
 #include <objbase.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shobjidl.h>
 
 namespace {
 
@@ -191,12 +203,47 @@ int runRouteTest(const QString &configDir, const QString &url, const QString &ou
 
 } // namespace
 
+namespace {
+
+bool readTakeoverHtml(const QString &configDir)
+{
+    const QSettings settings(QDir(configDir).filePath(QStringLiteral("config.ini")),
+                             QSettings::IniFormat);
+    return settings.value(QStringLiteral("assoc.takeoverHtml"), false).toBool();
+}
+
+QJsonObject assocProbeReport(const QString &configDir)
+{
+    tb::DefaultBrowser db;
+    tb::DefaultBrowserProbe p = db.probe(tb::DefaultBrowser::exePath(), readTakeoverHtml(configDir));
+    QJsonObject o = p.toJson();
+    o.insert(QStringLiteral("timestamp"), QDateTime::currentDateTime().toString(Qt::ISODate));
+    return o;
+}
+
+void writeAssocJson(const QString &path, const QJsonObject &object)
+{
+    const QByteArray json = QJsonDocument(object).toJson(QJsonDocument::Indented);
+    if (!path.isEmpty()) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile out(path);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            out.write(json);
+    }
+    std::fwrite(json.constData(), 1, size_t(json.size()), stdout);
+    std::fflush(stdout);
+}
+
+} // namespace
+
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("TenderBrowser"));
     QCoreApplication::setOrganizationName(QStringLiteral("TenderBrowser"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+    SetCurrentProcessExplicitAppUserModelID(L"TenderBrowser");
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tenderbrowser.ico")));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("TenderBrowser (M0 engine probe shell)"));
@@ -305,8 +352,31 @@ int main(int argc, char **argv)
     const QCommandLineOption routeTestOutOpt(QStringLiteral("route-test-out"),
                                              QStringLiteral("Also write --route-test JSON to this file"),
                                              QStringLiteral("file"));
+    const QCommandLineOption newWindowOpt(QStringLiteral("new-window"),
+                                          QStringLiteral("Open a new window (optionally with URL)"),
+                                          QStringLiteral("url"), QStringLiteral(""));
+    const QCommandLineOption settingsOpt(QStringLiteral("settings"),
+                                         QStringLiteral("Open the settings page"));
+    const QCommandLineOption assocProbeOpt(QStringLiteral("assoc-probe"),
+                                           QStringLiteral("Write default-browser association state JSON and exit"),
+                                           QStringLiteral("file"));
+    const QCommandLineOption registerAssocOpt(QStringLiteral("register-assoc"),
+                                              QStringLiteral("Register HKCU capability keys, print JSON and exit"));
+    const QCommandLineOption uninstallCleanupOpt(QStringLiteral("uninstall-cleanup"),
+                                                 QStringLiteral("Remove TenderBrowser HKCU association keys and exit"));
+    const QCommandLineOption purgeOpt(QStringLiteral("purge"),
+                                      QStringLiteral("With --uninstall-cleanup: also delete the config/user data directory"));
+    const QCommandLineOption allowMultipleOpt(QStringLiteral("allow-multiple"),
+                                              QStringLiteral("Do not join/forward to the existing instance"));
 
     parser.addOption(openUrlOpt);
+    parser.addOption(newWindowOpt);
+    parser.addOption(settingsOpt);
+    parser.addOption(assocProbeOpt);
+    parser.addOption(registerAssocOpt);
+    parser.addOption(uninstallCleanupOpt);
+    parser.addOption(purgeOpt);
+    parser.addOption(allowMultipleOpt);
     parser.addOption(newTabOpt);
     parser.addOption(tabsProbeOpt);
     parser.addOption(tabsProbeDelayOpt);
@@ -344,6 +414,9 @@ int main(int argc, char **argv)
     parser.process(app);
 
     LaunchOptions options;
+    const bool configDirExplicit =
+        parser.isSet(configDirOpt) || qEnvironmentVariableIsSet("TENDER_BROWSER_CONFIG_DIR");
+    options.defaultProfile = !configDirExplicit;
     options.configDir = parser.isSet(configDirOpt) ? parser.value(configDirOpt)
                                                    : defaultConfigDir();
     options.configDir = QDir::cleanPath(options.configDir);
@@ -354,6 +427,14 @@ int main(int argc, char **argv)
 
     if (parser.isSet(openUrlOpt))
         options.initialUrl = parser.value(openUrlOpt);
+    if (parser.isSet(newWindowOpt)) {
+        options.newWindowUrl = parser.value(newWindowOpt).trimmed();
+        if (options.initialUrl.isEmpty() && !options.newWindowUrl.isEmpty())
+            options.initialUrl = options.newWindowUrl;
+    }
+    options.showSettings = parser.isSet(settingsOpt);
+    if (options.showSettings && options.initialUrl.isEmpty())
+        options.initialUrl = QStringLiteral("tenderbrowser://settings");
     if (parser.isSet(newTabOpt))
         options.extraTabs = parser.values(newTabOpt);
     if (parser.isSet(tabsProbeOpt))
@@ -439,6 +520,95 @@ int main(int argc, char **argv)
                                 : QString());
     }
 
+    // ---- M6: default-browser registry actions (HKCU only, exit) ----
+    if (parser.isSet(assocProbeOpt)) {
+        const QJsonObject o = assocProbeReport(options.configDir);
+        writeAssocJson(QDir::cleanPath(parser.value(assocProbeOpt)), o);
+        return 0;
+    }
+    if (parser.isSet(registerAssocOpt)) {
+        tb::DefaultBrowser db;
+        QString err;
+        const bool ok = db.registerCapabilities(tb::DefaultBrowser::exePath(),
+                                                readTakeoverHtml(options.configDir), &err);
+        QJsonObject o = assocProbeReport(options.configDir);
+        o.insert(QStringLiteral("registered"), ok);
+        if (!err.isEmpty())
+            o.insert(QStringLiteral("error"), err);
+        writeAssocJson(QString(), o);
+        return ok ? 0 : 1;
+    }
+    if (parser.isSet(uninstallCleanupOpt)) {
+        tb::DefaultBrowser db;
+        QString err;
+        const bool ok = db.unregisterAll(&err);
+        bool purged = false;
+        if (parser.isSet(purgeOpt))
+            purged = QDir(options.configDir).removeRecursively();
+        QJsonObject o;
+        o.insert(QStringLiteral("cleaned"), ok);
+        o.insert(QStringLiteral("purged"), purged);
+        o.insert(QStringLiteral("configDir"), options.configDir);
+        if (!err.isEmpty())
+            o.insert(QStringLiteral("error"), err);
+        writeAssocJson(QString(), o);
+        return ok ? 0 : 1;
+    }
+
+    // ---- M6: single instance (QLocalServer) + forward messages ----
+    QList<tb::SecondInstanceMessage> forwardMsgs;
+    const bool explicitRequest = parser.isSet(openUrlOpt) || !options.openPath.isEmpty()
+        || parser.isSet(newTabOpt) || parser.isSet(newWindowOpt) || options.showSettings;
+    if (parser.isSet(openUrlOpt) && tb::isAllowedForwardUrl(options.initialUrl))
+        forwardMsgs.append({tb::SecondInstanceMessage::OpenUrl, options.initialUrl});
+    if (!options.openPath.isEmpty() && QFileInfo::exists(options.openPath))
+        forwardMsgs.append({tb::SecondInstanceMessage::OpenPath, options.openPath});
+    for (const QString &url : options.extraTabs) {
+        if (tb::isAllowedForwardUrl(url))
+            forwardMsgs.append({tb::SecondInstanceMessage::NewTab, url});
+    }
+    if (parser.isSet(newWindowOpt)) {
+        const QString &u = options.newWindowUrl;
+        if (u.isEmpty() || tb::isAllowedForwardUrl(u))
+            forwardMsgs.append({tb::SecondInstanceMessage::NewWindow, u});
+    }
+    if (options.showSettings)
+        forwardMsgs.append({tb::SecondInstanceMessage::Settings, QString()});
+    if (forwardMsgs.isEmpty() && !explicitRequest)
+        forwardMsgs.append({tb::SecondInstanceMessage::Activate, QString()});
+
+    const bool uiProbe = parser.isSet(compatProbeOpt) || parser.isSet(probeOpt)
+        || parser.isSet(tabsProbeOpt) || parser.isSet(evalFileOpt)
+        || parser.isSet(routeProbeOpt) || parser.isSet(downloadTestOpt)
+        || parser.isSet(grabWindowOpt) || parser.isSet(routeTestOpt)
+        || options.quitAfterMs > 0;
+    const bool useSingleInstance = !uiProbe && !parser.isSet(allowMultipleOpt)
+        && !(explicitRequest && forwardMsgs.isEmpty());
+
+    QLocalServer server;
+    bool serverListening = false;
+    if (useSingleInstance) {
+        const QString serverName = tb::instanceServerName(options.configDir, options.defaultProfile);
+        QLocalSocket probe;
+        probe.connectToServer(serverName);
+        if (probe.waitForConnected(200)) {
+            AllowSetForegroundWindow(ASFW_ANY);
+            QString payload;
+            for (const tb::SecondInstanceMessage &m : forwardMsgs)
+                payload += tb::formatSecondInstanceLine(m.kind, m.value) + QLatin1Char('\n');
+            probe.write(payload.toUtf8());
+            probe.flush();
+            probe.waitForBytesWritten(300);
+            return 0;
+        }
+        server.setSocketOptions(QLocalServer::UserAccessOption);
+        QLocalServer::removeServer(serverName);
+        serverListening = server.listen(serverName);
+        if (!serverListening)
+            qWarning().noquote() << "TenderBrowser: single-instance listen failed:"
+                                 << server.errorString();
+    }
+
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const bool comOwned = SUCCEEDED(comHr);
 
@@ -447,6 +617,17 @@ int main(int argc, char **argv)
         if (comOwned)
             CoUninitialize();
         return 1;
+    }
+    if (serverListening) {
+        QObject::connect(&server, &QLocalServer::newConnection, &controller,
+                         [&server, &controller]() {
+                             while (QLocalSocket *sock = server.nextPendingConnection()) {
+                                 sock->waitForReadyRead(150);
+                                 const QString msg = QString::fromUtf8(sock->readAll());
+                                 controller.handleSecondInstance(msg);
+                                 sock->deleteLater();
+                             }
+                         });
     }
     const int rc = app.exec();
     controller.shutdown();

@@ -3,6 +3,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QHostAddress>
 #include <QNetworkProxy>
 #include <QPointer>
@@ -13,6 +14,7 @@
 
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
+#include "core/DefaultBrowser.h"
 #include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
@@ -255,6 +257,58 @@ QByteArray patternPayload(int size)
     return data;
 }
 
+// In-memory HKCU substitute for DefaultBrowser tests.
+class FakeAssocRegistry : public tb::AssocRegistry
+{
+public:
+    QSet<QString> keys;
+    QHash<QString, QString> values; // subKey + '\0' + value name
+
+    bool keyExists(const QString &subKey) const override { return keys.contains(subKey); }
+    bool readString(const QString &subKey, const QString &name, QString *value) const override
+    {
+        const QString id = subKey + QChar('\0') + name;
+        if (!values.contains(id))
+            return false;
+        if (value)
+            *value = values.value(id);
+        return true;
+    }
+    bool writeString(const QString &subKey, const QString &name, const QString &value) override
+    {
+        QString cur = subKey;
+        while (!cur.isEmpty()) {
+            keys.insert(cur);
+            const int idx = cur.lastIndexOf(QLatin1Char('\\'));
+            cur = idx > 0 ? cur.left(idx) : QString();
+        }
+        values.insert(subKey + QChar('\0') + name, value);
+        return true;
+    }
+    bool deleteValue(const QString &subKey, const QString &name) override
+    {
+        values.remove(subKey + QChar('\0') + name);
+        return true;
+    }
+    bool deleteTree(const QString &subKey) override
+    {
+        const QString prefix = subKey + QLatin1Char('\\');
+        for (auto it = values.begin(); it != values.end();) {
+            if (it.key().startsWith(prefix))
+                it = values.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = keys.begin(); it != keys.end();) {
+            if (*it == subKey || it->startsWith(prefix))
+                it = keys.erase(it);
+            else
+                ++it;
+        }
+        return true;
+    }
+};
+
 } // namespace
 
 class TestCore : public QObject
@@ -277,6 +331,9 @@ private slots:
     void storesPermissionDecisions();
     void storesHistoryVisits();
     void storesPermissionListAndDownloadRemoval();
+    void storesFavicons();
+    void defaultBrowserRegistrationAndProbe();
+    void secondInstanceMessages();
     void omniboxSuggestionHelpers();
     void routesMatchAndValidate();
     void routeHandlerActions();
@@ -2049,6 +2106,138 @@ void TestCore::storeDownloadRecords()
     QCOMPARE(rows.size(), 1);
     QCOMPARE(rows[0].value(QStringLiteral("targetPath")).toString(), QStringLiteral("C:/out/b.bin"));
     store.close();
+}
+
+void TestCore::storesFavicons()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    BrowserStore store;
+    QString err;
+    QVERIFY2(store.open(dir.filePath(QStringLiteral("browser.db")), &err), qPrintable(err));
+    const QString png = QStringLiteral("data:image/png;base64,AAAA");
+    store.setFavicon(QStringLiteral("Example.COM"), png);
+    store.setFavicon(QStringLiteral("example.com"), QStringLiteral("data:image/png;base64,BBBB"));
+    store.setFavicon(QStringLiteral("big.test"), QStringLiteral("data:image/png;base64,")
+                                                     + QString(70 * 1024, QLatin1Char('A')));
+    store.setFavicon(QString(), png);
+    const QHash<QString, QString> all = store.favicons(10);
+    QCOMPARE(all.size(), 1);
+    QCOMPARE(all.value(QStringLiteral("example.com")),
+             QStringLiteral("data:image/png;base64,BBBB"));
+    store.clearFavicons();
+    QVERIFY(store.favicons(10).isEmpty());
+    store.close();
+}
+
+void TestCore::defaultBrowserRegistrationAndProbe()
+{
+    FakeAssocRegistry reg;
+    // Existing user choice for https must never be touched by cleanup.
+    reg.writeString(QStringLiteral("Software\\Microsoft\\Windows\\Shell\\Associations\\"
+                                   "UrlAssociations\\https\\UserChoice"),
+                    QStringLiteral("ProgId"), QStringLiteral("MSEdgeHTM"));
+    tb::DefaultBrowser db(&reg);
+    const QString exe = QStringLiteral("C:\\Apps\\TenderBrowser\\TenderBrowser.exe");
+    tb::DefaultBrowserProbe before = db.probe(exe, false);
+    QVERIFY(!before.urlProgIdExists);
+    QVERIFY(!before.isDefault());
+    QCOMPARE(before.defaultHttpsProgId, QStringLiteral("MSEdgeHTM"));
+
+    QString err;
+    QVERIFY2(db.registerCapabilities(exe, false, &err), qPrintable(err));
+    tb::DefaultBrowserProbe after = db.probe(exe, false);
+    QVERIFY(after.urlProgIdExists);
+    QVERIFY(after.urlCommandMatches);
+    QCOMPARE(after.urlCommand,
+             QStringLiteral("\"C:\\Apps\\TenderBrowser\\TenderBrowser.exe\" --open-url \"%1\""));
+    QVERIFY(after.htmlProgIdExists);
+    QVERIFY(after.htmlCommandMatches);
+    QVERIFY(after.capabilitiesExists);
+    QVERIFY(after.registeredAppExists);
+    QVERIFY(!after.htmlAssociationDeclared);
+    QVERIFY(!after.isDefault());
+
+    // Capabilities declare both protocols.
+    QString assoc;
+    QVERIFY(reg.readString(QStringLiteral("Software\\TenderBrowser\\Capabilities\\URLAssociations"),
+                           QStringLiteral("https"), &assoc));
+    QCOMPARE(assoc, QStringLiteral("TenderBrowser.URL"));
+
+    // Optional .html takeover declaration toggles on and off.
+    QVERIFY(db.setTakeoverHtml(true, exe, &err));
+    after = db.probe(exe, true);
+    QVERIFY(after.htmlAssociationDeclared);
+    QVERIFY(reg.readString(QStringLiteral("Software\\Classes\\.html\\OpenWithProgids"),
+                           QStringLiteral("TenderBrowser.html"), &assoc));
+    QVERIFY(db.setTakeoverHtml(false, exe, &err));
+    QVERIFY(!db.probe(exe, false).htmlAssociationDeclared);
+
+    // Simulate the user choosing TenderBrowser as default.
+    reg.writeString(QStringLiteral("Software\\Microsoft\\Windows\\Shell\\Associations\\"
+                                   "UrlAssociations\\http\\UserChoice"),
+                    QStringLiteral("ProgId"), QStringLiteral("TenderBrowser.URL"));
+    reg.writeString(QStringLiteral("Software\\Microsoft\\Windows\\Shell\\Associations\\"
+                                   "UrlAssociations\\https\\UserChoice"),
+                    QStringLiteral("ProgId"), QStringLiteral("TenderBrowser.URL"));
+    QVERIFY(db.probe(exe, false).isDefault());
+
+    // Cleanup removes only self-created keys; UserChoice stays.
+    QVERIFY(db.unregisterAll(&err));
+    tb::DefaultBrowserProbe cleaned = db.probe(exe, false);
+    QVERIFY(!cleaned.urlProgIdExists);
+    QVERIFY(!cleaned.htmlProgIdExists);
+    QVERIFY(!cleaned.capabilitiesExists);
+    QVERIFY(!cleaned.registeredAppExists);
+    QCOMPARE(cleaned.defaultHttpsProgId, QStringLiteral("TenderBrowser.URL"));
+    QVERIFY(!reg.keys.contains(QStringLiteral("Software\\TenderBrowser")));
+    QVERIFY(!reg.keys.contains(QStringLiteral("Software\\Classes\\TenderBrowser.URL")));
+}
+
+void TestCore::secondInstanceMessages()
+{
+    using Kind = tb::SecondInstanceMessage::Kind;
+    QVERIFY(tb::isAllowedForwardUrl(QStringLiteral("http://example.com/a")));
+    QVERIFY(tb::isAllowedForwardUrl(QStringLiteral("https://example.com/")));
+    QVERIFY(tb::isAllowedForwardUrl(QStringLiteral("tenderbrowser://settings")));
+    QVERIFY(!tb::isAllowedForwardUrl(QStringLiteral("javascript:alert(1)")));
+    QVERIFY(!tb::isAllowedForwardUrl(QStringLiteral("file:///C:/x.html")));
+    QVERIFY(!tb::isAllowedForwardUrl(QStringLiteral("http://")));
+    QVERIFY(!tb::isAllowedForwardUrl(QStringLiteral("https://example.com/a")
+                                     + QChar('\n') + QStringLiteral("open:C:/x")));
+
+    QCOMPARE(tb::formatSecondInstanceLine(Kind::OpenUrl, QStringLiteral("https://a.test/x")),
+             QStringLiteral("open-url:https://a.test/x"));
+    QCOMPARE(tb::formatSecondInstanceLine(Kind::Activate, QString()),
+             QStringLiteral("activate"));
+
+    const QString payload = QStringLiteral(
+        "activate\n"
+        "open-url:https://example.com/a\n"
+        "new-tab:http://example.org/b\n"
+        "new-window:\n"
+        "open:C:\\Docs\\a.html\n"
+        "settings\n"
+        "open-url:javascript:alert(1)\n"
+        "bogus:line\n");
+    const QList<tb::SecondInstanceMessage> msgs = tb::parseSecondInstanceMessages(payload);
+    QCOMPARE(msgs.size(), 6);
+    QCOMPARE(int(msgs.at(0).kind), int(Kind::Activate));
+    QCOMPARE(msgs.at(1).value, QStringLiteral("https://example.com/a"));
+    QCOMPARE(int(msgs.at(2).kind), int(Kind::NewTab));
+    QCOMPARE(int(msgs.at(3).kind), int(Kind::NewWindow));
+    QVERIFY(msgs.at(3).value.isEmpty());
+    QCOMPARE(int(msgs.at(4).kind), int(Kind::OpenPath));
+    QCOMPARE(msgs.at(4).value, QStringLiteral("C:\\Docs\\a.html"));
+    QCOMPARE(int(msgs.at(5).kind), int(Kind::Settings));
+
+    QCOMPARE(tb::instanceServerName(QStringLiteral("C:/x"), true),
+             QStringLiteral("TenderBrowser.SingleInstance"));
+    const QString a = tb::instanceServerName(QStringLiteral("C:/tmp/a"), false);
+    const QString b = tb::instanceServerName(QStringLiteral("C:/tmp/b"), false);
+    QVERIFY(a != b);
+    QVERIFY(a.startsWith(QStringLiteral("TenderBrowser.SingleInstance.")));
+    QCOMPARE(a, tb::instanceServerName(QStringLiteral("C:/tmp/a"), false));
 }
 
 QTEST_MAIN(TestCore)

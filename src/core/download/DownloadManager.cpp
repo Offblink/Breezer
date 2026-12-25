@@ -14,8 +14,13 @@ DownloadManager::~DownloadManager()
 {
     for (Job *job : m_jobs) {
         if (job->task) {
-            job->task->cancel();
-            job->task->deleteLater();
+            // Never discard a resumable .part on process exit: pause active
+            // tasks synchronously (persists the sidecar) and leave paused or
+            // failed-with-part tasks untouched.
+            if (job->state == QLatin1String("active") || job->state == QLatin1String("queued"))
+                job->task->pause();
+            delete job->task;
+            job->task = nullptr;
         }
         delete job;
     }
@@ -253,6 +258,17 @@ void DownloadManager::handleStopped(Job *job, bool canceled)
     }
     emit taskEvent(ev);
     pump();
+}
+
+void DownloadManager::pauseAll()
+{
+    const QVector<Job *> jobs = m_jobs;
+    for (Job *job : jobs) {
+        if (!job)
+            continue;
+        if (job->state == QLatin1String("queued") || job->state == QLatin1String("active"))
+            pause(job->req.key);
+    }
 }
 
 void DownloadManager::pause(const QString &key)

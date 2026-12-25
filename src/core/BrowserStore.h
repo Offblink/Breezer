@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -84,6 +85,11 @@ public:
     void markUnfinishedDownloadsPaused();
     void clearDownloads();
     bool removeDownloadRecord(const QString &targetPath);
+
+    // Site favicons (M5 persistence): host -> PNG data URI.
+    void setFavicon(const QString &host, const QString &dataUri);
+    QHash<QString, QString> favicons(int limit = 500) const;
+    void clearFavicons();
 
 private:
     bool exec(const QString &sql);

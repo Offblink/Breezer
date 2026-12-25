@@ -19,6 +19,7 @@ class QFileSystemWatcher;
 class QTimer;
 class QQmlApplicationEngine;
 class QQuickWindow;
+class QWindow;
 class QSettings;
 class WebView2Env;
 class WebView2Engine;
@@ -52,6 +53,9 @@ struct LaunchOptions {
     QString routeHost = QStringLiteral("route.test");
     QString routeDir;
     QString openPath; // --open <file-or-dir>: serve through LocalStaticServer
+    QString newWindowUrl; // --new-window <url>
+    bool showSettings = false; // --settings
+    bool defaultProfile = true; // false when --config-dir / env override is used
     bool downloadTest = false;
     QString downloadOutDir;
     QString downloadJsonFile;
@@ -115,6 +119,13 @@ class ShellController : public QObject
     Q_PROPERTY(QString toastSubtitle READ toastSubtitle NOTIFY toastChanged)
     Q_PROPERTY(QString toastActionText READ toastActionText NOTIFY toastChanged)
     Q_PROPERTY(bool toastFailed READ toastFailed NOTIFY toastChanged)
+    Q_PROPERTY(int toastQueued READ toastQueued NOTIFY toastChanged)
+    // M6: default browser / close confirm / history limit.
+    Q_PROPERTY(bool defaultBrowser READ isDefaultBrowser NOTIFY defaultBrowserChanged)
+    Q_PROPERTY(bool takeoverHtml READ takeoverHtml NOTIFY settingsChanged)
+    Q_PROPERTY(bool confirmCloseWithDownloads READ confirmCloseWithDownloads NOTIFY settingsChanged)
+    Q_PROPERTY(int historyMaxItems READ historyMaxItems NOTIFY settingsChanged)
+    Q_PROPERTY(bool closeConfirmVisible READ closeConfirmVisible NOTIFY closeConfirmChanged)
     // Bookmark dialog.
     Q_PROPERTY(bool bookmarkDialogVisible READ bookmarkDialogVisible NOTIFY bookmarkDialogChanged)
     Q_PROPERTY(QString bookmarkDialogTitle READ bookmarkDialogTitle NOTIFY bookmarkDialogChanged)
@@ -215,6 +226,14 @@ public:
     QString toastSubtitle() const { return m_toastSubtitle; }
     QString toastActionText() const { return m_toastActionText; }
     bool toastFailed() const { return m_toastFailed; }
+    int toastQueued() const { return m_toastQueue.size(); }
+    bool isDefaultBrowser() const { return m_defaultBrowser; }
+    bool takeoverHtml() const { return m_takeoverHtml; }
+    bool confirmCloseWithDownloads() const { return m_confirmCloseWithDownloads; }
+    int historyMaxItems() const { return m_historyMaxItems; }
+    bool closeConfirmVisible() const { return m_closeConfirmVisible; }
+    bool closeConfirmed() const { return m_closeConfirmed; }
+    QWindow *mainWindow() const;
     bool bookmarkDialogVisible() const { return m_bookmarkDialogVisible; }
     QString bookmarkDialogTitle() const { return m_bookmarkDialogTitle; }
     QString bookmarkDialogUrl() const { return m_bookmarkDialogUrl; }
@@ -341,6 +360,17 @@ public:
     Q_INVOKABLE void dismissToast();
     Q_INVOKABLE void toastAction();
     Q_INVOKABLE void toastOpenDownloads();
+    Q_INVOKABLE void setToastHover(bool hovered);
+    // ---- M6: default browser / single instance / close confirm ----
+    Q_INVOKABLE void openDefaultAppsSettings();
+    Q_INVOKABLE void refreshDefaultBrowser();
+    Q_INVOKABLE void setTakeoverHtml(bool on);
+    Q_INVOKABLE void setConfirmCloseWithDownloads(bool on);
+    Q_INVOKABLE void setHistoryMaxItems(int n);
+    Q_INVOKABLE void respondCloseConfirm(bool close);
+    Q_INVOKABLE void handleCloseRequested();
+    void handleSecondInstance(const QString &message);
+    void activateWindow();
     // ---- context menu ----
     Q_INVOKABLE void closeContextMenu();
     Q_INVOKABLE void inspectFromContextMenu();
@@ -410,6 +440,8 @@ signals:
     void diagnosticsChanged();
     void toastChanged();
     void clearDataRequested();
+    void defaultBrowserChanged();
+    void closeConfirmChanged();
 
 private:
     struct Tab {
@@ -487,6 +519,9 @@ private:
     void showStatus(const QString &message);
     void showDownloadToast(const QString &title, const QString &subtitle, bool failed,
                            const QString &path);
+    void showNextToast();
+    bool hasActiveDownloads() const;
+    void pauseDownloadsForExit();
     void recordHistoryVisit(Tab &tab);
     void scheduleSessionSave();
     bool loadSessionInto(LaunchOptions *forFirst, QVector<QJsonObject> *otherWindows);
@@ -573,6 +608,22 @@ private:
     QString m_toastActionPath;
     bool m_toastFailed = false;
     int m_toastSerial = 0;
+    struct ToastItem {
+        QString title;
+        QString subtitle;
+        bool failed = false;
+        QString path;
+    };
+    QVector<ToastItem> m_toastQueue;
+    QTimer *m_toastTimer = nullptr;
+    bool m_toastHovered = false;
+    int m_toastRemainingMs = 4000;
+    // M6
+    bool m_defaultBrowser = false;
+    bool m_takeoverHtml = false;
+    bool m_confirmCloseWithDownloads = false;
+    bool m_closeConfirmVisible = false;
+    bool m_closeConfirmed = false;
 
     // Routing / proxy (M3)
     bool m_routingEnabled = true;

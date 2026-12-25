@@ -1,7 +1,7 @@
 # Tender 浏览器（TenderBrowser）SPEC
 
 - 日期：2026-12-24
-- 状态：设计定稿 v0.1；**M0-a/M0-b 已于 2026-12-24 跑通，G1–G5 通过**；**M1 简化版与 M2 引擎功能已落地并验证**（证据见 `docs/HANDOFF.md` §6/§7 与 `docs/shots/m1-*`、`docs/shots/m2-*`）；下一步 M3
+- 状态：设计定稿 v0.1；**M0–M6 全部里程碑已落地并验证**（M0-a/M0-b 2026-12-24 G1–G5 通过；M1–M5 见 `docs/HANDOFF.md` §6–§10；M6 默认浏览器/单实例/图标/安装脚本 + M5 余项见 §11）
 - 项目名 / 可执行文件：`TenderBrowser` / `TenderBrowser.exe`
 - 仓库落点：`C:\Users\37549\Desktop\Vibe Coding\useful\TenderBrowser\`
 - QML 模块：`TenderBrowser`；单实例键：`TenderBrowser.SingleInstance`
@@ -576,7 +576,7 @@ CREATE TABLE IF NOT EXISTS permissions(
 ### 10.2 设为默认流程
 
 1. 设置页“默认浏览器”卡片：显示当前是否默认（`IApplicationAssociationRegistration::QueryCurrentDefault(L"https", AT_URLPROTOCOL, AL_EFFECTIVE)`，失败回退读注册表 `Shell\Associations\UrlAssociations\https\UserChoice` / `UserChoiceLatest` 的 ProgId），按钮「设为默认浏览器」→ `ShellExecute` 打开 `ms-settings:defaultapps?registeredAppUser=TenderBrowser`（不支持则退回 `ms-settings:defaultapps`），并附图示说明“在列表中找到 Tender 浏览器 → 设为默认”。
-2. **可选加速路径（M6 spike，不阻塞主路径）**：复用 Tender `third_party/UserChoiceLatestHash` 计算并写 `UserChoice/UserChoiceLatest`（仅用户点击“一键设为默认”时）。注意 Tender 现有实现针对 `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\`（扩展名），而协议在 `HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http|https\`；必须先写 `--assoc-probe` 在本机 build 26300 上验证哈希算法与键位，再决定是否启用。失败/被系统忽略则只保留步骤 1，并在 UI 不提示“一键成功”。
+2. **可选加速路径（M6 spike，不阻塞主路径）**：复用 Tender `third_party/UserChoiceLatestHash` 计算并写 `UserChoice/UserChoiceLatest`（仅用户点击“一键设为默认”时）。注意 Tender 现有实现针对 `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\`（扩展名），而协议在 `HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http|https\`；必须先写 `--assoc-probe` 在本机 build 26300 上验证哈希算法与键位，再决定是否启用。失败/被系统忽略则只保留步骤 1，并在 UI 不提示“一键成功”。**M6 实测（2026-12-25）**：对本机现有 `https`/`http` UserChoiceLatest 哈希（`8t+J6ILY8Eg=` / `usmNk9P7bTs=`）尝试 assoc=`https`/`http` 与三种 salt 排列均不匹配 → **不启用 UserChoiceLatest 写入**，仅保留 Settings 深链。
 3. 启动时检查默认状态（不弹窗）；设置页卡片显示“当前不是默认浏览器”并给按钮；系统更新重置后同样只做非打扰提示。
 4. `--assoc-probe <file>`：输出能力键存在性、当前默认 http/https ProgId、命令字符串、`.html` 状态；只读（不写 UserChoice）。
 
@@ -655,7 +655,7 @@ CREATE TABLE IF NOT EXISTS permissions(
 
 **2026-12-24 范围裁决（用户）**：M1 简化为「标签条/工具栏/omnibox/收藏夹栏（带文件夹）；主菜单只做 缩放(- 100% + 全屏)/下载/设置；右键菜单只做 检查」；其余窗体壳与快捷键由实现自定。已落地并验证，细节与限制见 `docs/HANDOFF.md` §6。
 
-**2026-12-25 进度**：M3 路由与代理、M4 分段下载引擎、M5 数据与诊断均已落地并验证（M5 含 history 表与历史页、书签管理页、omnibox 本地建议（独立非聚焦 tool 窗）、favicon 抓取、清浏览数据（SQLite + `ClearBrowsingData`）、`tenderbrowser://diagnostics`、20 色强调色/搜索引擎、站点权限管理、下载移除记录与完成 Toast、新标签页常用站点；39 tests 全绿）；实现、验证与限制见 `docs/HANDOFF.md` §8/§9/§10。M6 未开始。
+**2026-12-25 进度**：M3 路由与代理、M4 分段下载引擎、M5 数据与诊断均已落地并验证（M5 含 history 表与历史页、书签管理页、omnibox 本地建议（独立非聚焦 tool 窗）、favicon 抓取、清浏览数据（SQLite + `ClearBrowsingData`）、`tenderbrowser://diagnostics`、20 色强调色/搜索引擎、站点权限管理、下载移除记录与完成 Toast、新标签页常用站点；39 tests 全绿）；实现、验证与限制见 `docs/HANDOFF.md` §8/§9/§10。**M6 默认浏览器与发布 + M5 余项已落地并验证**（HKCU 能力注册/默认检测/Settings 深链/`--assoc-probe`/`--register-assoc`/`--uninstall-cleanup`、单实例 QLocalServer 转发、AUMID 与多尺寸 DIB 图标、`tools/install.ps1`、关闭前确认+优雅暂停、Toast 队列+悬停暂停、favicon 落库、历史条数上限、sync 脚本保护 accent 段；42 tests 全绿）——见 `docs/HANDOFF.md` §11。**全部里程碑完成。**
 
 ## 13. 验证策略与 CLI
 
@@ -676,6 +676,9 @@ CREATE TABLE IF NOT EXISTS permissions(
 | `--route-test <url>` | 输出命中规则与动作 JSON |
 | `--download-probe <url> --download-out <dir> --download-probe-json <file>` | 无窗下载探针 |
 | `--assoc-probe <file>` | 输出关联/默认浏览器状态 JSON（只读） |
+| `--register-assoc` | 注册 HKCU 能力键并输出 JSON（用于验收/修复） |
+| `--settings` | 打开设置页（转发到已有实例） |
+| `--allow-multiple` | 跳过单实例检测（并行测试/多配置） |
 | `--grab-window <objectName> --grab-file <png> [--grab-delay ms]` | 抓 QML 窗口 |
 | `--quit-after <ms>` | 冒烟定时退出 |
 | `--uninstall-cleanup` / `--purge` | 清理自建注册键 / 用户数据 |

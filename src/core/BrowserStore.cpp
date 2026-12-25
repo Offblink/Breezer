@@ -80,7 +80,11 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
                        "visit_count INTEGER NOT NULL DEFAULT 1,"
                        "first_visit INTEGER NOT NULL,"
                        "last_visit INTEGER NOT NULL)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_history_last ON history(last_visit DESC)")
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_history_last ON history(last_visit DESC)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS favicons("
+                       "host TEXT PRIMARY KEY,"
+                       "data TEXT NOT NULL,"
+                       "updated_at INTEGER NOT NULL)")
     };
     for (const QString &sql : schema) {
         if (!q.exec(sql)) {
@@ -601,4 +605,47 @@ bool BrowserStore::removeDownloadRecord(const QString &targetPath)
     q.prepare(QStringLiteral("DELETE FROM downloads WHERE target_path = ?"));
     q.addBindValue(targetPath);
     return q.exec();
+}
+
+void BrowserStore::setFavicon(const QString &host, const QString &dataUri)
+{
+    if (!m_open || host.isEmpty())
+        return;
+    // Keep the store bounded; real favicons are a few KiB. Oversized data URIs
+    // are ignored rather than bloating browser.db.
+    if (dataUri.size() > 64 * 1024)
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("INSERT INTO favicons(host, data, updated_at) VALUES(?,?,?) "
+                             "ON CONFLICT(host) DO UPDATE SET data=excluded.data, "
+                             "updated_at=excluded.updated_at"));
+    q.addBindValue(host.toLower());
+    q.addBindValue(dataUri);
+    q.addBindValue(QDateTime::currentSecsSinceEpoch());
+    q.exec();
+}
+
+QHash<QString, QString> BrowserStore::favicons(int limit) const
+{
+    QHash<QString, QString> out;
+    if (!m_open)
+        return out;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT host, data FROM favicons ORDER BY updated_at DESC LIMIT ?"));
+    q.addBindValue(qMax(1, limit));
+    if (!q.exec())
+        return out;
+    while (q.next())
+        out.insert(q.value(0).toString(), q.value(1).toString());
+    return out;
+}
+
+void BrowserStore::clearFavicons()
+{
+    if (!m_open)
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery(db).exec(QStringLiteral("DELETE FROM favicons"));
 }
