@@ -23,7 +23,7 @@ QString searchUrl(const QString &query, const QString &searchEngine)
 QString internalUrlForPage(const QString &page)
 {
     if (page == QLatin1String("newtab") || page == QLatin1String("settings")
-        || page == QLatin1String("downloads"))
+        || page == QLatin1String("downloads") || page == QLatin1String("routing"))
         return QStringLiteral("tenderbrowser://") + page;
     return QString();
 }
@@ -35,7 +35,7 @@ QString internalPageFromUrl(const QString &url)
         return QString();
     const QString path = u.host().toLower();
     if (path == QLatin1String("newtab") || path == QLatin1String("settings")
-        || path == QLatin1String("downloads"))
+        || path == QLatin1String("downloads") || path == QLatin1String("routing"))
         return path;
     return path;
 }

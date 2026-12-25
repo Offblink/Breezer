@@ -40,6 +40,11 @@ Window {
         if (!u || u === "about:blank")
             return ""
         var s = String(u)
+        if (browser) {
+            var lp = browser.localFilePath(s)
+            if (lp && lp.length > 0)
+                return "file:///" + lp
+        }
         if (!full) {
             s = s.replace(/^https?:\/\//, "")
             if (s.length > 1 && s.charAt(s.length - 1) === "/")
@@ -733,6 +738,7 @@ Window {
             sourceComponent: win.internalPage === "newtab" ? newTabComp
                 : win.internalPage === "settings" ? settingsComp
                 : win.internalPage === "downloads" ? downloadsComp
+                : win.internalPage === "routing" ? routingComp
                 : win.internalPage === "error" ? errorComp
                 : win.internalPage === "view-source" ? viewSourceComp
                 : null
@@ -742,6 +748,7 @@ Window {
     Component { id: newTabComp; NewTabPage {} }
     Component { id: settingsComp; SettingsPage {} }
     Component { id: downloadsComp; DownloadsPage {} }
+    Component { id: routingComp; RoutingPage {} }
     Component { id: errorComp; ErrorPage {} }
     Component { id: viewSourceComp; ViewSourcePage {} }
 
@@ -899,6 +906,16 @@ Window {
                     onClicked: {
                         mainMenu.visible = false
                         browser.openInternal("downloads")
+                    }
+                }
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE774"
+                    text: "路由与代理"
+                    shortcut: ""
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.openInternal("routing")
                     }
                 }
                 MenuRow {
@@ -1728,6 +1745,7 @@ Window {
     Shortcut { sequence: "F11"; onActivated: browser.toggleFullScreen() }
     Shortcut { sequence: "F12"; onActivated: browser.handleShortcutKey(Qt.Key_F12, 0) }
     Shortcut { sequence: "Ctrl+J"; onActivated: browser.openInternal("downloads") }
+    Shortcut { sequence: "Ctrl+O"; onActivated: browser.openLocalFile() }
     Shortcut { sequence: "Ctrl+D"; onActivated: browser.openBookmarkDialog() }
     Shortcut { sequence: "Ctrl+0"; onActivated: browser.zoomReset() }
     Shortcut { sequence: "Ctrl+="; onActivated: browser.zoomIn() }

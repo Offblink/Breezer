@@ -28,6 +28,14 @@ set(APP_SOURCES
     src/core/BrowserStore.cpp
     src/core/route/RouteProbeHelpers.h
     src/core/route/RouteProbeHelpers.cpp
+    src/core/route/RouteRules.h
+    src/core/route/RouteRules.cpp
+    src/core/route/RouteHandler.h
+    src/core/route/RouteHandler.cpp
+    src/core/route/LocalStaticServer.h
+    src/core/route/LocalStaticServer.cpp
+    src/core/route/ProxyConfig.h
+    src/core/route/ProxyConfig.cpp
     src/core/download/SimpleDownload.h
     src/core/download/SimpleDownload.cpp
     src/engine/BrowserEngine.h
@@ -51,6 +59,7 @@ qt_add_qml_module(TenderBrowser
         qml/NewTabPage.qml
         qml/SettingsPage.qml
         qml/DownloadsPage.qml
+        qml/RoutingPage.qml
         qml/ErrorPage.qml
         qml/ViewSourcePage.qml
     SOURCES ${APP_SOURCES}
@@ -84,6 +93,10 @@ if(BUILD_TESTING)
         src/core/NavigationRules.h src/core/NavigationRules.cpp
         src/core/BrowserStore.h src/core/BrowserStore.cpp
         src/core/route/RouteProbeHelpers.h src/core/route/RouteProbeHelpers.cpp
+        src/core/route/RouteRules.h src/core/route/RouteRules.cpp
+        src/core/route/RouteHandler.h src/core/route/RouteHandler.cpp
+        src/core/route/LocalStaticServer.h src/core/route/LocalStaticServer.cpp
+        src/core/route/ProxyConfig.h src/core/route/ProxyConfig.cpp
     )
     target_include_directories(TenderBrowserTests PRIVATE src)
     target_compile_definitions(TenderBrowserTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)

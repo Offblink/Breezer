@@ -1,0 +1,13 @@
+{
+    "action": "block",
+    "actionLabel": "屏蔽",
+    "fallback": "",
+    "match": "host",
+    "matched": false,
+    "pattern": "",
+    "routingEnabled": true,
+    "ruleId": "",
+    "scope": "document",
+    "target": "",
+    "url": "http://site.test/index.html"
+}

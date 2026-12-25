@@ -3,11 +3,15 @@
 #include "core/download/SimpleDownload.h"
 #include "core/NavigationRules.h"
 #include "core/ProbeParse.h"
+#include "core/route/ProxyConfig.h"
+#include "core/route/RouteHandler.h"
 #include "core/route/RouteProbeHelpers.h"
+#include "core/route/RouteRules.h"
 
 #include <QBuffer>
 #include <QClipboard>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,8 +20,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
+#include <QMetaObject>
 #include <QPointer>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 
@@ -248,6 +254,10 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
     QString routeHost;
     QString routeRootDir;
     QJsonArray routeLog;
+    tb::RouteRules routeRules;
+    tb::ProxySettings proxySettings;
+    bool routeWired = false;
+    int redirectHops = 0;
     bool downloadEnabled = false;
     QString downloadDir;
     QJsonArray downloadEvents;
@@ -374,7 +384,13 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
 
     void wireEvents();
     void onControllerCreated(HRESULT hr, ICoreWebView2Controller *ctrl);
+    void ensureRouteWired();
     void handleRouteRequest(ICoreWebView2WebResourceRequestedEventArgs *args);
+    void completeRouteRequest(ICoreWebView2WebResourceRequestedEventArgs *args,
+                              const tb::RouteResponse &resp, const tb::RouteHttpRequest &req,
+                              bool probe, ComPtr<ICoreWebView2Deferral> deferral);
+    void emitHit(const QString &url, const QString &ruleId, const QString &action,
+                 const QString &scope);
     void onDownloadStarting(ICoreWebView2DownloadStartingEventArgs *args);
     void startCustomDownload(const QUrl &url, const QString &target, const QString &cookieHeader);
     QString uniqueTarget(const QString &fileName) const;
@@ -532,10 +548,36 @@ void WebView2Engine::Impl::wireEvents()
                     if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                         const QString url = takeCoString(uri);
                         const QString scheme = QUrl(url).scheme().toLower();
+                        if (scheme == QLatin1String("tenderbrowser")) {
+                            args->put_Cancel(TRUE);
+                            emit self->q->internalNavigationRequested(url);
+                            return S_OK;
+                        }
                         if (tb::isExternalScheme(scheme)) {
                             args->put_Cancel(TRUE);
                             emit self->q->externalProtocolRequested(url, scheme);
                             return S_OK;
+                        }
+                        if ((scheme == QLatin1String("http") || scheme == QLatin1String("https"))
+                            && self->routeRules.hasActiveRules()) {
+                            const tb::RouteRule *rule = self->routeRules.match(url, true);
+                            if (rule && rule->action == tb::RouteAction::Redirect) {
+                                const QString target = tb::RouteRules::expandPlaceholders(
+                                    rule->target, url, rule->id, false);
+                                if (!target.isEmpty() && target != url && self->redirectHops < 5) {
+                                    self->redirectHops++;
+                                    args->put_Cancel(TRUE);
+                                    self->emitHit(url, rule->id,
+                                                  tb::RouteRules::actionName(rule->action),
+                                                  tb::RouteRules::scopeName(rule->scope));
+                                    auto selfEngine = self->q;
+                                    QTimer::singleShot(0, selfEngine, [selfEngine, target]() {
+                                        if (selfEngine)
+                                            selfEngine->navigate(target);
+                                    });
+                                    return S_OK;
+                                }
+                            }
                         }
                     }
                 }
@@ -555,6 +597,8 @@ void WebView2Engine::Impl::wireEvents()
                     args->get_IsSuccess(&ok);
                     args->get_WebErrorStatus(&status);
                 }
+                if (ok)
+                    self->redirectHops = 0;
                 // DocumentTitleChanged only fires when the title changes across
                 // navigations; re-emitting here keeps the tab title fresh when
                 // a page with the same title is reloaded/re-navigated.
@@ -784,18 +828,10 @@ void WebView2Engine::Impl::wireEvents()
             }).Get(),
         nullptr);
 
-    // Route probe (M0-b): only enabled when configureRouteProbe() was called.
-    if (routeProbeEnabled) {
-        webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-        webview->add_WebResourceRequested(
-            Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-                [self](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args) -> HRESULT {
-                    if (!self->closed)
-                        self->handleRouteRequest(args);
-                    return S_OK;
-                }).Get(),
-            nullptr);
-    }
+    // Route interception is wired lazily: only when routing rules are active
+    // (or a M0 route probe was requested), so ordinary pages pay nothing.
+    if (routeProbeEnabled || routeRules.hasActiveRules())
+        ensureRouteWired();
 
     // Download interception: active whenever a download directory is set
     // (M0 probe sets it explicitly; the shell sets it for every tab).
@@ -814,6 +850,38 @@ void WebView2Engine::Impl::wireEvents()
     }
 }
 
+void WebView2Engine::Impl::ensureRouteWired()
+{
+    if (routeWired || closed || !webview)
+        return;
+    routeWired = true;
+    auto self = shared_from_this();
+    webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    webview->add_WebResourceRequested(
+        Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args) -> HRESULT {
+                if (!self->closed && args)
+                    self->handleRouteRequest(args);
+                return S_OK;
+            }).Get(),
+        nullptr);
+}
+
+void WebView2Engine::Impl::emitHit(const QString &url, const QString &ruleId,
+                                   const QString &action, const QString &scope)
+{
+    if (!q)
+        return;
+    QJsonObject hit;
+    hit.insert(QStringLiteral("time"), double(QDateTime::currentMSecsSinceEpoch()));
+    hit.insert(QStringLiteral("host"), QUrl(url).host());
+    hit.insert(QStringLiteral("url"), tb::RouteRules::stripQuery(url));
+    hit.insert(QStringLiteral("ruleId"), ruleId);
+    hit.insert(QStringLiteral("action"), action);
+    hit.insert(QStringLiteral("scope"), scope);
+    emit q->routeHit(hit);
+}
+
 void WebView2Engine::Impl::handleRouteRequest(ICoreWebView2WebResourceRequestedEventArgs *args)
 {
     if (!args || !envState || !envState->env)
@@ -825,8 +893,30 @@ void WebView2Engine::Impl::handleRouteRequest(ICoreWebView2WebResourceRequestedE
     request->get_Uri(&uriPtr);
     const QString uri = uriPtr ? takeCoString(uriPtr) : QString();
     const QUrl url(uri);
-    if (url.host().compare(routeHost, Qt::CaseInsensitive) != 0)
-        return; // pass through: zero impact on other hosts
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
+        return;
+
+    bool probe = false;
+    tb::RouteRules rules;
+    if (routeProbeEnabled && url.host().compare(routeHost, Qt::CaseInsensitive) == 0) {
+        tb::RouteRule r;
+        r.id = QStringLiteral("route-probe");
+        r.enabled = true;
+        r.match = tb::RouteMatchType::Host;
+        r.pattern = routeHost;
+        r.scope = tb::RouteScope::All;
+        r.action = tb::RouteAction::LocalSite;
+        r.target = routeRootDir;
+        r.fallback = QStringLiteral("index.html");
+        rules.setRules({r});
+        rules.setEnabled(true);
+        probe = true;
+    } else if (routeRules.hasActiveRules()) {
+        rules = routeRules;
+    } else {
+        return; // no active rules: zero impact on ordinary pages
+    }
 
     LPWSTR methodPtr = nullptr;
     request->get_Method(&methodPtr);
@@ -840,108 +930,87 @@ void WebView2Engine::Impl::handleRouteRequest(ICoreWebView2WebResourceRequestedE
                 rangeHeader = takeCoString(rangePtr);
         }
     }
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+    args->get_ResourceContext(&context);
 
-    const QString decodedPath = QUrl::fromPercentEncoding(url.path(QUrl::FullyEncoded).toUtf8());
-    int status = 200;
-    QString reason = QStringLiteral("OK");
-    QString contentType = QStringLiteral("text/html; charset=utf-8");
-    QByteArray body;
-    qint64 contentLength = 0;
-    QString extraHeaders;
+    tb::RouteHttpRequest req;
+    req.url = uri;
+    req.method = method;
+    req.rangeHeader = rangeHeader;
+    req.document = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
 
-    auto respondError = [&](int code, const QString &why, const QString &message) {
-        status = code;
-        reason = why;
-        body = message.toUtf8();
-        contentType = QStringLiteral("text/plain; charset=utf-8");
-        contentLength = body.size();
-    };
-
-    if (!tb::isSafeRelativePath(decodedPath)) {
-        respondError(403, QStringLiteral("Forbidden"),
-                     QStringLiteral("403 forbidden: path escapes route root"));
-    } else {
-        const QString root = QDir::cleanPath(QDir(routeRootDir).canonicalPath());
-        const QString rootWithSlash = root + QLatin1Char('/');
-        QString candidate = QDir::cleanPath(routeRootDir + QLatin1Char('/') + decodedPath);
-        if (candidate == QDir::cleanPath(routeRootDir))
-            candidate = rootWithSlash + QStringLiteral("index.html");
-        const bool inside = candidate.startsWith(rootWithSlash, Qt::CaseInsensitive);
-        if (!inside) {
-            respondError(403, QStringLiteral("Forbidden"),
-                         QStringLiteral("403 forbidden: path escapes route root"));
-        } else {
-            QFileInfo fi(candidate);
-            if (fi.isDir()) {
-                candidate = candidate + QStringLiteral("/index.html");
-                fi = QFileInfo(candidate);
-            }
-            if (!fi.exists() && !fi.fileName().contains(QLatin1Char('.'))) {
-                const QString fallback = candidate + QStringLiteral("/index.html");
-                if (QFileInfo::exists(fallback)) {
-                    candidate = fallback;
-                    fi = QFileInfo(candidate);
-                }
-            }
-            if (!fi.exists() || !fi.isFile()) {
-                respondError(404, QStringLiteral("Not Found"), QStringLiteral("404 not found"));
-            } else {
-                const QString canonical = fi.canonicalFilePath();
-                if (!canonical.startsWith(rootWithSlash, Qt::CaseInsensitive)) {
-                    respondError(403, QStringLiteral("Forbidden"),
-                                 QStringLiteral("403 forbidden: symlink escapes route root"));
-                } else {
-                    QFile file(candidate);
-                    if (!file.open(QIODevice::ReadOnly)) {
-                        respondError(403, QStringLiteral("Forbidden"),
-                                     QStringLiteral("403 cannot read file"));
-                    } else {
-                        const QByteArray full = file.readAll();
-                        const qint64 size = full.size();
-                        contentType = tb::mimeForPath(candidate);
-                        const bool isHead = method == QLatin1String("HEAD");
-                        const tb::SingleRange range = tb::parseSingleRange(rangeHeader, size);
-                        if (range.mode == tb::SingleRange::Unsatisfiable) {
-                            status = 416;
-                            reason = QStringLiteral("Range Not Satisfiable");
-                            body.clear();
-                            contentLength = 0;
-                            extraHeaders = QStringLiteral("Content-Range: bytes */%1\r\n").arg(size);
-                        } else if (range.mode == tb::SingleRange::Partial) {
-                            status = 206;
-                            reason = QStringLiteral("Partial Content");
-                            const qint64 len = range.end - range.start + 1;
-                            contentLength = len;
-                            body = isHead ? QByteArray() : full.mid(range.start, len);
-                            extraHeaders = QStringLiteral("Content-Range: bytes %1-%2/%3\r\n")
-                                                .arg(range.start).arg(range.end).arg(size);
-                        } else {
-                            status = 200;
-                            reason = QStringLiteral("OK");
-                            contentLength = size;
-                            body = isHead ? QByteArray() : full;
-                        }
-                    }
-                }
-            }
+    ComPtr<ICoreWebView2WebResourceRequestedEventArgs> argsRef(args);
+    ComPtr<ICoreWebView2Deferral> deferral;
+    if (FAILED(args->GetDeferral(&deferral)) || !deferral) {
+        const tb::RouteResponse resp = tb::RouteHandler::handle(rules, req);
+        completeRouteRequest(args, resp, req, probe, deferral);
+        return;
+    }
+    // File I/O / regex matching happen on the thread pool; the deferral is
+    // completed back on the GUI thread after CreateWebResourceResponse.
+    QPointer<WebView2Engine> qRef = q;
+    auto self = shared_from_this();
+    QThreadPool::globalInstance()->start([self, qRef, rules, req, argsRef, deferral, probe]() {
+        const tb::RouteResponse resp = tb::RouteHandler::handle(rules, req);
+        if (!qRef) {
+            if (deferral)
+                deferral->Complete();
+            return;
         }
+        QMetaObject::invokeMethod(
+            qRef,
+            [self, resp, argsRef, deferral, req, probe]() {
+                self->completeRouteRequest(argsRef.Get(), resp, req, probe, deferral);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void WebView2Engine::Impl::completeRouteRequest(
+    ICoreWebView2WebResourceRequestedEventArgs *args, const tb::RouteResponse &resp,
+    const tb::RouteHttpRequest &req, bool probe, ComPtr<ICoreWebView2Deferral> deferral)
+{
+    if (closed || !args || !envState || !envState->env) {
+        if (deferral)
+            deferral->Complete();
+        return;
+    }
+    if (resp.redirect || !resp.handled) {
+        // Redirect rules are answered by NavigationStarting (cancel + navigate).
+        if (resp.handled && resp.redirect)
+            emitHit(req.url, resp.ruleId, resp.action, resp.scope);
+        if (deferral)
+            deferral->Complete();
+        return;
     }
 
-    QString headers = QStringLiteral("Content-Type: %1\r\nContent-Length: %2\r\n%3"
-                                     "Accept-Ranges: bytes\r\nCache-Control: no-store\r\n"
-                                     "Access-Control-Allow-Origin: *\r\n")
-                          .arg(contentType)
-                          .arg(contentLength)
-                          .arg(extraHeaders);
     IStream *stream = nullptr;
-    if (!body.isEmpty()) {
-        stream = SHCreateMemStream(reinterpret_cast<const BYTE *>(body.constData()),
-                                   static_cast<UINT>(body.size()));
+    if (!resp.filePath.isEmpty()) {
+        const std::wstring pathW = QDir::toNativeSeparators(resp.filePath).toStdWString();
+        if (FAILED(SHCreateStreamOnFileEx(pathW.c_str(), STGM_READ | STGM_SHARE_DENY_WRITE,
+                                          FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream)))
+            stream = nullptr;
     }
+    if (!stream && !resp.body.isEmpty()) {
+        stream = SHCreateMemStream(reinterpret_cast<const BYTE *>(resp.body.constData()),
+                                   static_cast<UINT>(resp.body.size()));
+    }
+    const qint64 bodyLength =
+        resp.contentLength >= 0 ? resp.contentLength : qint64(resp.body.size());
+    const QString contentType = resp.contentType.isEmpty()
+        ? QStringLiteral("application/octet-stream")
+        : resp.contentType;
+    const QString headers =
+        QStringLiteral("Content-Type: %1\r\nContent-Length: %2\r\n%3"
+                       "Accept-Ranges: bytes\r\nCache-Control: no-store\r\n"
+                       "Access-Control-Allow-Origin: *\r\n")
+            .arg(contentType)
+            .arg(bodyLength)
+            .arg(resp.extraHeaders);
     ComPtr<ICoreWebView2WebResourceResponse> response;
-    const std::wstring reasonW = reason.toStdWString();
+    const std::wstring reasonW = resp.reason.toStdWString();
     const std::wstring headersW = headers.toStdWString();
-    if (SUCCEEDED(envState->env->CreateWebResourceResponse(stream, status, reasonW.c_str(),
+    if (SUCCEEDED(envState->env->CreateWebResourceResponse(stream, resp.status, reasonW.c_str(),
                                                            headersW.c_str(), &response))
         && response) {
         args->put_Response(response.Get());
@@ -951,17 +1020,24 @@ void WebView2Engine::Impl::handleRouteRequest(ICoreWebView2WebResourceRequestedE
 
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
     args->get_ResourceContext(&context);
+    const QString decodedPath =
+        QUrl::fromPercentEncoding(QUrl(req.url).path(QUrl::FullyEncoded).toUtf8());
     QJsonObject entry;
-    entry.insert(QStringLiteral("url"), uri);
-    entry.insert(QStringLiteral("method"), method);
+    entry.insert(QStringLiteral("url"), req.url);
+    entry.insert(QStringLiteral("method"), req.method);
     entry.insert(QStringLiteral("path"), decodedPath);
-    entry.insert(QStringLiteral("status"), status);
-    entry.insert(QStringLiteral("range"), rangeHeader);
-    entry.insert(QStringLiteral("contentLength"), contentLength);
+    entry.insert(QStringLiteral("status"), resp.status);
+    entry.insert(QStringLiteral("range"), req.rangeHeader);
+    entry.insert(QStringLiteral("contentLength"), double(bodyLength));
     entry.insert(QStringLiteral("resourceContext"), int(context));
     routeLog.append(entry);
     while (routeLog.size() > 200)
         routeLog.removeFirst();
+
+    if (!probe)
+        emitHit(req.url, resp.ruleId, resp.action, resp.scope);
+    if (deferral)
+        deferral->Complete();
 }
 
 QString WebView2Engine::Impl::uniqueTarget(const QString &fileName) const
@@ -989,7 +1065,7 @@ void WebView2Engine::Impl::startCustomDownload(const QUrl &url, const QString &t
     auto self = shared_from_this();
     auto *dl = new SimpleDownload(q);
     dl->setUserAgent(userAgent);
-    dl->setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); // M4 wires proxy config
+    dl->setProxy(proxySettings.proxyForUrl(url));
     QString referer;
     if (webview) {
         LPWSTR src = nullptr;
@@ -1720,6 +1796,18 @@ void WebView2Engine::configureRouteProbe(const QString &host, const QString &roo
     m_impl->routeProbeEnabled = !host.isEmpty() && !rootDir.isEmpty();
     m_impl->routeHost = host;
     m_impl->routeRootDir = QDir::cleanPath(rootDir);
+}
+
+void WebView2Engine::setRouteConfig(const tb::RouteRules &rules)
+{
+    m_impl->routeRules = rules;
+    if (m_impl->routeRules.hasActiveRules() && m_impl->ready && !m_impl->closed)
+        m_impl->ensureRouteWired();
+}
+
+void WebView2Engine::setProxySettings(const tb::ProxySettings &proxy)
+{
+    m_impl->proxySettings = proxy;
 }
 
 void WebView2Engine::enableDownloadProbe(const QString &outDir)

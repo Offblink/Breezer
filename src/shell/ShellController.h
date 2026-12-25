@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/route/ProxyConfig.h"
+
 #include <QJsonObject>
 #include <QPointer>
 #include <QRectF>
@@ -12,12 +14,15 @@
 #include <functional>
 #include <memory>
 
+class QFileSystemWatcher;
+class QTimer;
 class QQmlApplicationEngine;
 class QQuickWindow;
 class QSettings;
 class WebView2Env;
 class WebView2Engine;
 class BrowserStore;
+class LocalStaticServer;
 
 struct LaunchOptions {
     QString configDir;
@@ -40,6 +45,7 @@ struct LaunchOptions {
     QString routeProbeFile;
     QString routeHost = QStringLiteral("route.test");
     QString routeDir;
+    QString openPath; // --open <file-or-dir>: serve through LocalStaticServer
     bool downloadTest = false;
     QString downloadOutDir;
     QString downloadJsonFile;
@@ -124,6 +130,17 @@ class ShellController : public QObject
     Q_PROPERTY(QString externalSchemeName READ externalSchemeName NOTIFY externalDialogChanged)
     // Transient status (popup blocked etc.).
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
+    // Routing & proxy (M3).
+    Q_PROPERTY(bool routingEnabled READ routingEnabled NOTIFY routingChanged)
+    Q_PROPERTY(QVariantList routingRules READ routingRules NOTIFY routingChanged)
+    Q_PROPERTY(QVariantList routeHits READ routeHits NOTIFY routeHitsChanged)
+    Q_PROPERTY(QVariantMap routeTestResult READ routeTestResult NOTIFY routeTestChanged)
+    Q_PROPERTY(QString proxyMode READ proxyMode NOTIFY proxyChanged)
+    Q_PROPERTY(QString proxyHost READ proxyHost NOTIFY proxyChanged)
+    Q_PROPERTY(int proxyPort READ proxyPort NOTIFY proxyChanged)
+    Q_PROPERTY(QString proxyBypass READ proxyBypass NOTIFY proxyChanged)
+    Q_PROPERTY(bool proxyRestartPending READ proxyRestartPending NOTIFY proxyChanged)
+    Q_PROPERTY(QString routingFilePath READ routingFilePath CONSTANT)
 
 public:
     explicit ShellController(const LaunchOptions &options, QObject *parent = nullptr);
@@ -188,6 +205,16 @@ public:
     QString externalScheme() const { return m_externalScheme; }
     QString externalSchemeName() const { return m_externalSchemeName; }
     QString statusText() const { return m_statusText; }
+    bool routingEnabled() const { return m_routingEnabled; }
+    QVariantList routingRules() const;
+    QVariantList routeHits() const;
+    QVariantMap routeTestResult() const { return m_routeTestResult; }
+    QString proxyMode() const { return m_proxy.mode; }
+    QString proxyHost() const { return m_proxy.host; }
+    int proxyPort() const { return m_proxy.port; }
+    QString proxyBypass() const { return m_proxy.bypass; }
+    bool proxyRestartPending() const { return m_proxyRestartPending; }
+    QString routingFilePath() const;
 
     // ---- tabs ----
     Q_INVOKABLE void newTab(const QString &url = QString());
@@ -267,6 +294,20 @@ public:
     Q_INVOKABLE void contextReload();
     // ---- shortcuts ----
     Q_INVOKABLE bool handleShortcutKey(int key, int modifiers);
+    // ---- routing & proxy (M3) ----
+    Q_INVOKABLE void setRoutingEnabled(bool on);
+    Q_INVOKABLE void setRuleEnabled(const QString &id, bool on);
+    Q_INVOKABLE QVariantMap saveRule(const QVariantMap &rule);
+    Q_INVOKABLE void removeRule(const QString &id);
+    Q_INVOKABLE void moveRule(const QString &id, int delta);
+    Q_INVOKABLE void testRoute(const QString &url);
+    Q_INVOKABLE void clearRouteHits();
+    Q_INVOKABLE QVariantMap saveProxySettings(const QString &mode, const QString &host, int port,
+                                              const QString &bypass);
+    Q_INVOKABLE void switchToDirectProxy();
+    Q_INVOKABLE void openLocalFile();
+    Q_INVOKABLE QString pickPath(bool directory, const QString &initial);
+    Q_INVOKABLE QString localFilePath(const QString &url) const;
     // ---- geometry ----
     Q_INVOKABLE void updateContentGeometry(qreal x, qreal y, qreal w, qreal h);
 
@@ -294,6 +335,10 @@ signals:
     void permissionChanged();
     void externalDialogChanged();
     void statusChanged();
+    void routingChanged();
+    void routeHitsChanged();
+    void routeTestChanged();
+    void proxyChanged();
 
 private:
     struct Tab {
@@ -372,6 +417,16 @@ private:
     void placeWindow(int x, int y, int w, int h);
     void saveWindowGeometry();
     bool hasProxyConfigured() const;
+    // M3 routing / proxy / local static server helpers.
+    QVariantList routingRulesList() const;
+    void syncRoutesToEngines();
+    void persistRoutes();
+    void setupRouteWatcher(bool reattach);
+    void reloadRoutesFromDisk();
+    void onRouteHit(const QJsonObject &hit);
+    QString ensureLocalServerUrl(const QString &path);
+    QString resolveLocalUrl(const QString &url, QString *localPath = nullptr);
+    void openLocalPath(const QString &path);
 
     void onEngineReady();
     void onNavigationCompleted(bool success, int webErrorStatus, const QString &error);
@@ -421,6 +476,16 @@ private:
     QString m_downloadDir;
     QString m_searchEngine = QStringLiteral("bing");
     QString m_webView2Version;
+
+    // Routing / proxy (M3)
+    bool m_routingEnabled = true;
+    tb::ProxySettings m_proxy;
+    tb::ProxySettings m_activeProxy;
+    bool m_proxyRestartPending = false;
+    QVariantMap m_routeTestResult;
+    LocalStaticServer *m_localServer = nullptr;
+    QFileSystemWatcher *m_routeWatcher = nullptr;
+    QTimer *m_routeReloadTimer = nullptr;
 
     // Bookmark dialog
     bool m_bookmarkDialogVisible = false;

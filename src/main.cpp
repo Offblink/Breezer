@@ -1,4 +1,5 @@
 #include "core/download/SimpleDownload.h"
+#include "core/route/RouteRules.h"
 #include "shell/ShellController.h"
 
 #include <QCommandLineParser>
@@ -14,10 +15,13 @@
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
 #include <QNetworkProxyQuery>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
 #include <QUrl>
+
+#include <cstdio>
 
 #include <objbase.h>
 
@@ -100,6 +104,47 @@ QString defaultConfigDir()
         return QDir(appData).filePath(QStringLiteral("TenderBrowser"));
     return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
         .filePath(QStringLiteral("TenderBrowser"));
+}
+
+int runRouteTest(const QString &configDir, const QString &url, const QString &outFile)
+{
+    const QSettings settings(QDir(configDir).filePath(QStringLiteral("config.ini")),
+                             QSettings::IniFormat);
+    const bool enabled = settings.value(QStringLiteral("routing.enabled"), true).toBool();
+    tb::RouteRules rules;
+    rules.setEnabled(enabled);
+    QString loadError;
+    rules.load(QDir(configDir).filePath(QStringLiteral("routing.json")), &loadError);
+
+    QString input = url.trimmed();
+    if (!input.isEmpty() && !input.contains(QLatin1String("://")))
+        input = QStringLiteral("https://") + input;
+    const tb::RouteTestResult r = rules.test(input, true);
+
+    QJsonObject report;
+    report.insert(QStringLiteral("url"), input);
+    report.insert(QStringLiteral("routingEnabled"), enabled);
+    report.insert(QStringLiteral("matched"), r.matched);
+    report.insert(QStringLiteral("ruleId"), r.ruleId);
+    report.insert(QStringLiteral("match"), tb::RouteRules::matchTypeName(r.match));
+    report.insert(QStringLiteral("pattern"), r.pattern);
+    report.insert(QStringLiteral("scope"), tb::RouteRules::scopeName(r.scope));
+    report.insert(QStringLiteral("action"), tb::RouteRules::actionName(r.action));
+    report.insert(QStringLiteral("actionLabel"), tb::RouteRules::actionLabel(r.action));
+    report.insert(QStringLiteral("target"), r.target);
+    report.insert(QStringLiteral("fallback"), r.fallback);
+    if (!loadError.isEmpty())
+        report.insert(QStringLiteral("loadError"), loadError);
+    const QByteArray json = QJsonDocument(report).toJson(QJsonDocument::Indented);
+    if (!outFile.isEmpty()) {
+        QDir().mkpath(QFileInfo(outFile).absolutePath());
+        QFile out(outFile);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            out.write(json);
+    }
+    std::fwrite(json.constData(), 1, size_t(json.size()), stdout);
+    std::fflush(stdout);
+    return 0;
 }
 
 } // namespace
@@ -209,6 +254,15 @@ int main(int argc, char **argv)
     const QCommandLineOption streamsOpt(QStringLiteral("streams"),
                                         QStringLiteral("Streams parameter (skeleton records it; default 4)"),
                                         QStringLiteral("n"));
+    const QCommandLineOption openOpt(QStringLiteral("open"),
+                                     QStringLiteral("Open a local HTML file or directory via the local static server"),
+                                     QStringLiteral("path"));
+    const QCommandLineOption routeTestOpt(QStringLiteral("route-test"),
+                                          QStringLiteral("Test routing rules for a URL, print JSON and exit"),
+                                          QStringLiteral("url"));
+    const QCommandLineOption routeTestOutOpt(QStringLiteral("route-test-out"),
+                                             QStringLiteral("Also write --route-test JSON to this file"),
+                                             QStringLiteral("file"));
 
     parser.addOption(openUrlOpt);
     parser.addOption(newTabOpt);
@@ -225,6 +279,9 @@ int main(int argc, char **argv)
     parser.addOption(downloadProbeJsonOpt);
     parser.addOption(sha256Opt);
     parser.addOption(streamsOpt);
+    parser.addOption(openOpt);
+    parser.addOption(routeTestOpt);
+    parser.addOption(routeTestOutOpt);
     parser.addOption(compatProbeOpt);
     parser.addOption(probeOpt);
     parser.addOption(evalFileOpt);
@@ -289,6 +346,8 @@ int main(int argc, char **argv)
         options.routeHost = parser.value(routeHostOpt);
     if (parser.isSet(routeDirOpt))
         options.routeDir = QDir::cleanPath(parser.value(routeDirOpt));
+    if (parser.isSet(openOpt))
+        options.openPath = QDir::cleanPath(parser.value(openOpt));
     if (parser.isSet(downloadOutOpt))
         options.downloadOutDir = QDir::cleanPath(parser.value(downloadOutOpt));
     if (parser.isSet(downloadJsonOpt))
@@ -329,6 +388,13 @@ int main(int argc, char **argv)
         return runHeadlessDownload(url, outDir, jsonPath, streams,
                                    parser.isSet(sha256Opt) ? parser.value(sha256Opt) : QString(),
                                    parser.isSet(noProxyOpt), proxyValue);
+    }
+
+    if (parser.isSet(routeTestOpt)) {
+        return runRouteTest(options.configDir, parser.value(routeTestOpt),
+                            parser.isSet(routeTestOutOpt)
+                                ? QDir::cleanPath(parser.value(routeTestOutOpt))
+                                : QString());
     }
 
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

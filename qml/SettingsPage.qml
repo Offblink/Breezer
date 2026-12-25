@@ -113,6 +113,23 @@ Item {
                 }
             }
 
+            // ---- 路由与代理 ----
+            SectionCard {
+                width: col.width
+                title: "路由与代理"
+                InfoRow {
+                    width: parent.width
+                    label: "规则、命中与出口代理"
+                    value: (browser ? browser.routingRules.length : 0) + " 条规则 · "
+                           + (browser && browser.proxyMode === "direct" ? "直连"
+                              : browser && browser.proxyMode === "custom"
+                                ? "自定义代理 " + browser.proxyHost + ":" + browser.proxyPort
+                                : "跟随系统代理")
+                    buttonText: "打开"
+                    onButtonClicked: browser.openInternal("routing")
+                }
+            }
+
             // ---- 下载 ----
             SectionCard {
                 width: col.width

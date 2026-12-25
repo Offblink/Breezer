@@ -1,0 +1,13 @@
+{
+    "action": "localSite",
+    "actionLabel": "本地站点",
+    "fallback": "index.html",
+    "match": "host",
+    "matched": true,
+    "pattern": "site.test",
+    "routingEnabled": true,
+    "ruleId": "r-site",
+    "scope": "all",
+    "target": "C:/tmp/scratch/m3-m4/www",
+    "url": "http://site.test/index.html"
+}

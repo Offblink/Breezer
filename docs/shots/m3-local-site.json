@@ -1,0 +1,31 @@
+{
+    "navigation": {
+        "success": true,
+        "webErrorStatus": 0
+    },
+    "ok": true,
+    "raw": "{\"fullLength\":300000,\"fullStatus\":200,\"headStatus\":200,\"host\":\"site.test\",\"mjs\":true,\"mjsStatus\":200,\"mjsType\":\"text/javascript; charset=utf-8\",\"mp4Length\":300000,\"mp4Type\":\"video/mp4\",\"protocol\":\"http:\",\"rangeAccept\":\"bytes\",\"rangeContentRange\":\"bytes 0-99/300000\",\"rangeLength\":100,\"rangeStatus\":206,\"title\":\"Route Site\",\"wasmBytes\":8,\"wasmExports\":0,\"wasmFetchType\":\"application/wasm\",\"wasmOk\":true}",
+    "result": {
+        "fullLength": 300000,
+        "fullStatus": 200,
+        "headStatus": 200,
+        "host": "site.test",
+        "mjs": true,
+        "mjsStatus": 200,
+        "mjsType": "text/javascript; charset=utf-8",
+        "mp4Length": 300000,
+        "mp4Type": "video/mp4",
+        "protocol": "http:",
+        "rangeAccept": "bytes",
+        "rangeContentRange": "bytes 0-99/300000",
+        "rangeLength": 100,
+        "rangeStatus": 206,
+        "title": "Route Site",
+        "wasmBytes": 8,
+        "wasmExports": 0,
+        "wasmFetchType": "application/wasm",
+        "wasmOk": true
+    },
+    "timestamp": "2026-12-25T16:08:42",
+    "url": "http://site.test/index.html"
+}

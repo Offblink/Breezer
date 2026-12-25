@@ -9,6 +9,11 @@
 
 class WebView2Env;
 
+namespace tb {
+class RouteRules;
+struct ProxySettings;
+}
+
 // One engine = one WebView2 controller/webview (one tab). All engines share a
 // single WebView2Env (same user data folder, same process).
 class WebView2Engine : public BrowserEngine
@@ -58,6 +63,11 @@ public:
     QString lastError() const;
     QRect controllerBounds() const;
     QString userAgent() const;
+
+    // M3: route rules snapshot (hot-reloaded by the shell) and upstream proxy
+    // for the download engine. Safe to call before or after initialize().
+    void setRouteConfig(const tb::RouteRules &rules);
+    void setProxySettings(const tb::ProxySettings &proxy);
 
     // M0-b probes:
     void configureRouteProbe(const QString &host, const QString &rootDir);

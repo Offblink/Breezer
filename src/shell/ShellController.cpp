@@ -5,6 +5,8 @@
 #include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
+#include "core/route/LocalStaticServer.h"
+#include "core/route/RouteRules.h"
 #include "engine/WebView2Engine.h"
 
 #include <QClipboard>
@@ -15,6 +17,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -28,6 +31,7 @@
 #include <QScreen>
 #include <QSet>
 #include <QSettings>
+#include <QSharedPointer>
 #include <QStandardPaths>
 #include <QStyleHints>
 #include <QTimer>
@@ -36,6 +40,7 @@
 
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <windows.h>
 
 namespace {
@@ -183,6 +188,8 @@ QString pageTitle(const QString &page)
         return QStringLiteral("设置");
     if (page == QLatin1String("downloads"))
         return QStringLiteral("下载");
+    if (page == QLatin1String("routing"))
+        return QStringLiteral("路由与代理");
     if (page == QLatin1String("error"))
         return QStringLiteral("无法访问此网站");
     if (page == QLatin1String("view-source"))
@@ -198,6 +205,8 @@ QString tabLetter(const QString &title, const QString &url, const QString &inter
         return QStringLiteral("设");
     if (internal == QLatin1String("downloads"))
         return QStringLiteral("下");
+    if (internal == QLatin1String("routing"))
+        return QStringLiteral("路");
     QString host = QUrl(url).host();
     if (host.startsWith(QLatin1String("www.")))
         host = host.mid(4);
@@ -226,11 +235,70 @@ QString defaultDownloadDir()
     return QDir::cleanPath(dir);
 }
 
+bool hasCliProxyArgs(const QStringList &args)
+{
+    for (const QString &arg : args) {
+        if (arg.startsWith(QLatin1String("--proxy-server="))
+            || arg == QLatin1String("--no-proxy-server"))
+            return true;
+    }
+    return false;
+}
+
+QString pickNativePath(HWND owner, bool directory, const QString &initial)
+{
+    IFileOpenDialog *dialog = nullptr;
+    const HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS(&dialog));
+    if (FAILED(hr) || !dialog)
+        return QString();
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    options |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST;
+    if (directory)
+        options |= FOS_PICKFOLDERS;
+    dialog->SetOptions(options);
+    if (!directory) {
+        const COMDLG_FILTERSPEC types[] = {
+            {L"网页文件 (*.html;*.htm)", L"*.html;*.htm"},
+            {L"所有文件 (*.*)", L"*.*"},
+        };
+        dialog->SetFileTypes(2, types);
+    }
+    const QFileInfo fi(initial);
+    const QString initialDir = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+    if (!initial.isEmpty() && QDir(initialDir).exists()) {
+        IShellItem *folder = nullptr;
+        const std::wstring dirW = QDir::toNativeSeparators(initialDir).toStdWString();
+        if (SUCCEEDED(SHCreateItemFromParsingName(dirW.c_str(), nullptr, IID_PPV_ARGS(&folder)))
+            && folder) {
+            dialog->SetFolder(folder);
+            folder->Release();
+        }
+    }
+    QString result;
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem *item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                result = QString::fromWCharArray(path);
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return result;
+}
+
 // Process-wide shared state: one WebView2 environment, one SQLite store,
 // multiple browser windows.
 QPointer<WebView2Env> g_env;
 QPointer<BrowserStore> g_store;
 QVector<QPointer<ShellController>> g_windows;
+QSharedPointer<tb::RouteRules> g_routeRules;
+QVector<QJsonObject> g_routeHits;
 
 QString sessionFilePath(const QString &configDir)
 {
@@ -317,6 +385,23 @@ bool ShellController::start()
     m_settings = std::make_unique<QSettings>(
         QDir(m_options.configDir).filePath(QStringLiteral("config.ini")), QSettings::IniFormat);
     loadSettings();
+
+    // ---- routing rules / proxy (M3) ----
+    if (!g_routeRules) {
+        g_routeRules = QSharedPointer<tb::RouteRules>::create();
+        QString routeError;
+        if (!g_routeRules->load(QDir(m_options.configDir).filePath(QStringLiteral("routing.json")),
+                                &routeError))
+            qWarning().noquote() << "TenderBrowser: routing.json:" << routeError;
+        g_routeRules->setEnabled(m_routingEnabled);
+    }
+    setupRouteWatcher(false);
+    m_activeProxy = m_proxy;
+    if (!m_options.openPath.isEmpty()) {
+        const QString localUrl = ensureLocalServerUrl(m_options.openPath);
+        if (!localUrl.isEmpty())
+            m_options.initialUrl = localUrl;
+    }
 
     // Restore the previous session when launching fresh (not probes, no URL).
     QVector<QJsonObject> otherWindows;
@@ -416,7 +501,10 @@ bool ShellController::start()
     // ---- shared WebView2 environment ----
     if (!g_env) {
         g_env = new WebView2Env(qApp);
-        g_env->initialize(m_options.userDataDir, m_options.browserArguments);
+        QStringList envArgs = m_options.browserArguments;
+        if (!hasCliProxyArgs(envArgs))
+            envArgs << m_proxy.browserArguments();
+        g_env->initialize(m_options.userDataDir, envArgs);
     }
     m_env = g_env;
     connect(m_env, &WebView2Env::ready, this, [this]() {
@@ -592,6 +680,9 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         engine->configureRouteProbe(m_pendingRouteHost, m_pendingRouteDir);
         m_pendingRouteProbe = false;
     }
+    if (g_routeRules)
+        engine->setRouteConfig(*g_routeRules);
+    engine->setProxySettings(m_activeProxy);
     const QString dlDir = m_pendingDownloadProbe ? m_pendingDownloadOutDir : m_downloadDir;
     if (!dlDir.isEmpty())
         engine->setDownloadDir(dlDir);
@@ -600,6 +691,23 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
 
     engine->setAcceleratorHandler([this](int vk, int mods) { return handleVirtualKey(vk, mods); });
     engine->setSuspendDelayMs(m_options.suspendDelayMs);
+    connect(engine, &BrowserEngine::routeHit, this, &ShellController::onRouteHit);
+    connect(engine, &BrowserEngine::internalNavigationRequested, this,
+            [this, tabId](const QString &url) {
+                const QString page = tb::internalPageFromUrl(url);
+                if (page.isEmpty())
+                    return;
+                Tab *t = tabById(tabId);
+                if (t && t == activeTab()) {
+                    openInternal(page);
+                } else if (t) {
+                    t->internal = page;
+                    t->url = tb::internalUrlForPage(page);
+                    t->title = pageTitle(page);
+                    emit tabsChanged();
+                    scheduleSessionSave();
+                }
+            });
 
     connect(engine, &BrowserEngine::urlChanged, this, [this, tabId](const QString &u) {
         Tab *t = tabById(tabId);
@@ -607,8 +715,10 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
             return;
         t->url = u;
         if (t->internal.isEmpty() && !u.isEmpty()) {
-            if (t->title.isEmpty() || t->title == t->url)
-                t->title = titleForUrl(u);
+            if (t->title.isEmpty() || t->title == t->url) {
+                const QString lp = localFilePath(u);
+                t->title = !lp.isEmpty() ? QFileInfo(lp).fileName() : titleForUrl(u);
+            }
             applySavedZoom(*t);
         }
         emit tabsChanged();
@@ -903,19 +1013,21 @@ void ShellController::newTab(const QString &url)
 
     Tab t;
     t.id = m_nextTabId++;
-    const QString page = tb::internalPageFromUrl(url);
-    if (!url.isEmpty() && !page.isEmpty()
+    QString localPath;
+    const QString target = url.isEmpty() ? QString() : resolveLocalUrl(url, &localPath);
+    const QString page = target.isEmpty() ? QString() : tb::internalPageFromUrl(target);
+    if (!target.isEmpty() && !page.isEmpty()
         && (page == QLatin1String("newtab") || page == QLatin1String("settings")
-            || page == QLatin1String("downloads"))) {
+            || page == QLatin1String("downloads") || page == QLatin1String("routing"))) {
         t.internal = page;
-        t.url = url;
+        t.url = target;
         t.title = pageTitle(page);
     } else if (url.isEmpty()) {
         t.internal = QStringLiteral("newtab");
         t.title = pageTitle(t.internal);
     } else {
-        t.url = url;
-        t.title = titleForUrl(url);
+        t.url = target;
+        t.title = !localPath.isEmpty() ? QFileInfo(localPath).fileName() : titleForUrl(target);
     }
     m_tabs.append(t);
     m_activeIndex = m_tabs.size() - 1;
@@ -1134,7 +1246,9 @@ void ShellController::openUrl(const QString &url)
     Tab *t = activeTab();
     if (!t || url.isEmpty())
         return;
-    const QString page = tb::internalPageFromUrl(url);
+    QString localPath;
+    const QString target = resolveLocalUrl(url, &localPath);
+    const QString page = tb::internalPageFromUrl(target);
     if (!page.isEmpty()) {
         openInternal(page);
         return;
@@ -1145,14 +1259,14 @@ void ShellController::openUrl(const QString &url)
     t->errorCrashed = false;
     t->errorCode = 0;
     t->errorProxy = false;
-    t->url = url;
-    t->title = titleForUrl(url);
+    t->url = target;
+    t->title = !localPath.isEmpty() ? QFileInfo(localPath).fileName() : titleForUrl(target);
     t->zoomHost.clear();
     WebView2Engine *engine = ensureEngine(*t);
     updateVisibility();
     applyBounds();
     if (engine)
-        engine->navigate(url);
+        engine->navigate(target);
     emit activePageChanged();
     emit tabsChanged();
     emit urlChanged();
@@ -1165,7 +1279,7 @@ void ShellController::openInternal(const QString &page)
 {
     const QString p = page.toLower();
     if (p != QLatin1String("newtab") && p != QLatin1String("settings")
-        && p != QLatin1String("downloads"))
+        && p != QLatin1String("downloads") && p != QLatin1String("routing"))
         return;
     if (m_findVisible) {
         if (WebView2Engine *e = activeEngine())
@@ -1424,6 +1538,8 @@ bool ShellController::errorCrashed() const
 
 bool ShellController::hasProxyConfigured() const
 {
+    if (m_activeProxy.mode == QLatin1String("custom"))
+        return true;
     for (const QString &arg : m_options.browserArguments) {
         if (arg.startsWith(QLatin1String("--proxy-server=")))
             return true;
@@ -2139,6 +2255,435 @@ void ShellController::openDownloadDir()
 }
 
 // ---------------------------------------------------------------------------
+// Routing, proxy & local static server (M3)
+// ---------------------------------------------------------------------------
+
+QString ShellController::routingFilePath() const
+{
+    return QDir(m_options.configDir).filePath(QStringLiteral("routing.json"));
+}
+
+QVariantList ShellController::routingRules() const
+{
+    return routingRulesList();
+}
+
+QVariantList ShellController::routingRulesList() const
+{
+    QVariantList out;
+    if (!g_routeRules)
+        return out;
+    for (const tb::RouteRule &r : g_routeRules->rules()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), r.id);
+        m.insert(QStringLiteral("enabled"), r.enabled);
+        m.insert(QStringLiteral("match"), tb::RouteRules::matchTypeName(r.match));
+        m.insert(QStringLiteral("matchLabel"), tb::RouteRules::matchTypeLabel(r.match));
+        m.insert(QStringLiteral("pattern"), r.pattern);
+        m.insert(QStringLiteral("scope"), tb::RouteRules::scopeName(r.scope));
+        m.insert(QStringLiteral("scopeLabel"),
+                 r.scope == tb::RouteScope::Document ? QStringLiteral("主文档")
+                 : r.scope == tb::RouteScope::Subresource ? QStringLiteral("子资源")
+                 : QStringLiteral("全部"));
+        m.insert(QStringLiteral("action"), tb::RouteRules::actionName(r.action));
+        m.insert(QStringLiteral("actionLabel"), tb::RouteRules::actionLabel(r.action));
+        m.insert(QStringLiteral("target"), r.target);
+        m.insert(QStringLiteral("fallback"), r.fallback);
+        m.insert(QStringLiteral("summary"),
+                 QStringLiteral("%1: %2")
+                     .arg(tb::RouteRules::matchTypeName(r.match), r.pattern));
+        out.append(m);
+    }
+    return out;
+}
+
+QVariantList ShellController::routeHits() const
+{
+    QVariantList out;
+    for (int i = g_routeHits.size() - 1; i >= 0 && out.size() < 100; --i) {
+        const QJsonObject &h = g_routeHits.at(i);
+        QVariantMap m;
+        const qint64 ts = qint64(h.value(QStringLiteral("time")).toDouble());
+        m.insert(QStringLiteral("time"),
+                 QDateTime::fromMSecsSinceEpoch(ts).toString(QStringLiteral("HH:mm:ss")));
+        m.insert(QStringLiteral("host"), h.value(QStringLiteral("host")).toString());
+        m.insert(QStringLiteral("url"), h.value(QStringLiteral("url")).toString());
+        m.insert(QStringLiteral("ruleId"), h.value(QStringLiteral("ruleId")).toString());
+        const QString action = h.value(QStringLiteral("action")).toString();
+        m.insert(QStringLiteral("action"), action);
+        tb::RouteAction parsed = tb::RouteAction::Block;
+        tb::RouteRules::parseAction(action, &parsed);
+        m.insert(QStringLiteral("actionLabel"), tb::RouteRules::actionLabel(parsed));
+        out.append(m);
+    }
+    return out;
+}
+
+void ShellController::onRouteHit(const QJsonObject &hit)
+{
+    g_routeHits.append(hit);
+    while (g_routeHits.size() > 200)
+        g_routeHits.removeFirst();
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (w)
+            emit w->routeHitsChanged();
+    }
+}
+
+void ShellController::syncRoutesToEngines()
+{
+    if (!g_routeRules)
+        return;
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (!w)
+            continue;
+        for (const Tab &t : w->m_tabs) {
+            if (t.engine)
+                t.engine->setRouteConfig(*g_routeRules);
+        }
+    }
+}
+
+void ShellController::persistRoutes()
+{
+    if (!g_routeRules)
+        return;
+    QString error;
+    if (!g_routeRules->save(routingFilePath(), &error))
+        showStatus(QStringLiteral("保存路由规则失败：%1").arg(error));
+}
+
+void ShellController::setupRouteWatcher(bool reattach)
+{
+    const QString path = routingFilePath();
+    const QString dir = m_options.configDir;
+    if (!m_routeWatcher) {
+        m_routeWatcher = new QFileSystemWatcher(this);
+        m_routeReloadTimer = new QTimer(this);
+        m_routeReloadTimer->setSingleShot(true);
+        m_routeReloadTimer->setInterval(150);
+        connect(m_routeReloadTimer, &QTimer::timeout, this, [this]() {
+            reloadRoutesFromDisk();
+            setupRouteWatcher(true);
+        });
+        const auto schedule = [this]() { m_routeReloadTimer->start(); };
+        connect(m_routeWatcher, &QFileSystemWatcher::fileChanged, this, schedule);
+        connect(m_routeWatcher, &QFileSystemWatcher::directoryChanged, this, schedule);
+    }
+    if (reattach) {
+        // Windows drops a file watch when the file is replaced atomically.
+        if (!m_routeWatcher->files().isEmpty())
+            m_routeWatcher->removePaths(m_routeWatcher->files());
+        if (!m_routeWatcher->directories().isEmpty())
+            m_routeWatcher->removePaths(m_routeWatcher->directories());
+    }
+    if (QDir().exists(dir) && !m_routeWatcher->directories().contains(dir))
+        m_routeWatcher->addPath(dir);
+    if (QFileInfo::exists(path) && !m_routeWatcher->files().contains(path))
+        m_routeWatcher->addPath(path);
+}
+
+void ShellController::reloadRoutesFromDisk()
+{
+    if (!g_routeRules)
+        return;
+    const QString path = routingFilePath();
+    QFile file(path);
+    if (!file.exists())
+        return; // transient during atomic replace; keep the current rules
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QByteArray incoming = file.readAll();
+    tb::RouteRules fresh;
+    QString error;
+    if (!fresh.loadFromJson(incoming, &error)) {
+        showStatus(QStringLiteral("routing.json 无法解析，保留当前规则：%1").arg(error));
+        return;
+    }
+    if (fresh.toJson() == g_routeRules->toJson()) {
+        if (m_routingEnabled != g_routeRules->enabled())
+            g_routeRules->setEnabled(m_routingEnabled);
+        return;
+    }
+    fresh.setEnabled(m_routingEnabled);
+    g_routeRules->setRules(fresh.rules());
+    syncRoutesToEngines();
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (w) {
+            emit w->routingChanged();
+            w->showStatus(QStringLiteral("路由规则已从 routing.json 重新加载"));
+        }
+    }
+}
+
+void ShellController::setRoutingEnabled(bool on)
+{
+    m_routingEnabled = on;
+    saveSetting(QStringLiteral("routing.enabled"), on);
+    if (g_routeRules)
+        g_routeRules->setEnabled(on);
+    syncRoutesToEngines();
+    emit routingChanged();
+}
+
+void ShellController::setRuleEnabled(const QString &id, bool on)
+{
+    if (!g_routeRules)
+        return;
+    QList<tb::RouteRule> rules = g_routeRules->rules();
+    bool changed = false;
+    for (tb::RouteRule &r : rules) {
+        if (r.id == id) {
+            r.enabled = on;
+            changed = true;
+        }
+    }
+    if (!changed)
+        return;
+    g_routeRules->setRules(rules);
+    persistRoutes();
+    syncRoutesToEngines();
+    emit routingChanged();
+}
+
+QVariantMap ShellController::saveRule(const QVariantMap &rule)
+{
+    QVariantMap out;
+    auto fail = [&](const QString &message) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), message);
+        return out;
+    };
+    if (!g_routeRules)
+        return fail(QStringLiteral("路由规则尚未初始化"));
+    tb::RouteRule r;
+    r.id = rule.value(QStringLiteral("id")).toString().trimmed();
+    r.enabled = rule.value(QStringLiteral("enabled"), true).toBool();
+    if (!tb::RouteRules::parseMatchType(rule.value(QStringLiteral("match")).toString(), &r.match))
+        return fail(QStringLiteral("匹配类型无效"));
+    r.pattern = rule.value(QStringLiteral("pattern")).toString().trimmed();
+    if (!tb::RouteRules::parseScope(rule.value(QStringLiteral("scope")).toString(), &r.scope))
+        return fail(QStringLiteral("作用域无效"));
+    if (!tb::RouteRules::parseAction(rule.value(QStringLiteral("action")).toString(), &r.action))
+        return fail(QStringLiteral("动作无效"));
+    r.target = rule.value(QStringLiteral("target")).toString().trimmed();
+    r.fallback = rule.value(QStringLiteral("fallback")).toString().trimmed();
+    if (r.fallback.isEmpty())
+        r.fallback = QStringLiteral("index.html");
+    QString error;
+    if (!tb::RouteRules::validateRule(r, &error, true))
+        return fail(error);
+    if (r.action == tb::RouteAction::LocalSite || r.action == tb::RouteAction::LocalPage)
+        r.target = QDir::cleanPath(r.target);
+    if (r.id.isEmpty())
+        r.id = tb::RouteRules::newRuleId();
+    QList<tb::RouteRule> rules = g_routeRules->rules();
+    bool replaced = false;
+    for (int i = 0; i < rules.size(); ++i) {
+        if (rules[i].id == r.id) {
+            rules[i] = r;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+        rules.append(r);
+    g_routeRules->setRules(rules);
+    persistRoutes();
+    syncRoutesToEngines();
+    emit routingChanged();
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("id"), r.id);
+    return out;
+}
+
+void ShellController::removeRule(const QString &id)
+{
+    if (!g_routeRules)
+        return;
+    QList<tb::RouteRule> rules = g_routeRules->rules();
+    const int before = rules.size();
+    for (int i = rules.size() - 1; i >= 0; --i) {
+        if (rules[i].id == id)
+            rules.removeAt(i);
+    }
+    if (rules.size() == before)
+        return;
+    g_routeRules->setRules(rules);
+    persistRoutes();
+    syncRoutesToEngines();
+    emit routingChanged();
+}
+
+void ShellController::moveRule(const QString &id, int delta)
+{
+    if (!g_routeRules)
+        return;
+    QList<tb::RouteRule> rules = g_routeRules->rules();
+    int index = -1;
+    for (int i = 0; i < rules.size(); ++i) {
+        if (rules[i].id == id) {
+            index = i;
+            break;
+        }
+    }
+    if (index < 0)
+        return;
+    const int target = index + delta;
+    if (target < 0 || target >= rules.size())
+        return;
+    rules.swapItemsAt(index, target);
+    g_routeRules->setRules(rules);
+    persistRoutes();
+    syncRoutesToEngines();
+    emit routingChanged();
+}
+
+void ShellController::testRoute(const QString &url)
+{
+    QString input = url.trimmed();
+    QVariantMap res;
+    if (input.isEmpty()) {
+        m_routeTestResult = res;
+        emit routeTestChanged();
+        return;
+    }
+    if (!input.contains(QLatin1String("://")))
+        input = QStringLiteral("https://") + input;
+    res.insert(QStringLiteral("url"), input);
+    if (!g_routeRules) {
+        res.insert(QStringLiteral("matched"), false);
+        res.insert(QStringLiteral("enabled"), false);
+    } else {
+        const tb::RouteTestResult r = g_routeRules->test(input, true);
+        res.insert(QStringLiteral("matched"), r.matched);
+        res.insert(QStringLiteral("enabled"), r.enabled);
+        res.insert(QStringLiteral("ruleId"), r.ruleId);
+        res.insert(QStringLiteral("match"), tb::RouteRules::matchTypeName(r.match));
+        res.insert(QStringLiteral("matchLabel"), tb::RouteRules::matchTypeLabel(r.match));
+        res.insert(QStringLiteral("pattern"), r.pattern);
+        res.insert(QStringLiteral("scope"), tb::RouteRules::scopeName(r.scope));
+        res.insert(QStringLiteral("action"), tb::RouteRules::actionName(r.action));
+        res.insert(QStringLiteral("actionLabel"), tb::RouteRules::actionLabel(r.action));
+        res.insert(QStringLiteral("target"), r.target);
+        res.insert(QStringLiteral("fallback"), r.fallback);
+    }
+    m_routeTestResult = res;
+    emit routeTestChanged();
+}
+
+void ShellController::clearRouteHits()
+{
+    g_routeHits.clear();
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (w)
+            emit w->routeHitsChanged();
+    }
+}
+
+QVariantMap ShellController::saveProxySettings(const QString &mode, const QString &host, int port,
+                                              const QString &bypass)
+{
+    QVariantMap out;
+    tb::ProxySettings p;
+    p.mode = mode.trimmed().toLower();
+    p.host = host.trimmed();
+    p.port = port;
+    p.bypass = bypass.trimmed();
+    QString error;
+    if (!p.isValid(&error)) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), error);
+        return out;
+    }
+    if (p.bypass.isEmpty())
+        p.bypass = QStringLiteral("localhost,127.0.0.1");
+    p.save(*m_settings);
+    m_proxy = p;
+    m_proxyRestartPending = (p != m_activeProxy);
+    emit proxyChanged();
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("restart"), m_proxyRestartPending);
+    return out;
+}
+
+void ShellController::switchToDirectProxy()
+{
+    tb::ProxySettings p = m_proxy;
+    p.mode = QStringLiteral("direct");
+    p.save(*m_settings);
+    m_proxy = p;
+    m_proxyRestartPending = (p != m_activeProxy);
+    emit proxyChanged();
+    showStatus(QStringLiteral("已切换为直连；重启 TenderBrowser 后生效"));
+}
+
+QString ShellController::localFilePath(const QString &url) const
+{
+    return m_localServer ? m_localServer->localFilePathForUrl(url) : QString();
+}
+
+QString ShellController::pickPath(bool directory, const QString &initial)
+{
+    const HWND owner = m_window ? reinterpret_cast<HWND>(m_window->winId()) : nullptr;
+    return pickNativePath(owner, directory, initial);
+}
+
+void ShellController::openLocalFile()
+{
+    const QString path = pickPath(false, QString());
+    if (!path.isEmpty())
+        openLocalPath(path);
+}
+
+QString ShellController::ensureLocalServerUrl(const QString &path)
+{
+    if (!m_localServer)
+        m_localServer = new LocalStaticServer(this);
+    QString error;
+    if (!m_localServer->start(&error)) {
+        showStatus(QStringLiteral("本地静态服务启动失败：%1").arg(error));
+        return QString();
+    }
+    QString absPath;
+    const QString url = m_localServer->urlForLocalPath(path, &absPath);
+    if (url.isEmpty())
+        showStatus(QStringLiteral("无法打开本地路径：%1").arg(path));
+    return url;
+}
+
+void ShellController::openLocalPath(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    const QString url = ensureLocalServerUrl(path);
+    if (!url.isEmpty())
+        openUrl(url);
+}
+
+QString ShellController::resolveLocalUrl(const QString &url, QString *localPath)
+{
+    const QUrl u(url);
+    if (u.scheme().compare(QLatin1String("file"), Qt::CaseInsensitive) != 0)
+        return url;
+    const QString filePath = u.toLocalFile();
+    if (filePath.isEmpty() || !QFileInfo::exists(filePath))
+        return url;
+    if (!m_localServer)
+        m_localServer = new LocalStaticServer(this);
+    QString error;
+    if (!m_localServer->start(&error))
+        return url;
+    QString absPath;
+    const QString served = m_localServer->urlForLocalPath(filePath, &absPath);
+    if (served.isEmpty())
+        return url;
+    if (localPath)
+        *localPath = absPath;
+    return served;
+}
+
+// ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 
@@ -2159,6 +2704,8 @@ void ShellController::loadSettings()
     if (m_downloadDir.isEmpty())
         m_downloadDir = defaultDownloadDir();
     m_downloadDir = QDir::cleanPath(m_downloadDir);
+    m_routingEnabled = m_settings->value(QStringLiteral("routing.enabled"), true).toBool();
+    m_proxy = tb::ProxySettings::load(*m_settings);
 }
 
 void ShellController::saveSetting(const QString &key, const QVariant &value)
@@ -2430,6 +2977,10 @@ bool ShellController::processShortcut(int key, int modifiers)
     }
     if (ctrl && !shift && !alt && key == Qt::Key_J) {
         openInternal(QStringLiteral("downloads"));
+        return true;
+    }
+    if (ctrl && !shift && !alt && key == Qt::Key_O) {
+        openLocalFile();
         return true;
     }
     if (!ctrl && !alt && !shift && key == Qt::Key_F11) {

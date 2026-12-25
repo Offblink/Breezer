@@ -1,0 +1,19 @@
+{
+    "navigation": {
+        "success": true,
+        "webErrorStatus": 0
+    },
+    "ok": true,
+    "okSecond": true,
+    "raw": "{\"armed\":true}",
+    "rawSecond": "{\"status\":403,\"type\":\"text/plain; charset=utf-8\"}",
+    "result": {
+        "armed": true
+    },
+    "resultSecond": {
+        "status": 403,
+        "type": "text/plain; charset=utf-8"
+    },
+    "timestamp": "2026-12-25T16:09:01",
+    "url": "http://site.test/index.html"
+}

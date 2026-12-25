@@ -86,6 +86,16 @@ Item {
                 text: "用 Edge 打开"
                 onClicked: browser.openInEdge("")
             }
+            ErrorBtn {
+                text: "改代理设置"
+                visible: browser && browser.errorIsProxy
+                onClicked: browser.openInternal("routing")
+            }
+            ErrorBtn {
+                text: "切直连"
+                visible: browser && browser.errorIsProxy
+                onClicked: browser.switchToDirectProxy()
+            }
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter

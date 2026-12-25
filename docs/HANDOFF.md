@@ -1,7 +1,7 @@
-# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 完成）
+# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 / M3 完成）
 
-- 日期：2026-12-24
-- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；M3–M6 未开始。
+- 日期：2026-12-25
+- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；**M3 路由与代理已落地并验证**（见 §8）；M4–M6 未开始。
 - 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`、`docs/shots/m2-*`（截图 + JSON）
 - 环境：WebView2 Runtime 159.0.4402.78；WebView2 SDK 1.0.3719.77（`~/.nuget/packages/microsoft.web.webview2`）；Qt 6.8.3 msvc2022_64；本机显示 1493×933 逻辑 @ 150%（物理 2240×1400）；VS 2022 Build Tools。
 
@@ -72,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 - **M1**：✅ 按用户裁决**简化版**已落地（多标签、工具栏、omnibox、收藏夹/文件夹、缩放、下载页、设置页、右键检查、F11）——见 §6；未做的部分（omnibox 建议、120ms 几何动画、贴靠）见 §6.5。
 - **M2**：✅ 已落地并验证（多窗口/弹窗策略、后台 suspend、标签拖拽/拖出、会话恢复、查找条、错误页、查看源代码、打印/内置 PDF、完整右键菜单、权限弹窗、外部协议、`ProcessFailed`、窗口级 HTML5 全屏）——见 §7；剩余细项（历史/书签页 UI、omnibox 建议等）见 §7.6。
-- M3：RouteRules/RouteHandler/LocalStaticServer/ProxyConfig 正式化；SW 兜底（CDP Fetch）决策；本地 HTML 静态服务（随机端口+token）。
+- **M3**：✅ 已落地并验证（RouteRules/RouteHandler/LocalStaticServer/ProxyConfig、规则设置页/屏蔽页/本地站/命中日志/代理、热重载、`--route-test`）——见 §8；SW 站点仍按 M0 实测限制（WebResourceRequested 不覆盖 SW 应答）。
 - M4：Flower 完整语义的分段引擎（AdaptivePool、Spans、条子/锁/续传、并发队列）替换 `SimpleDownload` 骨架；目标文件重名/`(1)`、暂停/取消。
 - M5：SQLite（history/bookmarks/downloads/zoom/permissions）、session.json、清浏览数据、`tenderbrowser://diagnostics`。
 - M6：默认浏览器注册与 `ms-settings:defaultapps?registeredAppUser=...`、`--assoc-probe`、单实例 `QLocalServer`、托盘/任务栏 AUMID/图标、打包安装脚本、`--uninstall-cleanup`。
@@ -232,4 +232,34 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - 窗口级全屏与 F11 目前共用同一隐藏 chrome 行为（沿用 M1 设定）；WebView2 打印无内置预览。
 - 会话恢复的 URL 标题在后台懒加载前由 host 推导；内部页（设置/下载/视图源代码/错误页）不恢复，只恢复普通 URL 与新标签页。
 - 4 边/8 向 resize 仍仅顶部与上角（WebView2 子 HWND 覆盖内容边缘）。
+
+## 8. M3 路由与代理实现与验证（2026-12-25）
+
+### 8.1 已实现
+
+- **规则模型**（`src/core/route/RouteRules.*`）：`routing.json` v1（host / hostSuffix / keyword / glob / regex；document / subresource / all；block / localPage / localSite / redirect；首个启用规则命中生效；glob→正则、regex 嵌套量词预检；`validateRule` 校验路径存在性；占位符 `{{HOST}}`/`{{URL}}`/`{{RULE}}`；`stripQuery`）。
+- **请求处理**（`src/core/route/RouteHandler.*`）：`block` 文档→ Tender 风格内联屏蔽页（200 `text/html`，亮暗跟随 `prefers-color-scheme`，含主机/规则/URL 与「返回 / 编辑规则」），子资源→403 空体；`localPage` 读单文件并 HTML 转义占位符；`localSite` root 前缀 + `canonicalFilePath` 检查（拒 `..`/绝对路径/符号链接逃逸→403）、MIME 表、无扩展名回退 `fallback`、`HEAD`、单区间 Range（206/416 + `Content-Range`/`Accept-Ranges`）；`redirect` 仅文档（`NavigationStarting` 取消并跳转）。
+- **本地静态服务**（`src/core/route/LocalStaticServer.*`）：`127.0.0.1:0` 随机端口 + 32 hex 一次性 token 路径前缀 `/t/<token>/<id>/`；`--open`/Ctrl+O/`file://` 按需启动；只读 GET/HEAD、Range、index.html、不列目录、拒 token 不符/越界/符号链接（403）。
+- **代理**（`src/core/route/ProxyConfig.*`）：`proxy.mode=system|direct|custom`、host/port/bypass；`browserArguments()` 生成 `--no-proxy-server` 或 `--proxy-server=http://host:port` + `--proxy-bypass-list`（localhost/127.0.0.1 恒在列表）；`proxyForUrl()` 给下载引擎（system 走 `systemProxyForQuery`）；保存后提示重启生效；错误页代理不可达时给「改代理设置 / 切直连」。
+- **引擎接入**（`WebView2Engine`）：仅在 `routing.enabled && 有启用规则` 时懒挂 `AddWebResourceRequestedFilter(L"*", ALL)` + handler（无规则零开销）；命中后 `GetDeferral()` → 线程池 `RouteHandler::handle` + 调 `CreateWebResourceResponse` 回 GUI 线程 `Complete()`；`< 512MB` 整读 body，大文件流式 `IStream`（`filePath/fileLength`）；`routeHit` 环形日志 200 条（去查询串）→ 路由页展示最近 100。
+- **设置页**（`qml/RoutingPage.qml` + Settings「路由与代理」入口）：规则列表（开关/徽标/编辑/删除/上移下移/新建）、新建/编辑对话框（匹配类型/模式/作用域/动作/目标/fallback/占位符提示/路径选择）、测试条（URL → 命中规则与动作，不发请求）、命中日志 + 清空、代理区（跟随系统/直连/自定义 + host/port/bypass + 校验 + 保存重启提示）。主窗口「编辑规则」链接经 `internalNavigationRequested` 回到 `tenderbrowser://routing`。
+- **热重载**：`QFileSystemWatcher` 监视 config 目录与 `routing.json`（原子替换后自动重挂），150ms 防抖；仅当内容变化才替换规则并同步所有窗口引擎；解析失败保留当前规则并提示。
+- **CLI**：`--route-test <url> [--route-test-out <json>]` 输出 `matched/routingEnabled/ruleId/match/scope/action/target/fallback` 并退出。
+
+### 8.2 验证（2026-12-25，`TenderBrowser.exe` 构建后实测）
+
+- 构建通过；单测 `TenderBrowserTests.exe -platform offscreen` → **20 passed, 0 failed**（M3 新增：RouteRules 匹配/校验、RouteHandler block/localPage/localSite Range/HEAD/403、ProxyConfig 参数/校验/持久化、LocalStaticServer GET/206/403/404）。
+- `--route-test`：`docs/shots/m3-route-test.json`（`http://site.test/index.html` → `r-site localSite`）；block 命中 `r-block`；`a.old.test` 命中 `r-redir` 且 target 展开；空配置 `docs/shots/m3-route-test-norules.json` → `matched:false`（无规则零影响）。
+- 本地站点真机（`r-site` localSite → `site.test` 保留原 origin）：`docs/shots/m3-local-site.json` —— ES module `app.mjs` 执行（`mjs:true`、`text/javascript; charset=utf-8`）、`mod.wasm` fetch 200 + `WebAssembly.instantiate` 成功（`application/wasm`）、`clip.mp4` HEAD 200 `video/mp4` 300000、`Range: bytes=0-99` → 206 `bytes 0-99/300000`、长度 100、全量 GET 200/300000。
+- 热重载：运行中把 `r-hot`（keyword `hotblock`, subresource, block）写入 `routing.json`，页面随后 `fetch('/hotblock.txt')` → 403（`docs/shots/m3-hot-reload.json`）。
+- UI 截图（2026-12-24 已留存）：`m3-01-routing.png` 规则页、`m3-02-blocked.png` 屏蔽页、`m3-03-open-local.png` 本地打开、`m3-04-proxy-error.png` 代理错误页、`m3-05-rule-dialog.png` 规则编辑、`m3-06-routing-lower.png` 下部、`m3-07-test-box.png` 测试条、`m3-08-proxy-validation.png` 代理校验、`m3-09-proxy-saved.png` 代理保存、`m3-10-routing-hits.png` 命中日志。
+- 遍历 403 / 416 / 符号链接：`RouteHandler` 单测覆盖（`routeHandlerLocalSiteRange`）；未在 WebView2 内再单独发一条 `..%2f` 请求（Chromium 会先规整 `/%2e%2e/`，编码斜杠 `/..%2f` 才会原样到达，M0 已实测）。
+
+### 8.3 已知限制
+
+- Service Worker 应答的请求不经过 `WebResourceRequested`（M0 实测，G2 已知限制）；启用规则的主机若以 SW 直答资源，路由不生效。SW 兜底（CDP `Fetch` 或注销 SW）未做。
+- 正则匹配无 PCRE2 超时接口，仅用「嵌套量词」启发式拦截明显回溯风险。
+- 代理修改在保存后重启浏览器生效（`m_proxyRestartPending` 提示）；SOCK5 不提供。
+- 本地静态服务 token 为进程生命周期随机值，重启后旧 URL 失效；仅当前窗口打开路径注册的根可访问。
+- 路由页未做「从命中日志一键屏蔽此站」按钮（规则对话框可手建）。
 
