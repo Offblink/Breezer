@@ -1,0 +1,36 @@
+{
+    "error": "probe failed: Connection refused",
+    "events": [
+        {
+            "error": "probe failed: Connection refused",
+            "file": "",
+            "kind": "failed",
+            "t": 1798187410729
+        }
+    ],
+    "exitCode": 1,
+    "ok": false,
+    "outDir": "C:/tmp/scratch/m3-m4/dl_out3",
+    "path": "",
+    "probe": {
+        "contentType": "",
+        "error": "Connection refused",
+        "file": "blob.bin",
+        "ok": false,
+        "ranges": false,
+        "size": -1,
+        "status": 0,
+        "url": "http://probe.invalid/blob.bin"
+    },
+    "sha256": "",
+    "stats": {
+        "additions": 0,
+        "peakStreams": 1,
+        "retirements": 0,
+        "stalls": 0
+    },
+    "streams": 2,
+    "target": "",
+    "timestamp": "2026-12-25T16:30:10",
+    "url": "http://probe.invalid/blob.bin"
+}

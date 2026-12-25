@@ -1,20 +1,261 @@
 #include <QtTest>
 #include <QTemporaryDir>
+#include <QTcpServer>
 #include <QTcpSocket>
 #include <QElapsedTimer>
+#include <QHostAddress>
 #include <QNetworkProxy>
+#include <QPointer>
+#include <QSet>
 #include <QSettings>
+#include <QTimer>
+#include <QUrl>
 
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
 #include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
+#include "core/download/DownloadEngine.h"
+#include "core/download/DownloadLanding.h"
+#include "core/download/DownloadManager.h"
+#include "core/download/DownloadProbe.h"
 #include "core/route/LocalStaticServer.h"
 #include "core/route/ProxyConfig.h"
 #include "core/route/RouteHandler.h"
 #include "core/route/RouteProbeHelpers.h"
 #include "core/route/RouteRules.h"
+
+namespace {
+
+template <typename Pred>
+bool waitUntil(Pred predicate, int timeoutMs = 15000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        if (predicate())
+            return true;
+        QTest::qWait(10);
+    }
+    return predicate();
+}
+
+// A host that can be told to behave badly, ported from Flower's
+// tests/fake_server.py: ranges, ranges ignored, a body that dies half way,
+// a range refused outright, slow dripping, and a request log.
+class FakeHttpServer
+{
+public:
+    explicit FakeHttpServer(QByteArray data)
+        : payload(std::move(data))
+    {
+        m_server = new QTcpServer();
+        QObject::connect(m_server, &QTcpServer::newConnection, m_server, [this]() {
+            while (QTcpSocket *sock = m_server->nextPendingConnection()) {
+                sock->setProperty("tbBuf", QByteArray());
+                sock->setProperty("tbDone", false);
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [this, sock]() {
+                    if (sock->property("tbDone").toBool())
+                        return;
+                    QByteArray buf = sock->property("tbBuf").toByteArray() + sock->readAll();
+                    sock->setProperty("tbBuf", buf);
+                    const int idx = buf.indexOf("\r\n\r\n");
+                    if (idx < 0)
+                        return;
+                    sock->setProperty("tbDone", true);
+                    handleRequest(sock, buf.left(idx));
+                });
+                QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+    }
+
+    ~FakeHttpServer() { stop(); }
+
+    bool start() { return m_server && m_server->listen(QHostAddress::LocalHost, 0); }
+    void stop()
+    {
+        if (m_server)
+            m_server->close();
+    }
+    int port() const { return m_server ? m_server->serverPort() : 0; }
+    QUrl url() const
+    {
+        return QUrl(QStringLiteral("http://127.0.0.1:%1/blob.bin").arg(port()));
+    }
+    QStringList requestsOf(const QString &method) const
+    {
+        QStringList out;
+        for (const auto &r : requests) {
+            if (r.first == method)
+                out << r.second;
+        }
+        return out;
+    }
+    QList<qint64> rangeStarts(const QString &method = QStringLiteral("GET")) const
+    {
+        QList<qint64> out;
+        for (const QString &h : requestsOf(method)) {
+            if (!h.startsWith(QLatin1String("bytes=")))
+                continue;
+            out << h.mid(6).section(QLatin1Char('-'), 0, 0).toLongLong();
+        }
+        return out;
+    }
+
+    QByteArray payload;
+    bool ranges = true;
+    QSet<qint64> dropRanges;
+    bool dropWhole = false;
+    bool refuseRanges = false;
+    int headStatus = 0; // 0 = 200
+    QString disposition = QStringLiteral("attachment; filename=\"blob.bin\"");
+    int flowChunk = 0;
+    int flowDelayMs = 0;
+    QVector<QPair<QString, QString>> requests; // method, Range header
+
+private:
+    void handleRequest(QTcpSocket *sock, const QByteArray &head)
+    {
+        const QList<QByteArray> lines = head.split('\n');
+        const QList<QByteArray> firstLine = lines.value(0).trimmed().split(' ');
+        const QString method = QString::fromLatin1(firstLine.value(0)).toUpper();
+        QString range;
+        for (int i = 1; i < lines.size(); ++i) {
+            const QByteArray line = lines.at(i).trimmed();
+            const int colon = line.indexOf(':');
+            if (colon <= 0)
+                continue;
+            if (line.left(colon).trimmed().toLower() == "range")
+                range = QString::fromLatin1(line.mid(colon + 1).trimmed());
+        }
+        requests.append(qMakePair(method, range));
+        const qint64 size = payload.size();
+        QByteArray out;
+        auto addHeader = [&out](const QByteArray &k, const QByteArray &v) {
+            out += k + ": " + v + "\r\n";
+        };
+        auto finishHead = [&out](int status, const QByteArray &reason) {
+            out.prepend("HTTP/1.1 " + QByteArray::number(status) + " " + reason + "\r\n");
+            out += "Connection: close\r\n\r\n";
+        };
+
+        if (method == QLatin1String("HEAD")) {
+            if (headStatus != 0) {
+                addHeader("Content-Length", "0");
+                finishHead(headStatus, "ERR");
+            } else {
+                addHeader("Content-Length", QByteArray::number(size));
+                if (ranges)
+                    addHeader("Accept-Ranges", "bytes");
+                if (!disposition.isEmpty())
+                    addHeader("Content-Disposition", disposition.toUtf8());
+                finishHead(200, "OK");
+            }
+            sock->write(out);
+            sock->flush();
+            sock->disconnectFromHost();
+            return;
+        }
+
+        qint64 firstByte = -1;
+        qint64 lastByte = -1;
+        if (range.startsWith(QLatin1String("bytes="))) {
+            const QString spec = range.mid(6);
+            firstByte = spec.section(QLatin1Char('-'), 0, 0).toLongLong();
+            const QString lastStr = spec.section(QLatin1Char('-'), 1, 1);
+            lastByte = lastStr.isEmpty() ? size - 1 : lastStr.toLongLong();
+        }
+        bool ranged = false;
+        bool isPeek = false;
+        QByteArray body;
+        if (firstByte < 0 || !ranges) {
+            addHeader("Content-Length", QByteArray::number(size));
+            addHeader("Accept-Ranges", "bytes");
+            if (!disposition.isEmpty())
+                addHeader("Content-Disposition", disposition.toUtf8());
+            finishHead(200, "OK");
+            body = payload;
+        } else if (firstByte == 0 && lastByte == 0 && !refuseRanges) {
+            ranged = true;
+            isPeek = true;
+            addHeader("Content-Length", "1");
+            addHeader("Accept-Ranges", "bytes");
+            addHeader("Content-Range", "bytes 0-0/" + QByteArray::number(size));
+            finishHead(206, "Partial Content");
+            body = payload.left(1);
+        } else if (refuseRanges || firstByte >= size) {
+            body = "range not satisfiable";
+            addHeader("Content-Length", QByteArray::number(body.size()));
+            addHeader("Content-Range", "bytes */" + QByteArray::number(size));
+            finishHead(416, "Range Not Satisfiable");
+        } else {
+            ranged = true;
+            const qint64 start = firstByte;
+            const qint64 end = qMin(lastByte, size - 1) + 1;
+            const qint64 len = end - start;
+            addHeader("Content-Length", QByteArray::number(len));
+            addHeader("Accept-Ranges", "bytes");
+            addHeader("Content-Range", "bytes " + QByteArray::number(start) + "-"
+                                          + QByteArray::number(end - 1) + "/"
+                                          + QByteArray::number(size));
+            finishHead(206, "Partial Content");
+            body = payload.mid(int(start), int(len));
+        }
+
+        const bool dying = !isPeek
+            && ((!ranged && dropWhole) || (ranged && dropRanges.contains(firstByte)));
+        if (dying) {
+            dropRanges.remove(firstByte);
+            const int half = int(qMax<qint64>(1, body.size() / 2));
+            sock->write(out + body.left(half));
+            sock->flush();
+            sock->disconnectFromHost();
+            return;
+        }
+        if (flowChunk > 0 && body.size() > flowChunk) {
+            sock->write(out);
+            sock->flush();
+            drip(QPointer<QTcpSocket>(sock), body, flowChunk, flowDelayMs);
+            return;
+        }
+        sock->write(out + body);
+        sock->flush();
+        sock->disconnectFromHost();
+    }
+
+    void drip(QPointer<QTcpSocket> sock, QByteArray rest, int chunk, int delay)
+    {
+        if (!sock || sock->state() != QAbstractSocket::ConnectedState)
+            return;
+        if (rest.isEmpty()) {
+            sock->disconnectFromHost();
+            return;
+        }
+        sock->write(rest.left(chunk));
+        sock->flush();
+        rest = rest.mid(chunk);
+        if (rest.isEmpty()) {
+            sock->disconnectFromHost();
+            return;
+        }
+        QTimer::singleShot(delay > 0 ? delay : 1, sock,
+                           [this, sock, rest, chunk, delay]() { drip(sock, rest, chunk, delay); });
+    }
+
+    QTcpServer *m_server = nullptr;
+};
+
+QByteArray patternPayload(int size)
+{
+    QByteArray data(size, Qt::Uninitialized);
+    for (int i = 0; i < size; ++i)
+        data[i] = char(i & 0xff);
+    return data;
+}
+
+} // namespace
 
 class TestCore : public QObject
 {
@@ -39,6 +280,22 @@ private slots:
     void routeHandlerLocalSiteRange();
     void proxySettingsArguments();
     void localStaticServerServes();
+    void downloadWindowsAndPieces();
+    void downloadNames();
+    void downloadProbeHosts();
+    void spansAndLandingCommit();
+    void landingRecordsAndLocks();
+    void downloadDroppedPieceResumesFromFrontier();
+    void downloadServerIgnoresRangeUsedAsSingleStream();
+    void downloadPauseResumeAndCancel();
+    void downloadDeadProcessResume();
+    void downloadStallRetiresAndHealthyGrows();
+    void downloadPauseBeforeStart();
+    void downloadRefusedRangeReprobe();
+    void downloadShaMismatchExitCode2();
+    void downloadProxyErrorNoDirect();
+    void downloadManagerQueueAndStates();
+    void storeDownloadRecords();
 };
 
 void TestCore::normalizesOmniboxInput()
@@ -718,6 +975,953 @@ void TestCore::localStaticServerServes()
 
     server.stop();
     QVERIFY(!server.isRunning());
+}
+
+void TestCore::downloadWindowsAndPieces()
+{
+    const qint64 W = 64 * 1024;
+    const auto one = tb::downloadWindows(100, 4, W);
+    QCOMPARE(one.size(), 1);
+    QCOMPARE(one[0].first, qint64(0));
+    QCOMPARE(one[0].second, qint64(100));
+    const auto cuts = tb::downloadWindows(8 * W, 4, W);
+    QCOMPARE(cuts.size(), 4);
+    QCOMPARE(cuts[0].first, qint64(0));
+    QCOMPARE(cuts[0].second, 2 * W);
+    QCOMPARE(cuts[3].first, 6 * W);
+    QCOMPARE(cuts[3].second, 8 * W);
+    QVERIFY(tb::downloadWindows(8 * W, 16, W) == tb::downloadWindows(8 * W, 8, W));
+    QCOMPARE(tb::downloadPieces(32 * 1024 * 1024, 16, 4 * 1024 * 1024).size(), 8);
+
+    tb::DownloadProbeResult p;
+    p.url = QUrl(QStringLiteral("http://x/blob.bin"));
+    p.filename = QStringLiteral("blob.bin");
+    p.size = 32 * 1024 * 1024;
+    p.ranges = true;
+    QCOMPARE(tb::plannedDownloadStreams(p, 4), 4);
+    QCOMPARE(tb::plannedDownloadStreams(p, 1), 1);
+    QCOMPARE(tb::plannedDownloadStreams(p, 16), 8);
+    p.size = 8 * 1024 * 1024;
+    QCOMPARE(tb::plannedDownloadStreams(p, 4), 2);
+    p.ranges = false;
+    QCOMPARE(tb::plannedDownloadStreams(p, 4), 1);
+    p.ranges = true;
+    p.size = -1;
+    QCOMPARE(tb::plannedDownloadStreams(p, 4), 1);
+}
+
+void TestCore::downloadNames()
+{
+    QCOMPARE(tb::safeDownloadName(QStringLiteral("a<b>c:d\"e|f?g*h")), QStringLiteral("abcdefgh"));
+    QCOMPARE(tb::safeDownloadName(QStringLiteral("a<b>c:d\"e/f\\g|h?i*j")), QStringLiteral("ghij"));
+    QCOMPARE(tb::safeDownloadName(QStringLiteral("   ")), QString());
+    QCOMPARE(tb::safeDownloadName(QStringLiteral("report.pdf")), QStringLiteral("report.pdf"));
+    QCOMPARE(tb::filenameFromDisposition(
+                 QStringLiteral("attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95.bin")),
+             QStringLiteral("测试.bin"));
+    QCOMPARE(tb::filenameFromHeaders(QByteArrayLiteral("attachment; filename=\"../../etc/passwd\""),
+                                     QUrl(QStringLiteral("http://x/blob.bin"))),
+             QStringLiteral("passwd"));
+    QCOMPARE(tb::filenameFromHeaders(QByteArray(),
+                                     QUrl(QStringLiteral("http://x/dir/a%20b.txt"))),
+             QStringLiteral("a b.txt"));
+    QCOMPARE(tb::normalizeSha256(QStringLiteral("sha256:ABC")), QStringLiteral("abc"));
+}
+
+void TestCore::downloadProbeHosts()
+{
+    const QByteArray payload(300000, 'x');
+    auto runProbe = [](FakeHttpServer &srv, tb::DownloadProbeResult *out) {
+        tb::DownloadProber prober;
+        bool done = false;
+        QObject::connect(&prober, &tb::DownloadProber::finished,
+                         [&](const tb::DownloadProbeResult &r) {
+                             *out = r;
+                             done = true;
+                         });
+        prober.start(srv.url(), QNetworkProxy(QNetworkProxy::NoProxy));
+        return waitUntil([&]() { return done; }, 10000);
+    };
+
+    FakeHttpServer cooperative(payload);
+    QVERIFY(cooperative.start());
+    tb::DownloadProbeResult r;
+    QVERIFY(runProbe(cooperative, &r));
+    QCOMPARE(r.size, qint64(payload.size()));
+    QVERIFY(r.ranges);
+    QCOMPARE(r.filename, QStringLiteral("blob.bin"));
+    QVERIFY(r.ok);
+    QCOMPARE(cooperative.requestsOf(QStringLiteral("HEAD")).size(), 1);
+    QCOMPARE(cooperative.requestsOf(QStringLiteral("GET")).size(), 0);
+
+    FakeHttpServer noRanges(payload);
+    noRanges.ranges = false;
+    QVERIFY(noRanges.start());
+    QVERIFY(runProbe(noRanges, &r));
+    QVERIFY(!r.ranges);
+    QCOMPARE(r.size, qint64(payload.size()));
+    QCOMPARE(noRanges.requestsOf(QStringLiteral("GET")),
+             QStringList{QStringLiteral("bytes=0-0")});
+
+    FakeHttpServer headBad(payload);
+    headBad.headStatus = 405;
+    QVERIFY(headBad.start());
+    QVERIFY(runProbe(headBad, &r));
+    QVERIFY(r.ranges);
+    QCOMPARE(r.size, qint64(payload.size()));
+}
+
+void TestCore::spansAndLandingCommit()
+{
+    tb::Spans spans;
+    spans.add(10, 20);
+    spans.add(20, 30);
+    spans.add(0, 5);
+    QCOMPARE(spans.bytes(), qint64(25));
+    QVERIFY(!spans.covers(0, 30));
+    QVERIFY(spans.covers(10, 30));
+    QCOMPARE(spans.endOfRun(0), qint64(5));
+    QCOMPARE(spans.endOfRun(10), qint64(30));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString dest = dir.filePath(QStringLiteral("hole.bin"));
+    {
+        tb::Landing land(dest, 64, QStringLiteral("t"), QStringLiteral("http://x/hole.bin"),
+                         QString());
+        land.start(true);
+        QFile *f = land.openWriter(0);
+        QVERIFY(f);
+        f->write(QByteArray(32, 'a'));
+        f->close();
+        delete f;
+        land.written(0, 32);
+        f = land.openWriter(32);
+        QVERIFY(f);
+        f->write(QByteArray(32, 'b'));
+        f->close();
+        delete f;
+        land.written(40, 64); // 32..40 was never reported, yet the file is the announced size
+        QString fp;
+        QString err;
+        QVERIFY(!land.commit(&fp, &err));
+        QVERIFY(!QFileInfo::exists(dest));
+        land.discard();
+        QVERIFY(!QFileInfo::exists(land.part()));
+    }
+    {
+        const QString gone = dir.filePath(QStringLiteral("gone.bin"));
+        tb::Landing doomed(gone, 4, QStringLiteral("t"), QStringLiteral("http://x/gone.bin"),
+                           QString());
+        doomed.start(true);
+        QFile *f = doomed.openWriter(0);
+        f->write("half");
+        f->close();
+        delete f;
+        doomed.discard();
+        QVERIFY(!QFileInfo::exists(doomed.part()));
+    }
+    {
+        const QString kept = dir.filePath(QStringLiteral("kept.bin"));
+        tb::Landing land(kept, 4, QStringLiteral("t"), QStringLiteral("http://x/kept.bin"),
+                         QString());
+        land.start(true);
+        QFile *f = land.openWriter(0);
+        f->write("full");
+        f->close();
+        delete f;
+        land.written(0, 4);
+        QString fp;
+        QString err;
+        QVERIFY2(land.commit(&fp, &err), qPrintable(err));
+        QCOMPARE(fp, kept);
+        QVERIFY(!QFileInfo::exists(land.part()));
+    }
+    {
+        const QString taken = dir.filePath(QStringLiteral("report.pdf"));
+        QFile t(taken);
+        QVERIFY(t.open(QIODevice::WriteOnly));
+        t.write("mine");
+        t.close();
+        for (int i = 2; i <= 3; ++i) {
+            const QString fresh = tb::downloadFreeName(taken);
+            QCOMPARE(QFileInfo(fresh).fileName(), QStringLiteral("report (%1).pdf").arg(i));
+            QFile f(fresh);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.close();
+        }
+        const QString free = dir.filePath(QStringLiteral("free.pdf"));
+        QCOMPARE(tb::downloadFreeName(free), free);
+    }
+}
+
+void TestCore::landingRecordsAndLocks()
+{
+    QTemporaryDir base;
+    QVERIFY(base.isValid());
+    auto deadRun = [](const QString &destPath, int written, const QString &source, qint64 size,
+                      const QString &tag, const QString &sha) {
+        tb::Landing land(destPath, size, tag, source, sha);
+        land.lock().take();
+        land.start(true);
+        QFile *f = land.openWriter(0);
+        if (f) {
+            f->write(QByteArray(written, 'a'));
+            f->close();
+            delete f;
+        }
+        land.written(0, written);
+        land.persist(true);
+        land.lock().release(false);
+    };
+
+    // A note from an earlier run lets a later one keep writing where the bytes are.
+    {
+        const QString dest = base.filePath(QStringLiteral("a/blob.bin"));
+        deadRun(dest, 24, QStringLiteral("http://x/blob.bin"), 64, QStringLiteral("aaa"),
+                QString());
+        tb::Landing again(dest, 64, QStringLiteral("bbb"), QStringLiteral("http://x/blob.bin"),
+                          QString());
+        QVERIFY(again.adopt());
+        QCOMPARE(again.spans().bytes(), qint64(24));
+        QCOMPARE(again.spans().endOfRun(0), qint64(24));
+        QCOMPARE(QFileInfo(again.part()).fileName(), QStringLiteral("blob.bin.aaa.part"));
+    }
+    // A note from another link is dropped with the part it names.
+    {
+        const QString dest = base.filePath(QStringLiteral("b/blob.bin"));
+        deadRun(dest, 24, QStringLiteral("http://x/other.bin"), 64, QStringLiteral("aaa"),
+                QString());
+        tb::Landing stale(dest, 64, QStringLiteral("bbb"), QStringLiteral("http://x/blob.bin"),
+                          QString());
+        QVERIFY(!stale.adopt());
+        QCOMPARE(stale.spans().bytes(), qint64(0));
+        QVERIFY(!QFileInfo::exists(tb::downloadPartPath(dest, QStringLiteral("aaa"))));
+        QVERIFY(!QFileInfo::exists(tb::downloadRecordPath(dest)));
+    }
+    // Length and digest mismatches are not believed; a matching digest is.
+    {
+        const QString dest = base.filePath(QStringLiteral("c/blob.bin"));
+        deadRun(dest, 24, QStringLiteral("http://x/blob.bin"), 64, QStringLiteral("aaa"),
+                QString());
+        {
+            tb::Landing otherLen(dest, 99, QStringLiteral("b"), QStringLiteral("http://x/blob.bin"),
+                                 QString());
+            QVERIFY(!otherLen.adopt());
+            otherLen.lock().release(false);
+        }
+        deadRun(dest, 24, QStringLiteral("http://x/blob.bin"), 64, QStringLiteral("aaa"),
+                QString(64, 'a'));
+        {
+            tb::Landing wrong(dest, 64, QStringLiteral("c"), QStringLiteral("http://x/blob.bin"),
+                              QString(64, 'b'));
+            QVERIFY(!wrong.adopt());
+            wrong.lock().release(false);
+        }
+        deadRun(dest, 24, QStringLiteral("http://x/blob.bin"), 64, QStringLiteral("aaa"),
+                QString(64, 'a'));
+        {
+            tb::Landing right(dest, 64, QStringLiteral("d"), QStringLiteral("http://x/blob.bin"),
+                              QString(64, 'a'));
+            QVERIFY(right.adopt());
+            right.lock().release(false);
+        }
+    }
+    // A note that reaches past the part is clipped to what is there.
+    {
+        const QString dest = base.filePath(QStringLiteral("d/blob.bin"));
+        deadRun(dest, 24, QStringLiteral("http://x/blob.bin"), 64, QStringLiteral("aaa"),
+                QString());
+        {
+            QFile f(tb::downloadPartPath(dest, QStringLiteral("aaa")));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(QByteArray(16, 'a'));
+            f.close();
+        }
+        tb::Landing again(dest, 64, QStringLiteral("bbb"), QStringLiteral("http://x/blob.bin"),
+                          QString());
+        QVERIFY(again.adopt());
+        QCOMPARE(again.spans().bytes(), qint64(16));
+    }
+    // A second live run may not touch the first one's part.
+    {
+        const QString dest = base.filePath(QStringLiteral("e/blob.bin"));
+        deadRun(dest, 24, QStringLiteral("http://x/blob.bin"), 64, QStringLiteral("aaa"),
+                QString());
+        tb::PartLock held(dest);
+        QVERIFY(held.take());
+        {
+            tb::Landing other(dest, 64, QStringLiteral("bbb"),
+                              QStringLiteral("http://x/blob.bin"), QString());
+            QVERIFY(!other.adopt());
+            QVERIFY(QFileInfo::exists(tb::downloadPartPath(dest, QStringLiteral("aaa"))));
+            QVERIFY(QFileInfo::exists(tb::downloadRecordPath(dest)));
+        }
+        held.release(false);
+    }
+    // Fresh (resumable=false) throws away what an earlier run left.
+    {
+        const QString dest = base.filePath(QStringLiteral("f/blob.bin"));
+        deadRun(dest, 24, QStringLiteral("http://x/blob.bin"), 64, QStringLiteral("aaa"),
+                QString());
+        tb::Landing fresh(dest, 64, QStringLiteral("bbb"), QStringLiteral("http://x/blob.bin"),
+                          QString(), false);
+        QVERIFY(!fresh.adopt());
+        QVERIFY(!QFileInfo::exists(tb::downloadPartPath(dest, QStringLiteral("aaa"))));
+        QVERIFY(!QFileInfo::exists(tb::downloadRecordPath(dest)));
+    }
+    // The note and the claim go when the download lands.
+    {
+        const QString dest = base.filePath(QStringLiteral("g/blob.bin"));
+        tb::Landing land(dest, 4, QStringLiteral("t"), QStringLiteral("http://x/blob.bin"),
+                         QString());
+        QVERIFY(!land.adopt());
+        land.start(true);
+        QFile *f = land.openWriter(0);
+        f->write("full");
+        f->close();
+        delete f;
+        land.written(0, 4);
+        land.persist(true);
+        QVERIFY(QFileInfo::exists(tb::downloadRecordPath(dest)));
+        QVERIFY(QFileInfo::exists(tb::downloadLockPath(dest)));
+        QString fp;
+        QString err;
+        QVERIFY2(land.commit(&fp, &err), qPrintable(err));
+        QCOMPARE(fp, dest);
+        QVERIFY(!QFileInfo::exists(tb::downloadRecordPath(dest)));
+        QVERIFY(!QFileInfo::exists(tb::downloadLockPath(dest)));
+    }
+}
+
+void TestCore::downloadDroppedPieceResumesFromFrontier()
+{
+    const qint64 W = 64 * 1024;
+    const QByteArray payload = patternPayload(512 * 1024);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeHttpServer server(payload);
+    server.dropRanges.insert(2 * W);
+    QVERIFY(server.start());
+
+    tb::SegmentedDownload dl;
+    tb::DownloadOptions o;
+    o.url = server.url();
+    o.destDir = dir.path();
+    o.streams = 4;
+    o.minWindowBytes = W;
+    o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+    dl.setOptions(o);
+    bool done = false, ok = false;
+    QString path, err;
+    int code = -1;
+    QObject::connect(&dl, &tb::SegmentedDownload::finished,
+                     [&](bool o2, const QString &p, const QString &e, int c) {
+                         done = true;
+                         ok = o2;
+                         path = p;
+                         err = e;
+                         code = c;
+                     });
+    dl.start();
+    QVERIFY2(waitUntil([&]() { return done; }, 15000), qPrintable(err));
+    QVERIFY2(ok, qPrintable(err));
+    QCOMPARE(code, 0);
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QCOMPARE(f.readAll(), payload);
+    QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(QStringLiteral("blob.bin.part"))));
+    QVERIFY(!QFileInfo::exists(tb::downloadRecordPath(path)));
+    const QList<qint64> starts = server.rangeStarts();
+    QVERIFY(starts.contains(2 * W));
+    QVERIFY(starts.contains(2 * W + W / 2)); // the retry asked from where the disk got to
+}
+
+void TestCore::downloadServerIgnoresRangeUsedAsSingleStream()
+{
+    const qint64 W = 64 * 1024;
+    const QByteArray payload = patternPayload(int(64 * W)); // 4 MiB
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeHttpServer server(payload);
+    server.ranges = false;
+    QVERIFY(server.start());
+
+    tb::SegmentedDownload dl;
+    tb::DownloadOptions o;
+    o.url = server.url();
+    o.destDir = dir.path();
+    o.streams = 4;
+    o.minWindowBytes = W;
+    o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+    o.probeFirst = false;
+    o.probeResult.url = server.url();
+    o.probeResult.size = payload.size();
+    o.probeResult.ranges = true; // stale: as a cooperative host looks
+    o.probeResult.filename = QStringLiteral("blob.bin");
+    o.probeResult.ok = true;
+    o.probeResult.status = 200;
+    dl.setOptions(o);
+    bool done = false, ok = false;
+    QString path, err;
+    QObject::connect(&dl, &tb::SegmentedDownload::finished,
+                     [&](bool o2, const QString &p, const QString &e, int) {
+                         done = true;
+                         ok = o2;
+                         path = p;
+                         err = e;
+                     });
+    dl.start();
+    QVERIFY2(waitUntil([&]() { return done; }, 15000), qPrintable(err));
+    QVERIFY2(ok, qPrintable(err));
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QCOMPARE(f.readAll(), payload);
+    // The check request itself became the whole-file answer: asked once, from zero.
+    QCOMPARE(server.rangeStarts(), QList<qint64>{0});
+}
+
+void TestCore::downloadPauseResumeAndCancel()
+{
+    const QByteArray payload = patternPayload(2 * 1024 * 1024);
+    const qint64 W = 64 * 1024;
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        FakeHttpServer server(payload);
+        server.flowChunk = 8192;
+        server.flowDelayMs = 4;
+        QVERIFY(server.start());
+        tb::SegmentedDownload dl;
+        tb::DownloadOptions o;
+        o.url = server.url();
+        o.destDir = dir.path();
+        o.streams = 2;
+        o.minWindowBytes = W;
+        o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+        dl.setOptions(o);
+        qint64 lastSeen = 0;
+        bool stopped = false, canceled = true;
+        QObject::connect(&dl, &tb::SegmentedDownload::progress,
+                         [&](qint64 d, qint64, int, qint64) { lastSeen = d; });
+        QObject::connect(&dl, &tb::SegmentedDownload::stopped, [&](bool c) {
+            stopped = true;
+            canceled = c;
+        });
+        dl.start();
+        QVERIFY(waitUntil([&]() { return lastSeen >= 200 * 1024; }, 15000));
+        dl.pause();
+        QVERIFY(waitUntil([&]() { return stopped; }, 15000));
+        QVERIFY(!canceled);
+        const QString target = QDir(dir.path()).filePath(QStringLiteral("blob.bin"));
+        QVERIFY(!QFileInfo::exists(target));
+        QVERIFY(!QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files)
+                     .isEmpty());
+
+        server.flowChunk = 0;
+        server.flowDelayMs = 0;
+        const int before = server.rangeStarts().size();
+        bool done = false, ok = false;
+        QString path, err;
+        QObject::connect(&dl, &tb::SegmentedDownload::finished,
+                         [&](bool o2, const QString &p, const QString &e, int) {
+                             done = true;
+                             ok = o2;
+                             path = p;
+                             err = e;
+                         });
+        dl.resume();
+        QVERIFY2(waitUntil([&]() { return done; }, 15000), qPrintable(err));
+        QVERIFY2(ok, qPrintable(err));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), payload);
+        const QList<qint64> after = server.rangeStarts().mid(before);
+        QVERIFY(!after.isEmpty());
+        QVERIFY(!after.contains(0)); // the resumed download did not ask for byte zero again
+        QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files)
+                    .isEmpty());
+    }
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        FakeHttpServer server(payload);
+        server.flowChunk = 8192;
+        server.flowDelayMs = 4;
+        QVERIFY(server.start());
+        tb::SegmentedDownload dl;
+        tb::DownloadOptions o;
+        o.url = server.url();
+        o.destDir = dir.path();
+        o.streams = 2;
+        o.minWindowBytes = W;
+        o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+        dl.setOptions(o);
+        qint64 lastSeen = 0;
+        bool stopped = false, canceled = false;
+        QObject::connect(&dl, &tb::SegmentedDownload::progress,
+                         [&](qint64 d, qint64, int, qint64) { lastSeen = d; });
+        QObject::connect(&dl, &tb::SegmentedDownload::stopped, [&](bool c) {
+            stopped = true;
+            canceled = c;
+        });
+        dl.start();
+        QVERIFY(waitUntil([&]() { return lastSeen >= 100 * 1024; }, 15000));
+        dl.pause();
+        QVERIFY(waitUntil([&]() { return stopped; }, 15000));
+        QVERIFY(!canceled);
+        stopped = false;
+        dl.cancel();
+        QVERIFY(waitUntil([&]() { return stopped; }, 15000));
+        QVERIFY(canceled);
+        QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(QStringLiteral("blob.bin"))));
+        QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files)
+                    .isEmpty());
+        QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(QStringLiteral("blob.bin.part.json"))));
+    }
+}
+
+void TestCore::downloadDeadProcessResume()
+{
+    const QByteArray payload = patternPayload(2 * 1024 * 1024);
+    const qint64 W = 64 * 1024;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString dest = QDir(dir.path()).filePath(QStringLiteral("blob.bin"));
+    FakeHttpServer server(payload);
+    server.flowChunk = 8192;
+    server.flowDelayMs = 4;
+    QVERIFY(server.start());
+    {
+        tb::SegmentedDownload first;
+        tb::DownloadOptions o;
+        o.url = server.url();
+        o.destDir = dir.path();
+        o.streams = 1;
+        o.minWindowBytes = W;
+        o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+        first.setOptions(o);
+        qint64 lastSeen = 0;
+        bool stopped = false;
+        QObject::connect(&first, &tb::SegmentedDownload::progress,
+                         [&](qint64 d, qint64, int, qint64) { lastSeen = d; });
+        QObject::connect(&first, &tb::SegmentedDownload::stopped,
+                         [&](bool) { stopped = true; });
+        first.start();
+        QVERIFY(waitUntil([&]() { return lastSeen >= 300 * 1024; }, 15000));
+        first.pause();
+        QVERIFY(waitUntil([&]() { return stopped; }, 15000));
+    } // task destroyed = process died: the lock is released, part + note remain
+    QVERIFY(QFileInfo::exists(tb::downloadRecordPath(dest)));
+    bool noteOk = false;
+    const tb::PartRecord note = tb::PartRecord::read(dest, &noteOk);
+    QVERIFY(noteOk);
+    qint64 frontier = 0;
+    for (const auto &sp : note.spans) {
+        if (sp.first > frontier)
+            break;
+        frontier = qMax(frontier, sp.second);
+    }
+    QVERIFY(frontier > 0);
+
+    server.flowChunk = 0;
+    server.flowDelayMs = 0;
+    const int beforeGets = server.requestsOf(QStringLiteral("GET")).size();
+    tb::SegmentedDownload second;
+    tb::DownloadOptions o2;
+    o2.url = server.url();
+    o2.destDir = dir.path();
+    o2.streams = 1;
+    o2.minWindowBytes = W;
+    o2.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+    second.setOptions(o2);
+    bool done = false, ok = false;
+    QString path, err;
+    qint64 resumed = 0;
+    QObject::connect(&second, &tb::SegmentedDownload::resumed,
+                     [&](qint64 b) { resumed = b; });
+    QObject::connect(&second, &tb::SegmentedDownload::finished,
+                     [&](bool o3, const QString &p, const QString &e, int) {
+                         done = true;
+                         ok = o3;
+                         path = p;
+                         err = e;
+                     });
+    second.start();
+    QVERIFY2(waitUntil([&]() { return done; }, 20000), qPrintable(err));
+    QVERIFY2(ok, qPrintable(err));
+    QVERIFY(resumed > 0);
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QCOMPARE(f.readAll(), payload);
+    const QList<qint64> after = server.rangeStarts().mid(beforeGets);
+    QVERIFY(!after.isEmpty());
+    QCOMPARE(after.first(), frontier); // asked from the note's frontier, not zero
+    QVERIFY(!after.contains(0));
+    qint64 fetched = 0;
+    const QStringList gets = server.requestsOf(QStringLiteral("GET")).mid(beforeGets);
+    for (const QString &h : gets) {
+        if (!h.startsWith(QLatin1String("bytes=")))
+            continue;
+        const QString spec = h.mid(6);
+        const qint64 a = spec.section(QLatin1Char('-'), 0, 0).toLongLong();
+        const qint64 b = spec.section(QLatin1Char('-'), 1, 1).toLongLong();
+        fetched += b - a + 1;
+    }
+    QVERIFY(fetched < payload.size());
+    QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files).isEmpty());
+}
+
+void TestCore::downloadStallRetiresAndHealthyGrows()
+{
+    const qint64 W = 64 * 1024;
+    {
+        const QByteArray payload = patternPayload(2 * 1024 * 1024);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        FakeHttpServer server(payload);
+        server.dropRanges = {128 * 1024, 384 * 1024, 640 * 1024};
+        server.flowChunk = 32768;
+        server.flowDelayMs = 5;
+        QVERIFY(server.start());
+        tb::SegmentedDownload dl;
+        tb::DownloadOptions o;
+        o.url = server.url();
+        o.destDir = dir.path();
+        o.streams = 4;
+        o.minWindowBytes = W;
+        o.adaptIntervalMs = 50;
+        o.adaptSettleMs = 100;
+        o.pollMs = 10;
+        o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+        dl.setOptions(o);
+        bool done = false, ok = false;
+        QString path, err;
+        QObject::connect(&dl, &tb::SegmentedDownload::finished,
+                         [&](bool o2, const QString &p, const QString &e, int) {
+                             done = true;
+                             ok = o2;
+                             path = p;
+                             err = e;
+                         });
+        dl.start();
+        QVERIFY2(waitUntil([&]() { return done; }, 20000), qPrintable(err));
+        QVERIFY2(ok, qPrintable(err));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), payload);
+        QVERIFY(dl.stats().stalls > 0);
+        QVERIFY(dl.stats().retirements >= 1);
+        QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files)
+                    .isEmpty());
+    }
+    {
+        const QByteArray payload = patternPayload(8 * 1024 * 1024);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        FakeHttpServer server(payload);
+        server.flowChunk = 65536;
+        server.flowDelayMs = 20;
+        QVERIFY(server.start());
+        tb::SegmentedDownload dl;
+        tb::DownloadOptions o;
+        o.url = server.url();
+        o.destDir = dir.path();
+        o.streams = 4;
+        o.minWindowBytes = W;
+        o.adaptIntervalMs = 50;
+        o.adaptSettleMs = 100;
+        o.pollMs = 10;
+        o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+        dl.setOptions(o);
+        bool done = false, ok = false;
+        QString path, err;
+        QObject::connect(&dl, &tb::SegmentedDownload::finished,
+                         [&](bool o2, const QString &p, const QString &e, int) {
+                             done = true;
+                             ok = o2;
+                             path = p;
+                             err = e;
+                         });
+        dl.start();
+        QVERIFY2(waitUntil([&]() { return done; }, 30000), qPrintable(err));
+        QVERIFY2(ok, qPrintable(err));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), payload);
+        QVERIFY(dl.stats().additions >= 1);
+        QVERIFY(dl.stats().peakStreams > 2);
+        QCOMPARE(dl.stats().retirements, 0);
+    }
+}
+
+void TestCore::downloadPauseBeforeStart()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeHttpServer server(QByteArray(2 * 64 * 1024, 'q'));
+    QVERIFY(server.start());
+    tb::SegmentedDownload dl;
+    tb::DownloadOptions o;
+    o.url = server.url();
+    o.destDir = dir.path();
+    o.streams = 1;
+    o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+    dl.setOptions(o);
+    bool stopped = false;
+    QObject::connect(&dl, &tb::SegmentedDownload::stopped, [&](bool) { stopped = true; });
+    dl.pause();
+    dl.start();
+    QVERIFY(stopped);
+    QVERIFY(dl.isPaused());
+    QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(QStringLiteral("blob.bin"))));
+    QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files).isEmpty());
+    QCOMPARE(server.requestsOf(QStringLiteral("GET")).size(), 0);
+    QCOMPARE(server.requestsOf(QStringLiteral("HEAD")).size(), 0);
+}
+
+void TestCore::downloadRefusedRangeReprobe()
+{
+    const qint64 W = 64 * 1024;
+    const QByteArray payload = patternPayload(int(64 * W));
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeHttpServer server(payload);
+    server.refuseRanges = true;
+    QVERIFY(server.start());
+    tb::SegmentedDownload dl;
+    tb::DownloadOptions o;
+    o.url = server.url();
+    o.destDir = dir.path();
+    o.streams = 4;
+    o.minWindowBytes = W;
+    o.retryWaitMs = 20;
+    o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+    dl.setOptions(o);
+    bool done = false, ok = true;
+    QString path, err;
+    int code = 0;
+    QObject::connect(&dl, &tb::SegmentedDownload::finished,
+                     [&](bool o2, const QString &p, const QString &e, int c) {
+                         done = true;
+                         ok = o2;
+                         path = p;
+                         err = e;
+                         code = c;
+                     });
+    dl.start();
+    QVERIFY2(waitUntil([&]() { return done; }, 15000), qPrintable(err));
+    QVERIFY(!ok);
+    QCOMPARE(code, 1);
+    QCOMPARE(server.requestsOf(QStringLiteral("HEAD")).size(), 2); // probe, then one re-probe
+    QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(QStringLiteral("blob.bin"))));
+    QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files).isEmpty());
+}
+
+void TestCore::downloadShaMismatchExitCode2()
+{
+    const QByteArray payload = patternPayload(1024 * 1024);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeHttpServer server(payload);
+    QVERIFY(server.start());
+    tb::SegmentedDownload dl;
+    tb::DownloadOptions o;
+    o.url = server.url();
+    o.destDir = dir.path();
+    o.streams = 2;
+    o.minWindowBytes = 64 * 1024;
+    o.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+    o.expectedSha256 = QString(64, '0');
+    dl.setOptions(o);
+    bool done = false, ok = true;
+    QString path, err;
+    int code = 0;
+    QObject::connect(&dl, &tb::SegmentedDownload::finished,
+                     [&](bool o2, const QString &p, const QString &e, int c) {
+                         done = true;
+                         ok = o2;
+                         path = p;
+                         err = e;
+                         code = c;
+                     });
+    dl.start();
+    QVERIFY2(waitUntil([&]() { return done; }, 15000), qPrintable(err));
+    QVERIFY(!ok);
+    QCOMPARE(code, 2);
+    QVERIFY(QFileInfo::exists(path)); // the file is kept; the verdict is the exit code
+    QCOMPARE(path, QDir(dir.path()).filePath(QStringLiteral("blob.bin")));
+    QVERIFY(dl.sha256Hex() != QString(64, '0'));
+    bool sawFailed = false;
+    const QJsonArray events = dl.events();
+    for (const QJsonValue &v : events) {
+        const QJsonObject ev = v.toObject();
+        if (ev.value(QStringLiteral("kind")).toString() == QLatin1String("failed")
+            && ev.value(QStringLiteral("error")).toString() == QLatin1String("sha256 mismatch"))
+            sawFailed = true;
+    }
+    QVERIFY(sawFailed);
+}
+
+void TestCore::downloadProxyErrorNoDirect()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    tb::SegmentedDownload dl;
+    tb::DownloadOptions o;
+    o.url = QUrl(QStringLiteral("http://probe.invalid/blob.bin"));
+    o.destDir = dir.path();
+    o.streams = 2;
+    o.proxy = QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), 9);
+    dl.setOptions(o);
+    bool done = false, ok = true;
+    QString path, err;
+    int code = 0;
+    QObject::connect(&dl, &tb::SegmentedDownload::finished,
+                     [&](bool o2, const QString &p, const QString &e, int c) {
+                         done = true;
+                         ok = o2;
+                         path = p;
+                         err = e;
+                         code = c;
+                     });
+    dl.start();
+    QVERIFY2(waitUntil([&]() { return done; }, 15000), qPrintable(err));
+    QVERIFY(!ok);
+    QCOMPARE(code, 1);
+    QVERIFY(!QFileInfo::exists(QDir(dir.path()).filePath(QStringLiteral("blob.bin"))));
+    QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files).isEmpty());
+}
+
+void TestCore::downloadManagerQueueAndStates()
+{
+    const QByteArray payload = patternPayload(2 * 1024 * 1024);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeHttpServer server(payload);
+    server.flowChunk = 16384;
+    server.flowDelayMs = 4;
+    QVERIFY(server.start());
+    tb::DownloadManager manager;
+    manager.setConcurrency(1);
+    QVector<QJsonObject> events;
+    QObject::connect(&manager, &tb::DownloadManager::taskEvent,
+                     [&](const QJsonObject &ev) { events.append(ev); });
+    auto req = [&](const QString &name) {
+        tb::DownloadRequest r;
+        r.key = QDir(dir.path()).filePath(name);
+        r.url = server.url();
+        r.targetPath = r.key;
+        r.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+        return r;
+    };
+    auto hasDone = [&](const QString &key) {
+        for (const QJsonObject &e : events) {
+            if (e.value(QStringLiteral("kind")).toString() == QLatin1String("done")
+                && e.value(QStringLiteral("key")).toString() == key)
+                return true;
+        }
+        return false;
+    };
+    const tb::DownloadRequest ra = req(QStringLiteral("a.bin"));
+    const tb::DownloadRequest rb = req(QStringLiteral("b.bin"));
+    manager.enqueue(ra, 2);
+    manager.enqueue(rb, 2);
+    QVERIFY(waitUntil([&]() { return hasDone(ra.key) && hasDone(rb.key); }, 30000));
+    int idxDoneA = -1;
+    int idxActiveB = -1;
+    for (int i = 0; i < events.size(); ++i) {
+        const QJsonObject &e = events.at(i);
+        if (e.value(QStringLiteral("kind")).toString() == QLatin1String("done")
+            && e.value(QStringLiteral("key")).toString() == ra.key)
+            idxDoneA = i;
+        if (idxActiveB < 0
+            && e.value(QStringLiteral("kind")).toString() == QLatin1String("download-progress")
+            && e.value(QStringLiteral("key")).toString() == rb.key
+            && e.value(QStringLiteral("state")).toString() == QLatin1String("active"))
+            idxActiveB = i;
+    }
+    QVERIFY(idxDoneA >= 0);
+    QVERIFY(idxActiveB > idxDoneA); // concurrency 1: b waits for a
+    QVERIFY(QFileInfo::exists(ra.key) && QFileInfo::exists(rb.key));
+
+    const tb::DownloadRequest rc = req(QStringLiteral("c.bin"));
+    manager.enqueue(rc, 2);
+    QVERIFY(waitUntil([&]() {
+        for (const QJsonObject &e : events) {
+            if (e.value(QStringLiteral("kind")).toString() == QLatin1String("download-progress")
+                && e.value(QStringLiteral("key")).toString() == rc.key
+                && e.value(QStringLiteral("state")).toString() == QLatin1String("active")
+                && e.value(QStringLiteral("received")).toDouble() >= 100 * 1024)
+                return true;
+        }
+        return false;
+    }, 15000));
+    manager.pause(rc.key);
+    QVERIFY(waitUntil([&]() { return manager.stateOf(rc.key) == QLatin1String("paused"); }, 15000));
+    QVERIFY(!QFileInfo::exists(rc.key));
+    manager.resume(rc.key);
+    QVERIFY(waitUntil([&]() { return hasDone(rc.key); }, 30000));
+    QFile fc(rc.key);
+    QVERIFY(fc.open(QIODevice::ReadOnly));
+    QCOMPARE(fc.readAll(), payload);
+
+    const tb::DownloadRequest rd = req(QStringLiteral("d.bin"));
+    manager.enqueue(rd, 2);
+    QVERIFY(waitUntil([&]() {
+        for (const QJsonObject &e : events) {
+            if (e.value(QStringLiteral("kind")).toString() == QLatin1String("download-progress")
+                && e.value(QStringLiteral("key")).toString() == rd.key
+                && e.value(QStringLiteral("state")).toString() == QLatin1String("active"))
+                return true;
+        }
+        return false;
+    }, 15000));
+    manager.cancel(rd.key);
+    QVERIFY(waitUntil([&]() { return manager.stateOf(rd.key) == QLatin1String("canceled"); }, 15000));
+    QVERIFY(!QFileInfo::exists(rd.key));
+    QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files).isEmpty());
+}
+
+void TestCore::storeDownloadRecords()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    BrowserStore store;
+    QString err;
+    QVERIFY2(store.open(dir.filePath(QStringLiteral("browser.db")), &err), qPrintable(err));
+    store.recordDownload(QStringLiteral("http://x/a.bin"), QStringLiteral("C:/out/a.bin"), 1000,
+                         300, QStringLiteral("active"), QStringLiteral("segmented"));
+    store.recordDownload(QStringLiteral("http://x/a.bin"), QStringLiteral("C:/out/a.bin"), 1000,
+                         500, QStringLiteral("paused"), QStringLiteral("segmented"));
+    store.recordDownload(QStringLiteral("http://x/a.bin"), QStringLiteral("C:/out/a.bin"), 1000,
+                         1000, QStringLiteral("done"), QStringLiteral("segmented"), QString(),
+                         12345);
+    store.recordDownload(QStringLiteral("http://x/b.bin"), QStringLiteral("C:/out/b.bin"), 2000,
+                         100, QStringLiteral("active"), QStringLiteral("segmented"));
+    auto rows = store.downloads();
+    QCOMPARE(rows.size(), 2);
+    bool foundA = false;
+    for (const QVariantMap &r : rows) {
+        if (r.value(QStringLiteral("targetPath")).toString() == QLatin1String("C:/out/a.bin")) {
+            foundA = true;
+            QCOMPARE(r.value(QStringLiteral("state")).toString(), QStringLiteral("done"));
+            QCOMPARE(r.value(QStringLiteral("received")).toLongLong(), qint64(1000));
+            QCOMPARE(r.value(QStringLiteral("finishedAt")).toLongLong(), qint64(12345));
+        }
+    }
+    QVERIFY(foundA);
+    store.markUnfinishedDownloadsPaused();
+    rows = store.downloads();
+    for (const QVariantMap &r : rows) {
+        if (r.value(QStringLiteral("targetPath")).toString() == QLatin1String("C:/out/b.bin"))
+            QCOMPARE(r.value(QStringLiteral("state")).toString(), QStringLiteral("paused"));
+    }
+    store.clearDownloads();
+    rows = store.downloads();
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows[0].value(QStringLiteral("targetPath")).toString(), QStringLiteral("C:/out/b.bin"));
+    store.close();
 }
 
 QTEST_MAIN(TestCore)

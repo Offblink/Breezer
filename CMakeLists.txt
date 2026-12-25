@@ -36,8 +36,14 @@ set(APP_SOURCES
     src/core/route/LocalStaticServer.cpp
     src/core/route/ProxyConfig.h
     src/core/route/ProxyConfig.cpp
-    src/core/download/SimpleDownload.h
-    src/core/download/SimpleDownload.cpp
+    src/core/download/DownloadProbe.h
+    src/core/download/DownloadProbe.cpp
+    src/core/download/DownloadLanding.h
+    src/core/download/DownloadLanding.cpp
+    src/core/download/DownloadEngine.h
+    src/core/download/DownloadEngine.cpp
+    src/core/download/DownloadManager.h
+    src/core/download/DownloadManager.cpp
     src/engine/BrowserEngine.h
     src/engine/WebView2Engine.h
     src/engine/WebView2Engine.cpp
@@ -97,6 +103,10 @@ if(BUILD_TESTING)
         src/core/route/RouteHandler.h src/core/route/RouteHandler.cpp
         src/core/route/LocalStaticServer.h src/core/route/LocalStaticServer.cpp
         src/core/route/ProxyConfig.h src/core/route/ProxyConfig.cpp
+        src/core/download/DownloadProbe.h src/core/download/DownloadProbe.cpp
+        src/core/download/DownloadLanding.h src/core/download/DownloadLanding.cpp
+        src/core/download/DownloadEngine.h src/core/download/DownloadEngine.cpp
+        src/core/download/DownloadManager.h src/core/download/DownloadManager.cpp
     )
     target_include_directories(TenderBrowserTests PRIVATE src)
     target_compile_definitions(TenderBrowserTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)

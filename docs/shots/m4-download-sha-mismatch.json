@@ -1,0 +1,227 @@
+{
+    "error": "sha256 mismatch",
+    "events": [
+        {
+            "dir": "C:/tmp/scratch/m3-m4/dl_final2",
+            "file": "big.bin",
+            "kind": "probe",
+            "ranges": true,
+            "requested": "http://127.0.0.1:8791/big.bin",
+            "size": 125829120,
+            "status": 200,
+            "streams": 2,
+            "t": 1798187865378,
+            "url": "http://127.0.0.1:8791/big.bin"
+        },
+        {
+            "done": 0,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187865412,
+            "total": 125829120
+        },
+        {
+            "done": 40880,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187865541,
+            "total": 125829120
+        },
+        {
+            "done": 7792628,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187865601,
+            "total": 125829120
+        },
+        {
+            "done": 16834432,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187865661,
+            "total": 125829120
+        },
+        {
+            "done": 23196348,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187865720,
+            "total": 125829120
+        },
+        {
+            "done": 28645908,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187865784,
+            "total": 125829120
+        },
+        {
+            "done": 32787160,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187865846,
+            "total": 125829120
+        },
+        {
+            "done": 40830880,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187865905,
+            "total": 125829120
+        },
+        {
+            "done": 47185920,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187865969,
+            "total": 125829120
+        },
+        {
+            "done": 51898884,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866031,
+            "total": 125829120
+        },
+        {
+            "done": 57666856,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866091,
+            "total": 125829120
+        },
+        {
+            "done": 62914560,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866163,
+            "total": 125829120
+        },
+        {
+            "done": 68203356,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866224,
+            "total": 125829120
+        },
+        {
+            "done": 73957220,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866284,
+            "total": 125829120
+        },
+        {
+            "done": 78904540,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866344,
+            "total": 125829120
+        },
+        {
+            "done": 85811312,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866402,
+            "total": 125829120
+        },
+        {
+            "done": 85811312,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187866415,
+            "total": 125829120
+        },
+        {
+            "done": 96224220,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187866475,
+            "total": 125829120
+        },
+        {
+            "done": 103543812,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866536,
+            "total": 125829120
+        },
+        {
+            "done": 108620252,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866596,
+            "total": 125829120
+        },
+        {
+            "done": 113169484,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866656,
+            "total": 125829120
+        },
+        {
+            "done": 118525948,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187866717,
+            "total": 125829120
+        },
+        {
+            "actual": "55dbdf260733731b35d21cb70a18a31a62d439cfea77cb4bf59987dd926e99dc",
+            "bytes": 125829120,
+            "error": "sha256 mismatch",
+            "expected": "0000000000000000000000000000000000000000000000000000000000000000",
+            "file": "C:/tmp/scratch/m3-m4/dl_final2/big.bin",
+            "kind": "failed",
+            "t": 1798187868641
+        }
+    ],
+    "exitCode": 2,
+    "expectedSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "ok": false,
+    "outDir": "C:/tmp/scratch/m3-m4/dl_final2",
+    "path": "C:/tmp/scratch/m3-m4/dl_final2/big.bin",
+    "probe": {
+        "contentType": "application/octet-stream",
+        "file": "big.bin",
+        "ok": true,
+        "ranges": true,
+        "size": 125829120,
+        "status": 200,
+        "url": "http://127.0.0.1:8791/big.bin"
+    },
+    "sha256": "55dbdf260733731b35d21cb70a18a31a62d439cfea77cb4bf59987dd926e99dc",
+    "stats": {
+        "additions": 1,
+        "peakStreams": 2,
+        "retirements": 0,
+        "stalls": 0
+    },
+    "streams": 2,
+    "target": "C:/tmp/scratch/m3-m4/dl_final2/big.bin",
+    "timestamp": "2026-12-25T16:37:48",
+    "url": "http://127.0.0.1:8791/big.bin"
+}

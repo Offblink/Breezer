@@ -150,17 +150,26 @@ Item {
                 Text {
                     width: parent.width
                     text: {
-                        if (modelData.state === "done") {
-                            var size = modelData.received || 0
-                            return "已完成 · " + formatSize(size)
-                        }
-                        if (modelData.state === "failed")
-                            return "失败" + (modelData.error && modelData.error.length > 0 ? " · " + modelData.error : "")
                         var total = modelData.total || 0
                         var recv = modelData.received || 0
-                        if (total > 0)
-                            return "正在下载 · " + formatSize(recv) + " / " + formatSize(total)
-                        return "正在下载" + (recv > 0 ? " · " + formatSize(recv) : "")
+                        if (modelData.state === "done")
+                            return "已完成 · " + formatSize(recv)
+                        if (modelData.state === "failed")
+                            return "失败" + (modelData.error && modelData.error.length > 0 ? " · " + modelData.error : "")
+                        if (modelData.state === "canceled")
+                            return "已取消"
+                        if (modelData.state === "paused")
+                            return "已暂停 · 已保存 " + formatSize(recv)
+                                + (total > 0 ? " / " + formatSize(total) : "") + "（可续传）"
+                        if (modelData.state === "queued")
+                            return "排队中…" + (recv > 0 ? " · 已保存 " + formatSize(recv) : "")
+                        var line = "正在下载 · " + formatSize(recv)
+                            + (total > 0 ? " / " + formatSize(total) : "")
+                        if (modelData.speed > 0)
+                            line += " · " + formatSize(modelData.speed) + "/s"
+                        if (modelData.streams > 0)
+                            line += " · " + modelData.streams + " 流"
+                        return line
                     }
                     color: modelData.state === "failed" ? Expressive.error : Expressive.contentVariant
                     font.family: Expressive.fontFamily
@@ -169,7 +178,8 @@ Item {
                 }
 
                 Rectangle {
-                    visible: modelData.state === "active"
+                    visible: modelData.state === "active" || modelData.state === "queued"
+                        || modelData.state === "paused"
                     width: parent.width
                     height: 4
                     radius: Expressive.shapeFull
@@ -185,7 +195,7 @@ Item {
                         }
                         height: parent.height
                         radius: Expressive.shapeFull
-                        color: Expressive.primary
+                        color: modelData.state === "paused" ? Expressive.outline : Expressive.primary
                     }
                 }
             }
@@ -197,6 +207,31 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
 
+                ActionButton {
+                    visible: modelData.state === "active" || modelData.state === "queued"
+                    text: "暂停"
+                    glyph: "\uE769"
+                    onClicked: browser.pauseDownload(modelData.key)
+                }
+                ActionButton {
+                    visible: modelData.state === "paused"
+                    text: "继续"
+                    glyph: "\uE768"
+                    onClicked: browser.resumeDownload(modelData.key)
+                }
+                ActionButton {
+                    visible: modelData.state === "failed" || modelData.state === "canceled"
+                    text: "重试"
+                    glyph: "\uE72C"
+                    onClicked: browser.retryDownload(modelData.key)
+                }
+                ActionButton {
+                    visible: modelData.state === "active" || modelData.state === "queued"
+                        || modelData.state === "paused"
+                    text: "取消"
+                    glyph: "\uE711"
+                    onClicked: browser.cancelDownload(modelData.key)
+                }
                 ActionButton {
                     visible: modelData.state === "done" || modelData.state === "failed"
                     text: "打开所在文件夹"

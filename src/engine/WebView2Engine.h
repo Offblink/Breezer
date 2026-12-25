@@ -55,6 +55,9 @@ public:
     // Destination directory for intercepted downloads. Empty = do not
     // intercept (WebView2 native download behaviour).
     void setDownloadDir(const QString &dir);
+    // M4: whether http(s) downloads go through the segmented engine and how
+    // many streams tasks may use. Disabling falls back to the native downloader.
+    void setDownloadConfig(bool segmentedEnabled, int streams);
     // Called for accelerator keys while the page has focus; return true to
     // mark the key as handled by the shell.
     void setAcceleratorHandler(std::function<bool(int virtualKey, int modifiers)> handler);

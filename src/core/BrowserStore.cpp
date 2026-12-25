@@ -61,7 +61,19 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
                        "origin TEXT NOT NULL,"
                        "kind INTEGER NOT NULL,"
                        "decision INTEGER NOT NULL,"
-                       "PRIMARY KEY(origin, kind))")
+                       "PRIMARY KEY(origin, kind))"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS downloads("
+                       "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                       "url TEXT NOT NULL,"
+                       "target_path TEXT NOT NULL,"
+                       "total INTEGER NOT NULL DEFAULT 0,"
+                       "received INTEGER NOT NULL DEFAULT 0,"
+                       "state TEXT NOT NULL,"
+                       "engine TEXT NOT NULL,"
+                       "error TEXT NOT NULL DEFAULT '',"
+                       "created_at INTEGER NOT NULL,"
+                       "finished_at INTEGER NOT NULL DEFAULT 0)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_downloads_target ON downloads(target_path)")
     };
     for (const QString &sql : schema) {
         if (!q.exec(sql)) {
@@ -334,4 +346,101 @@ void BrowserStore::setPermissionDecision(const QString &origin, int kind, int de
     q.addBindValue(kind);
     q.addBindValue(decision);
     q.exec();
+}
+
+qint64 BrowserStore::recordDownload(const QString &url, const QString &targetPath, qint64 total,
+                                    qint64 received, const QString &state, const QString &engine,
+                                    const QString &error, qint64 finishedAt)
+{
+    if (!m_open || targetPath.isEmpty())
+        return 0;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return 0;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString safeError = error.isNull() ? QStringLiteral("") : error;
+    QSqlQuery find(db);
+    find.prepare(QStringLiteral("SELECT id FROM downloads WHERE target_path = ? "
+                                "ORDER BY id DESC LIMIT 1"));
+    find.addBindValue(targetPath);
+    if (find.exec() && find.next()) {
+        const qint64 id = find.value(0).toLongLong();
+        QSqlQuery up(db);
+        up.prepare(QStringLiteral("UPDATE downloads SET url = ?, total = ?, received = ?, "
+                                  "state = ?, engine = ?, error = ?, finished_at = ? WHERE id = ?"));
+        up.addBindValue(url);
+        up.addBindValue(total);
+        up.addBindValue(received);
+        up.addBindValue(state);
+        up.addBindValue(engine);
+        up.addBindValue(safeError);
+        up.addBindValue(finishedAt);
+        up.addBindValue(id);
+        up.exec();
+        return id;
+    }
+    QSqlQuery ins(db);
+    ins.prepare(QStringLiteral("INSERT INTO downloads(url, target_path, total, received, state, "
+                               "engine, error, created_at, finished_at) VALUES(?,?,?,?,?,?,?,?,?)"));
+    ins.addBindValue(url);
+    ins.addBindValue(targetPath);
+    ins.addBindValue(total);
+    ins.addBindValue(received);
+    ins.addBindValue(state);
+    ins.addBindValue(engine);
+    ins.addBindValue(safeError);
+    ins.addBindValue(now);
+    ins.addBindValue(finishedAt);
+    if (!ins.exec())
+        return 0;
+    return ins.lastInsertId().toLongLong();
+}
+
+QVector<QVariantMap> BrowserStore::downloads() const
+{
+    QVector<QVariantMap> out;
+    if (!m_open)
+        return out;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    if (!q.exec(QStringLiteral("SELECT id, url, target_path, total, received, state, engine, "
+                               "error, created_at, finished_at FROM downloads "
+                               "ORDER BY id DESC LIMIT 200")))
+        return out;
+    while (q.next()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), q.value(0).toLongLong());
+        m.insert(QStringLiteral("url"), q.value(1).toString());
+        const QString target = q.value(2).toString();
+        m.insert(QStringLiteral("targetPath"), target);
+        m.insert(QStringLiteral("path"), target);
+        m.insert(QStringLiteral("total"), q.value(3).toLongLong());
+        m.insert(QStringLiteral("received"), q.value(4).toLongLong());
+        m.insert(QStringLiteral("state"), q.value(5).toString());
+        m.insert(QStringLiteral("engine"), q.value(6).toString());
+        m.insert(QStringLiteral("error"), q.value(7).toString());
+        m.insert(QStringLiteral("createdAt"), q.value(8).toLongLong());
+        m.insert(QStringLiteral("finishedAt"), q.value(9).toLongLong());
+        out.append(m);
+    }
+    return out;
+}
+
+void BrowserStore::markUnfinishedDownloadsPaused()
+{
+    if (!m_open)
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.exec(QStringLiteral("UPDATE downloads SET state = 'paused' "
+                          "WHERE state IN ('active', 'probing', 'queued')"));
+}
+
+void BrowserStore::clearDownloads()
+{
+    if (!m_open)
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.exec(QStringLiteral("DELETE FROM downloads WHERE state IN ('done', 'failed', 'canceled')"));
 }

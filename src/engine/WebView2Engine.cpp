@@ -1,6 +1,7 @@
 #include "engine/WebView2Engine.h"
 
-#include "core/download/SimpleDownload.h"
+#include "core/download/DownloadEngine.h"
+#include "core/download/DownloadProbe.h"
 #include "core/NavigationRules.h"
 #include "core/ProbeParse.h"
 #include "core/route/ProxyConfig.h"
@@ -261,7 +262,9 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
     bool downloadEnabled = false;
     QString downloadDir;
     QJsonArray downloadEvents;
-    QList<QPointer<SimpleDownload>> customDownloads;
+    bool segmentedEnabled = true;
+    int downloadStreams = 4;
+    QList<QPointer<tb::DownloadProber>> probers;
     int nativePending = 0;
 
     // M2: suspend (hidden background tabs), find, permissions, audio state.
@@ -324,8 +327,8 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
             return;
         if (playingAudio || nativePending > 0)
             return;
-        for (const auto &dl : customDownloads) {
-            if (dl && dl->isRunning())
+        for (const auto &p : probers) {
+            if (p && p->isRunning())
                 return;
         }
         ComPtr<ICoreWebView2_3> w3;
@@ -392,7 +395,15 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
     void emitHit(const QString &url, const QString &ruleId, const QString &action,
                  const QString &scope);
     void onDownloadStarting(ICoreWebView2DownloadStartingEventArgs *args);
-    void startCustomDownload(const QUrl &url, const QString &target, const QString &cookieHeader);
+    void finishDownloadStarting(ComPtr<ICoreWebView2DownloadStartingEventArgs> args,
+                                ComPtr<ICoreWebView2DownloadOperation> op,
+                                ComPtr<ICoreWebView2Deferral> deferral, const QUrl &url,
+                                const QString &uri, const QString &suggested, const QString &mime,
+                                const QString &cookieHeader, const QString &referer,
+                                const tb::DownloadProbeResult &probe);
+    void startNativeDownload(ICoreWebView2DownloadStartingEventArgs *args,
+                             ICoreWebView2DownloadOperation *opPtr, const QString &target,
+                             const QString &uri);
     QString uniqueTarget(const QString &fileName) const;
 };
 
@@ -1059,65 +1070,9 @@ QString WebView2Engine::Impl::uniqueTarget(const QString &fileName) const
     return candidate;
 }
 
-void WebView2Engine::Impl::startCustomDownload(const QUrl &url, const QString &target,
-                                               const QString &cookieHeader)
-{
-    auto self = shared_from_this();
-    auto *dl = new SimpleDownload(q);
-    dl->setUserAgent(userAgent);
-    dl->setProxy(proxySettings.proxyForUrl(url));
-    QString referer;
-    if (webview) {
-        LPWSTR src = nullptr;
-        if (SUCCEEDED(webview->get_Source(&src)) && src)
-            referer = takeCoString(src);
-    }
-    QJsonObject startEv;
-    startEv.insert(QStringLiteral("kind"), QStringLiteral("custom-start"));
-    startEv.insert(QStringLiteral("key"), target);
-    startEv.insert(QStringLiteral("url"), url.toString());
-    startEv.insert(QStringLiteral("target"), target);
-    startEv.insert(QStringLiteral("cookiesPresent"), !cookieHeader.isEmpty());
-    emitDownload(startEv);
-    customDownloads.append(dl);
-    QObject::connect(dl, &SimpleDownload::progress, q,
-                     [self, target](qint64 received, qint64 total) {
-                         QJsonObject ev;
-                         ev.insert(QStringLiteral("kind"), QStringLiteral("download-progress"));
-                         ev.insert(QStringLiteral("key"), target);
-                         ev.insert(QStringLiteral("via"), QStringLiteral("segmented-probe"));
-                         ev.insert(QStringLiteral("received"), double(received));
-                         ev.insert(QStringLiteral("total"), double(total));
-                         self->emitDownload(ev);
-                     });
-    QObject::connect(dl, &SimpleDownload::finished, q,
-                     [self, dl, url, target](bool ok, const QString &path, const QString &error,
-                                             int exitCode) {
-                         QJsonObject ev;
-                         ev.insert(QStringLiteral("kind"),
-                                   ok ? QStringLiteral("done") : QStringLiteral("failed"));
-                         ev.insert(QStringLiteral("key"), target);
-                         ev.insert(QStringLiteral("via"), QStringLiteral("segmented-probe"));
-                         ev.insert(QStringLiteral("url"), url.toString());
-                         ev.insert(QStringLiteral("path"), path);
-                         ev.insert(QStringLiteral("size"),
-                                   QFileInfo::exists(path) ? QFileInfo(path).size() : 0);
-                         ev.insert(QStringLiteral("sha256"), sha256OfFile(path));
-                         ev.insert(QStringLiteral("shaMatch"), dl->shaMatches());
-                         ev.insert(QStringLiteral("exitCode"), exitCode);
-                         if (!error.isEmpty())
-                             ev.insert(QStringLiteral("error"), error);
-                         self->downloadEvents.append(ev);
-                         if (self->q)
-                             emit self->q->downloadEvent(ev);
-                         dl->deleteLater();
-                     });
-    dl->start(url, target, cookieHeader, referer, QString());
-}
-
 void WebView2Engine::Impl::onDownloadStarting(ICoreWebView2DownloadStartingEventArgs *args)
 {
-    if (!args)
+    if (!args || !downloadEnabled)
         return;
     ComPtr<ICoreWebView2DownloadOperation> op;
     args->get_DownloadOperation(&op);
@@ -1141,8 +1096,126 @@ void WebView2Engine::Impl::onDownloadStarting(ICoreWebView2DownloadStartingEvent
     if (suggested.isEmpty())
         suggested = QUrl::fromPercentEncoding(u.fileName().toUtf8());
     suggested = sanitizeFileName(suggested);
-    const QString target = uniqueTarget(suggested);
     const bool replayable = (u.scheme() == QLatin1String("http") || u.scheme() == QLatin1String("https"));
+
+    auto nativeImmediate = [this, args, op, &uri, &suggested, &mime]() {
+        const QString target = uniqueTarget(suggested);
+        QJsonObject ev;
+        ev.insert(QStringLiteral("kind"), QStringLiteral("download-starting"));
+        ev.insert(QStringLiteral("key"), target);
+        ev.insert(QStringLiteral("uri"), uri);
+        ev.insert(QStringLiteral("url"), uri);
+        ev.insert(QStringLiteral("suggested"), suggested);
+        ev.insert(QStringLiteral("name"), suggested);
+        ev.insert(QStringLiteral("mime"), mime);
+        ev.insert(QStringLiteral("target"), target);
+        ev.insert(QStringLiteral("engine"), QStringLiteral("native"));
+        emitDownload(ev);
+        startNativeDownload(args, op.Get(), target, uri);
+    };
+
+    if (!replayable || !segmentedEnabled) {
+        // blob: / data: etc, or segmented downloads disabled: WebView2's
+        // native downloader, written to a .part path then renamed on completion.
+        nativeImmediate();
+        return;
+    }
+
+    // http(s): decide segmented vs native only after probing the server, so
+    // the download is neither cancelled needlessly nor replayed into a login
+    // page / 403 / probe failure.
+    ComPtr<ICoreWebView2Deferral> deferral;
+    if (FAILED(args->GetDeferral(&deferral)) || !deferral) {
+        nativeImmediate();
+        return;
+    }
+    ComPtr<ICoreWebView2DownloadStartingEventArgs> argsRef(args);
+    QString referer;
+    if (webview) {
+        LPWSTR src = nullptr;
+        if (SUCCEEDED(webview->get_Source(&src)) && src)
+            referer = takeCoString(src);
+    }
+    auto self = shared_from_this();
+    auto beginProbe = [self, argsRef, op, deferral, u, uri, suggested, mime, referer](
+                          const QString &cookieHeader) {
+        if (self->closed) {
+            if (deferral)
+                deferral->Complete();
+            return;
+        }
+        auto *prober = new tb::DownloadProber(self->q);
+        self->probers.append(prober);
+        QObject::connect(
+            prober, &tb::DownloadProber::finished, self->q,
+            [self, prober, argsRef, op, deferral, u, uri, suggested, mime, cookieHeader,
+             referer](const tb::DownloadProbeResult &result) {
+                self->probers.removeAll(prober);
+                prober->deleteLater();
+                self->finishDownloadStarting(argsRef, op, deferral, u, uri, suggested, mime,
+                                             cookieHeader, referer, result);
+            });
+        prober->start(u, self->proxySettings.proxyForUrl(u), self->userAgent.toUtf8(),
+                      cookieHeader.toUtf8(), referer.toUtf8());
+    };
+    ComPtr<ICoreWebView2_2> w2;
+    ComPtr<ICoreWebView2CookieManager> cm;
+    if (SUCCEEDED(webview.As(&w2)) && w2)
+        w2->get_CookieManager(&cm);
+    if (cm) {
+        const std::wstring wUri = uri.toStdWString();
+        cm->GetCookies(
+            wUri.c_str(),
+            Callback<ICoreWebView2GetCookiesCompletedHandler>(
+                [beginProbe](HRESULT hr, ICoreWebView2CookieList *list) -> HRESULT {
+                    QString cookieHeader;
+                    if (SUCCEEDED(hr) && list) {
+                        UINT count = 0;
+                        list->get_Count(&count);
+                        QStringList parts;
+                        for (UINT i = 0; i < count; ++i) {
+                            ComPtr<ICoreWebView2Cookie> c;
+                            if (FAILED(list->GetValueAtIndex(i, &c)) || !c)
+                                continue;
+                            LPWSTR n = nullptr;
+                            LPWSTR v = nullptr;
+                            c->get_Name(&n);
+                            c->get_Value(&v);
+                            const QString name = n ? takeCoString(n) : QString();
+                            const QString value = v ? takeCoString(v) : QString();
+                            if (!name.isEmpty())
+                                parts << (name + QLatin1Char('=') + value);
+                        }
+                        cookieHeader = parts.join(QStringLiteral("; "));
+                    }
+                    beginProbe(cookieHeader);
+                    return S_OK;
+                }).Get());
+    } else {
+        beginProbe(QString());
+    }
+}
+
+void WebView2Engine::Impl::finishDownloadStarting(
+    ComPtr<ICoreWebView2DownloadStartingEventArgs> args, ComPtr<ICoreWebView2DownloadOperation> op,
+    ComPtr<ICoreWebView2Deferral> deferral, const QUrl &url, const QString &uri,
+    const QString &suggestedIn, const QString &mime, const QString &cookieHeader,
+    const QString &referer, const tb::DownloadProbeResult &probe)
+{
+    if (!args || closed) {
+        if (deferral)
+            deferral->Complete();
+        return;
+    }
+    QString suggested = suggestedIn;
+    if (!probe.filename.isEmpty() && probe.filename != QLatin1String("download.bin"))
+        suggested = sanitizeFileName(probe.filename);
+    if (suggested.isEmpty())
+        suggested = QStringLiteral("download.bin");
+    const QString target = uniqueTarget(suggested);
+    const bool loginHtml = tb::mimeLooksLikeHtml(probe.contentType)
+        && !tb::urlLooksLikeHtml(url, suggested);
+    const bool useSegmented = probe.ok && probe.status >= 200 && probe.status < 300 && !loginHtml;
 
     QJsonObject ev;
     ev.insert(QStringLiteral("kind"), QStringLiteral("download-starting"));
@@ -1153,133 +1226,113 @@ void WebView2Engine::Impl::onDownloadStarting(ICoreWebView2DownloadStartingEvent
     ev.insert(QStringLiteral("name"), suggested);
     ev.insert(QStringLiteral("mime"), mime);
     ev.insert(QStringLiteral("target"), target);
-    ev.insert(QStringLiteral("engine"), replayable ? QStringLiteral("segmented") : QStringLiteral("native"));
+    ev.insert(QStringLiteral("engine"),
+              useSegmented ? QStringLiteral("segmented") : QStringLiteral("native"));
+    ev.insert(QStringLiteral("probeStatus"), probe.status);
+    ev.insert(QStringLiteral("ranges"), probe.ranges);
+    ev.insert(QStringLiteral("size"), double(probe.size));
 
-    if (replayable) {
+    if (useSegmented) {
         args->put_Handled(TRUE);
         args->put_Cancel(TRUE);
         emitDownload(ev);
-        auto self = shared_from_this();
-        ComPtr<ICoreWebView2Deferral> deferral;
-        args->GetDeferral(&deferral);
-        ComPtr<ICoreWebView2_2> w2;
-        ComPtr<ICoreWebView2CookieManager> cm;
-        if (SUCCEEDED(webview.As(&w2)) && w2)
-            w2->get_CookieManager(&cm);
-        if (cm) {
-            const std::wstring wUri = uri.toStdWString();
-            cm->GetCookies(
-                wUri.c_str(),
-                Callback<ICoreWebView2GetCookiesCompletedHandler>(
-                    [self, u, target, deferral](HRESULT hr,
-                                                ICoreWebView2CookieList *list) -> HRESULT {
-                        QString cookieHeader;
-                        if (SUCCEEDED(hr) && list) {
-                            UINT count = 0;
-                            list->get_Count(&count);
-                            QStringList parts;
-                            for (UINT i = 0; i < count; ++i) {
-                                ComPtr<ICoreWebView2Cookie> c;
-                                if (FAILED(list->GetValueAtIndex(i, &c)) || !c)
-                                    continue;
-                                LPWSTR n = nullptr;
-                                LPWSTR v = nullptr;
-                                c->get_Name(&n);
-                                c->get_Value(&v);
-                                const QString name = n ? takeCoString(n) : QString();
-                                const QString value = v ? takeCoString(v) : QString();
-                                if (!name.isEmpty())
-                                    parts << (name + QLatin1Char('=') + value);
-                            }
-                            cookieHeader = parts.join(QStringLiteral("; "));
-                        }
-                        if (deferral)
-                            deferral->Complete();
-                        self->startCustomDownload(u, target, cookieHeader);
+        if (deferral)
+            deferral->Complete();
+        QJsonObject job;
+        job.insert(QStringLiteral("key"), target);
+        job.insert(QStringLiteral("url"), uri);
+        job.insert(QStringLiteral("target"), target);
+        job.insert(QStringLiteral("suggested"), suggested);
+        job.insert(QStringLiteral("cookie"), cookieHeader);
+        job.insert(QStringLiteral("referer"), referer);
+        job.insert(QStringLiteral("userAgent"), userAgent);
+        if (q)
+            emit q->segmentedDownloadRequested(job);
+        return;
+    }
+    emitDownload(ev);
+    startNativeDownload(args.Get(), op.Get(), target, uri);
+    if (deferral)
+        deferral->Complete();
+}
+
+void WebView2Engine::Impl::startNativeDownload(ICoreWebView2DownloadStartingEventArgs *args,
+                                               ICoreWebView2DownloadOperation *opPtr,
+                                               const QString &target, const QString &uri)
+{
+    if (!args)
+        return;
+    args->put_Handled(TRUE);
+    args->put_Cancel(FALSE);
+    const QString partPath = target + QStringLiteral(".part");
+    const std::wstring partW = QDir::toNativeSeparators(partPath).toStdWString();
+    args->put_ResultFilePath(partW.c_str());
+    ++nativePending;
+    auto self = shared_from_this();
+    ComPtr<ICoreWebView2DownloadOperation> op(opPtr);
+    if (op) {
+        op->add_BytesReceivedChanged(
+            Callback<ICoreWebView2BytesReceivedChangedEventHandler>(
+                [self, target](ICoreWebView2DownloadOperation *sender, IUnknown *) -> HRESULT {
+                    if (self->closed || !sender)
                         return S_OK;
-                    }).Get());
-        } else {
-            if (deferral)
-                deferral->Complete();
-            startCustomDownload(u, target, QString());
-        }
+                    INT64 recv = 0;
+                    INT64 total = 0;
+                    sender->get_BytesReceived(&recv);
+                    sender->get_TotalBytesToReceive(&total);
+                    QJsonObject pev;
+                    pev.insert(QStringLiteral("kind"), QStringLiteral("download-progress"));
+                    pev.insert(QStringLiteral("key"), target);
+                    pev.insert(QStringLiteral("via"), QStringLiteral("native"));
+                    pev.insert(QStringLiteral("received"), double(recv));
+                    pev.insert(QStringLiteral("total"), double(total));
+                    self->emitDownload(pev);
+                    return S_OK;
+                }).Get(),
+            nullptr);
+        op->add_StateChanged(
+            Callback<ICoreWebView2StateChangedEventHandler>(
+                [self, partPath, target, uri](ICoreWebView2DownloadOperation *sender,
+                                              IUnknown *) -> HRESULT {
+                    COREWEBVIEW2_DOWNLOAD_STATE state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                    if (sender)
+                        sender->get_State(&state);
+                    if (state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS)
+                        return S_OK;
+                    const bool completed = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                    QString finalPath = target;
+                    if (completed) {
+                        if (QFileInfo::exists(target))
+                            QFile::remove(target);
+                        if (!QFile::rename(partPath, target))
+                            finalPath = partPath;
+                    }
+                    QJsonObject ev;
+                    ev.insert(QStringLiteral("kind"),
+                              completed ? QStringLiteral("done") : QStringLiteral("failed"));
+                    ev.insert(QStringLiteral("key"), target);
+                    ev.insert(QStringLiteral("via"), QStringLiteral("native"));
+                    ev.insert(QStringLiteral("url"), uri);
+                    ev.insert(QStringLiteral("path"), finalPath);
+                    ev.insert(QStringLiteral("state"), int(state));
+                    if (completed) {
+                        QFileInfo fi(finalPath);
+                        ev.insert(QStringLiteral("size"), fi.size());
+                        ev.insert(QStringLiteral("sha256"), sha256OfFile(finalPath));
+                    } else {
+                        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason =
+                            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+                        if (sender && SUCCEEDED(sender->get_InterruptReason(&reason)))
+                            ev.insert(QStringLiteral("interruptReason"), int(reason));
+                    }
+                    self->emitDownload(ev);
+                    if (self->nativePending > 0)
+                        --self->nativePending;
+                    return S_OK;
+                }).Get(),
+            nullptr);
     } else {
-        // blob: / data: etc: WebView2's native downloader, written to a .part
-        // path then renamed on completion so the real name is never half-written.
-        args->put_Handled(TRUE);
-        args->put_Cancel(FALSE);
-        const QString partPath = target + QStringLiteral(".part");
-        const std::wstring partW = QDir::toNativeSeparators(partPath).toStdWString();
-        args->put_ResultFilePath(partW.c_str());
-        emitDownload(ev);
-        ++nativePending;
-        auto self = shared_from_this();
-        if (op) {
-            op->add_BytesReceivedChanged(
-                Callback<ICoreWebView2BytesReceivedChangedEventHandler>(
-                    [self, target](ICoreWebView2DownloadOperation *sender, IUnknown *) -> HRESULT {
-                        if (self->closed || !sender)
-                            return S_OK;
-                        INT64 recv = 0;
-                        INT64 total = 0;
-                        sender->get_BytesReceived(&recv);
-                        sender->get_TotalBytesToReceive(&total);
-                        QJsonObject pev;
-                        pev.insert(QStringLiteral("kind"), QStringLiteral("download-progress"));
-                        pev.insert(QStringLiteral("key"), target);
-                        pev.insert(QStringLiteral("via"), QStringLiteral("native"));
-                        pev.insert(QStringLiteral("received"), double(recv));
-                        pev.insert(QStringLiteral("total"), double(total));
-                        self->emitDownload(pev);
-                        return S_OK;
-                    }).Get(),
-                nullptr);
-            op->add_StateChanged(
-                Callback<ICoreWebView2StateChangedEventHandler>(
-                    [self, partPath, target, uri](ICoreWebView2DownloadOperation *sender,
-                                                  IUnknown *) -> HRESULT {
-                        COREWEBVIEW2_DOWNLOAD_STATE state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                        if (sender)
-                            sender->get_State(&state);
-                        if (state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS)
-                            return S_OK;
-                        const bool completed = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
-                        QString finalPath = target;
-                        if (completed) {
-                            if (QFileInfo::exists(target))
-                                QFile::remove(target);
-                            if (!QFile::rename(partPath, target))
-                                finalPath = partPath;
-                        }
-                        QJsonObject ev;
-                        ev.insert(QStringLiteral("kind"),
-                                  completed ? QStringLiteral("done") : QStringLiteral("failed"));
-                        ev.insert(QStringLiteral("key"), target);
-                        ev.insert(QStringLiteral("via"), QStringLiteral("native"));
-                        ev.insert(QStringLiteral("url"), uri);
-                        ev.insert(QStringLiteral("path"), finalPath);
-                        ev.insert(QStringLiteral("state"), int(state));
-                        if (completed) {
-                            QFileInfo fi(finalPath);
-                            ev.insert(QStringLiteral("size"), fi.size());
-                            ev.insert(QStringLiteral("sha256"), sha256OfFile(finalPath));
-                        } else {
-                            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason =
-                                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
-                            if (sender && SUCCEEDED(sender->get_InterruptReason(&reason)))
-                                ev.insert(QStringLiteral("interruptReason"), int(reason));
-                        }
-                        self->downloadEvents.append(ev);
-                        if (self->q)
-                            emit self->q->downloadEvent(ev);
-                        if (self->nativePending > 0)
-                            --self->nativePending;
-                        return S_OK;
-                    }).Get(),
-                nullptr);
-        } else {
-            --nativePending;
-        }
+        --nativePending;
     }
 }
 
@@ -1763,6 +1816,12 @@ void WebView2Engine::setDownloadDir(const QString &dir)
         QDir().mkpath(impl->downloadDir);
 }
 
+void WebView2Engine::setDownloadConfig(bool segmentedEnabled, int streams)
+{
+    m_impl->segmentedEnabled = segmentedEnabled;
+    m_impl->downloadStreams = qBound(1, streams, 16);
+}
+
 void WebView2Engine::setAcceleratorHandler(std::function<bool(int, int)> handler)
 {
     m_impl->accelHandler = std::move(handler);
@@ -1830,8 +1889,8 @@ bool WebView2Engine::hasActiveDownloads() const
     const auto &impl = *m_impl;
     if (impl.nativePending > 0)
         return true;
-    for (const auto &dl : impl.customDownloads) {
-        if (dl && dl->isRunning())
+    for (const auto &p : impl.probers) {
+        if (p && p->isRunning())
             return true;
     }
     return false;

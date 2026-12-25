@@ -1,0 +1,35 @@
+{
+    "events": [
+        {
+            "engine": "native",
+            "key": "C:/tmp/scratch/m3-m4/dl404/missing.bin",
+            "kind": "download-starting",
+            "mime": "text/plain",
+            "name": "missing.bin",
+            "probeStatus": 404,
+            "ranges": false,
+            "size": -1,
+            "suggested": "missing.bin",
+            "target": "C:/tmp/scratch/m3-m4/dl404/missing.bin",
+            "uri": "http://127.0.0.1:8791/missing.bin",
+            "url": "http://127.0.0.1:8791/missing.bin"
+        },
+        {
+            "interruptReason": 19,
+            "key": "C:/tmp/scratch/m3-m4/dl404/missing.bin",
+            "kind": "failed",
+            "path": "C:/tmp/scratch/m3-m4/dl404/missing.bin",
+            "state": 1,
+            "url": "http://127.0.0.1:8791/missing.bin",
+            "via": "native"
+        }
+    ],
+    "files": [
+    ],
+    "leftoverParts": [
+    ],
+    "outDir": "C:/tmp/scratch/m3-m4/dl404",
+    "stillActive": false,
+    "timestamp": "2026-12-25T16:38:00",
+    "url": "http://127.0.0.1:8791/dl404.html"
+}

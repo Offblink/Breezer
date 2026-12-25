@@ -1,0 +1,40 @@
+{
+    "events": [
+        {
+            "engine": "native",
+            "key": "C:/tmp/scratch/m3-m4/dlblob/blob.txt",
+            "kind": "download-starting",
+            "mime": "text/plain",
+            "name": "blob.txt",
+            "suggested": "blob.txt",
+            "target": "C:/tmp/scratch/m3-m4/dlblob/blob.txt",
+            "uri": "blob:http://127.0.0.1:8791/9611ff3a-7c8a-4352-b911-43370bfe1a46",
+            "url": "blob:http://127.0.0.1:8791/9611ff3a-7c8a-4352-b911-43370bfe1a46"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dlblob/blob.txt",
+            "kind": "done",
+            "path": "C:/tmp/scratch/m3-m4/dlblob/blob.txt",
+            "sha256": "e997afd18e5f6be004fc193aed2c90291e68ab2c7599a62538c935b7fca6ab0f",
+            "size": 10,
+            "state": 2,
+            "url": "blob:http://127.0.0.1:8791/9611ff3a-7c8a-4352-b911-43370bfe1a46",
+            "via": "native"
+        }
+    ],
+    "files": [
+        {
+            "name": "blob.txt",
+            "path": "C:/tmp/scratch/m3-m4/dlblob/blob.txt",
+            "sha256": "e997afd18e5f6be004fc193aed2c90291e68ab2c7599a62538c935b7fca6ab0f",
+            "size": 10,
+            "via": "native"
+        }
+    ],
+    "leftoverParts": [
+    ],
+    "outDir": "C:/tmp/scratch/m3-m4/dlblob",
+    "stillActive": false,
+    "timestamp": "2026-12-25T16:38:08",
+    "url": "http://127.0.0.1:8791/dl.html"
+}

@@ -1,0 +1,68 @@
+{
+    "events": [
+        {
+            "dir": "C:/tmp/scratch/m3-m4/dl_small",
+            "file": "small.bin",
+            "kind": "probe",
+            "ranges": true,
+            "requested": "http://127.0.0.1:8791/small.bin",
+            "size": 1048576,
+            "status": 200,
+            "streams": 1,
+            "t": 1798187869396,
+            "url": "http://127.0.0.1:8791/small.bin"
+        },
+        {
+            "done": 0,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187869429,
+            "total": 1048576
+        },
+        {
+            "done": 521220,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187869488,
+            "total": 1048576
+        },
+        {
+            "additions": 0,
+            "bytes": 1048576,
+            "file": "C:/tmp/scratch/m3-m4/dl_small/small.bin",
+            "kind": "done",
+            "retirements": 0,
+            "seconds": 0.14,
+            "sha256": null,
+            "stalls": 0,
+            "streams_peak": 1,
+            "t": 1798187869500
+        }
+    ],
+    "exitCode": 0,
+    "ok": true,
+    "outDir": "C:/tmp/scratch/m3-m4/dl_small",
+    "path": "C:/tmp/scratch/m3-m4/dl_small/small.bin",
+    "probe": {
+        "contentType": "application/octet-stream",
+        "file": "small.bin",
+        "ok": true,
+        "ranges": true,
+        "size": 1048576,
+        "status": 200,
+        "url": "http://127.0.0.1:8791/small.bin"
+    },
+    "sha256": "",
+    "stats": {
+        "additions": 0,
+        "peakStreams": 1,
+        "retirements": 0,
+        "stalls": 0
+    },
+    "streams": 4,
+    "target": "C:/tmp/scratch/m3-m4/dl_small/small.bin",
+    "timestamp": "2026-12-25T16:37:49",
+    "url": "http://127.0.0.1:8791/small.bin"
+}

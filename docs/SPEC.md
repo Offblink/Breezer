@@ -655,6 +655,8 @@ CREATE TABLE IF NOT EXISTS permissions(
 
 **2026-12-24 范围裁决（用户）**：M1 简化为「标签条/工具栏/omnibox/收藏夹栏（带文件夹）；主菜单只做 缩放(- 100% + 全屏)/下载/设置；右键菜单只做 检查」；其余窗体壳与快捷键由实现自定。已落地并验证，细节与限制见 `docs/HANDOFF.md` §6。
 
+**2026-12-25 进度**：M3 路由与代理、M4 分段下载引擎均已落地并验证（含 `--route-test`、本地站 MJS/WASM/MP4 206、路由热重载、120MB 多流 sha256、杀进程续传、sha 不符 exit 2、代理失败不直连、GUI 拦截与原生回退、downloads 表与下载页/设置页）；实现、验证与限制见 `docs/HANDOFF.md` §8/§9。M5、M6 未开始。
+
 ## 13. 验证策略与 CLI
 
 - 单元/合同测试（Qt Test）：URL 解析、omnibox 排序、route matcher、路径安全、MIME/Range 解析、下载 probe/landing/spans/lock/adaptive（假 HTTP 服务器用 `QTcpServer` 在测试内起四种形状）、session 序列化、store schema。

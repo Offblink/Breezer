@@ -24,6 +24,11 @@ class WebView2Engine;
 class BrowserStore;
 class LocalStaticServer;
 
+namespace tb {
+class DownloadManager;
+struct DownloadRequest;
+}
+
 struct LaunchOptions {
     QString configDir;
     QString userDataDir;
@@ -91,6 +96,9 @@ class ShellController : public QObject
     Q_PROPERTY(QString webView2Version READ webView2Version NOTIFY webView2VersionChanged)
     // Downloads.
     Q_PROPERTY(QVariantList downloads READ downloads NOTIFY downloadsChanged)
+    Q_PROPERTY(int downloadStreams READ downloadStreams NOTIFY settingsChanged)
+    Q_PROPERTY(int downloadConcurrency READ downloadConcurrency NOTIFY settingsChanged)
+    Q_PROPERTY(bool downloadSegmented READ downloadSegmented NOTIFY settingsChanged)
     // Bookmark dialog.
     Q_PROPERTY(bool bookmarkDialogVisible READ bookmarkDialogVisible NOTIFY bookmarkDialogChanged)
     Q_PROPERTY(QString bookmarkDialogTitle READ bookmarkDialogTitle NOTIFY bookmarkDialogChanged)
@@ -174,6 +182,9 @@ public:
     QString appVersion() const;
     QString webView2Version() const;
     QVariantList downloads() const;
+    int downloadStreams() const { return m_downloadStreams; }
+    int downloadConcurrency() const { return m_downloadConcurrency; }
+    bool downloadSegmented() const { return m_downloadSegmented; }
     bool bookmarkDialogVisible() const { return m_bookmarkDialogVisible; }
     QString bookmarkDialogTitle() const { return m_bookmarkDialogTitle; }
     QString bookmarkDialogUrl() const { return m_bookmarkDialogUrl; }
@@ -267,12 +278,19 @@ public:
     // ---- downloads ----
     Q_INVOKABLE void openDownloadFolder(const QString &path);
     Q_INVOKABLE void clearFinishedDownloads();
+    Q_INVOKABLE void pauseDownload(const QString &key);
+    Q_INVOKABLE void resumeDownload(const QString &key);
+    Q_INVOKABLE void cancelDownload(const QString &key);
+    Q_INVOKABLE void retryDownload(const QString &key);
     // ---- settings ----
     Q_INVOKABLE void setThemeMode(const QString &mode);
     Q_INVOKABLE void setReducedMotion(bool on);
     Q_INVOKABLE void setShowBookmarksBar(bool on);
     Q_INVOKABLE void setDevToolsEnabled(bool on);
     Q_INVOKABLE void setRestoreSession(bool on);
+    Q_INVOKABLE void setDownloadStreams(int n);
+    Q_INVOKABLE void setDownloadConcurrency(int n);
+    Q_INVOKABLE void setDownloadSegmented(bool on);
     Q_INVOKABLE void openConfigDir();
     Q_INVOKABLE void openDownloadDir();
     // ---- context menu ----
@@ -395,6 +413,12 @@ private:
     void applySavedZoom(Tab &tab);
     void onDownloadEvent(const QJsonObject &event);
     int updateDownloadEntry(const QString &key, const std::function<void(QVariantMap &)> &mutate);
+    void startSegmentedJob(const QJsonObject &job);
+    void persistDownloadEntry(const QVariantMap &entry, bool force = false);
+    void loadStoredDownloads();
+    void applyDownloadSettingsToEngines();
+    void removeDownloadParts(const QString &targetPath);
+    QVariantMap downloadEntry(const QString &key) const;
     void loadSettings();
     void saveSetting(const QString &key, const QVariant &value);
     void scheduleProbeAfterNavigation();
@@ -531,6 +555,10 @@ private:
 
     // Downloads (UI list; key = target path)
     QVector<QVariantMap> m_downloads;
+    int m_downloadStreams = 4;
+    int m_downloadConcurrency = 3;
+    bool m_downloadSegmented = true;
+    qint64 m_lastDownloadPersistMs = 0;
 
     // Probe plumbing
     bool m_probeScheduled = false;

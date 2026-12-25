@@ -1,7 +1,7 @@
-# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 / M3 完成）
+# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 / M3 / M4 完成）
 
 - 日期：2026-12-25
-- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；**M3 路由与代理已落地并验证**（见 §8）；M4–M6 未开始。
+- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；**M3 路由与代理已落地并验证**（见 §8）；**M4 分段下载引擎已落地并验证**（见 §9）；M5–M6 未开始。
 - 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`、`docs/shots/m2-*`（截图 + JSON）
 - 环境：WebView2 Runtime 159.0.4402.78；WebView2 SDK 1.0.3719.77（`~/.nuget/packages/microsoft.web.webview2`）；Qt 6.8.3 msvc2022_64；本机显示 1493×933 逻辑 @ 150%（物理 2240×1400）；VS 2022 Build Tools。
 
@@ -73,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - **M1**：✅ 按用户裁决**简化版**已落地（多标签、工具栏、omnibox、收藏夹/文件夹、缩放、下载页、设置页、右键检查、F11）——见 §6；未做的部分（omnibox 建议、120ms 几何动画、贴靠）见 §6.5。
 - **M2**：✅ 已落地并验证（多窗口/弹窗策略、后台 suspend、标签拖拽/拖出、会话恢复、查找条、错误页、查看源代码、打印/内置 PDF、完整右键菜单、权限弹窗、外部协议、`ProcessFailed`、窗口级 HTML5 全屏）——见 §7；剩余细项（历史/书签页 UI、omnibox 建议等）见 §7.6。
 - **M3**：✅ 已落地并验证（RouteRules/RouteHandler/LocalStaticServer/ProxyConfig、规则设置页/屏蔽页/本地站/命中日志/代理、热重载、`--route-test`）——见 §8；SW 站点仍按 M0 实测限制（WebResourceRequested 不覆盖 SW 应答）。
-- M4：Flower 完整语义的分段引擎（AdaptivePool、Spans、条子/锁/续传、并发队列）替换 `SimpleDownload` 骨架；目标文件重名/`(1)`、暂停/取消。
+- **M4**：✅ 已落地并验证（Flower 语义分段引擎 DownloadProbe/DownloadLanding/DownloadEngine/DownloadManager 替换 SimpleDownload；并发队列、暂停/继续/取消/重试、`.part` 条子/锁/接续、downloads 表、下载页与设置 UI、CLI 探针）——见 §9。
 - M5：SQLite（history/bookmarks/downloads/zoom/permissions）、session.json、清浏览数据、`tenderbrowser://diagnostics`。
 - M6：默认浏览器注册与 `ms-settings:defaultapps?registeredAppUser=...`、`--assoc-probe`、单实例 `QLocalServer`、托盘/任务栏 AUMID/图标、打包安装脚本、`--uninstall-cleanup`。
 - 依赖：M0 未加 QML 组件库（只复制了 `Expressive.qml`）；M1 按 UIUX 需要再同步 `qml/components/` 并扩展 `tools/sync-tender-ui.ps1` 清单。
@@ -263,3 +263,48 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - 本地静态服务 token 为进程生命周期随机值，重启后旧 URL 失效；仅当前窗口打开路径注册的根可访问。
 - 路由页未做「从命中日志一键屏蔽此站」按钮（规则对话框可手建）。
 
+
+## 9. M4 分段下载引擎实现与验证（2026-12-25）
+
+### 9.1 已实现
+
+- **`src/core/download/DownloadProbe.*`**（Flower `probe.py` 移植）：`HEAD` 先行；HEAD 不可用/无长度/无 `Accept-Ranges: bytes` → `Range: bytes=0-0` 探测（206 读 `Content-Range` 总长并确认 Range，200 取 `Content-Length` 并判不支持 Range）；`filename*`（RFC 5987，UTF-8/ISO-8859-1）→ `filename=` → URL 末段；Windows 非法字符/控制字符清洗与首尾空白/点裁剪；`Content-Disposition: ../../etc/passwd` → `passwd`；`DownloadProber` 异步信号 `finished(DownloadProbeResult{url,size,ranges,filename,status,contentType,ok,error})`。
+- **`src/core/download/DownloadLanding.*`**（Flower `landing.py` 移植）：`Spans` 并集（合并相邻、`bytes/covers/endOfRun`）；`<目标>.<tag>.part`、`<目标>.part.json`（`version/source/size/sha256/part/spans/saved`）、`<目标>.part.lock`（Win32 `LockFileEx` 非阻塞 1 字节，进程死内核自动释放）；`PartRecord::matches` 校验 source/size/sha256；`adopt()` 接管（不匹配则连同旧 part 丢弃；他进程持锁时不碰盘；`resumable=false` 丢弃）；`persist()` 每 2s 节流、只在落盘后记录；`commit()` 校验 `size == expect` 且 `covers(0, expect)` 才 `MoveFileExW` 改名，目标已存在按 `name (2).ext` 让位；`discard()` 删 part+条子+锁；`forget()` 清条子并删旧记录的孤儿 part。
+- **`src/core/download/DownloadEngine.*`**（Flower `engine.py` 移植，异步 QNetworkAccessManager 实现）：`downloadWindows/downloadPieces/plannedDownloadStreams`；`SegmentedDownload`——probe → 首个分片 Range 校验（206 起止校验失败按整文件单流；200 直接把该校验响应转为整文件单流）→ 分片队列 + 流池：`START_STREAMS=2`、`MAX_STREAMS=16`、`CHUNKS_PER_STREAM=4`、`STREAM_CHUNK=256KiB`、`MIN_WINDOW_BYTES=4MiB`、`WINDOW_ATTEMPTS=3`、`RETRY_WAIT=0.5s*attempt`、`ADAPT_INTERVAL=1s`、`RATE_WINDOW=5s`、`ADAPT_GAIN=5%`；`< 4MiB` 或服务器不支持 Range → 单流且不写 sidecar；分片短体从盘上前沿重试并计 stall；stall 降流且不再回升、健康链路按速率增益加流；416 → 丢弃并从 probe 重探一次（二次 416 失败）；暂停留 part（`persist(force)`）、继续接管（或内存里续跑）、取消删 part；失败有已下字节留 part+条子，否则清；可选 `sha256` 校验（不符 → `finished(ok=false, exitCode=2)`，文件保留在真名）；事件数组 `probe/resumed/progress/done/stopped/failed`。
+- **`src/core/download/DownloadManager.*`**：进程级下载队列；`browser.downloadConcurrency` 默认 3（超出排队）；每任务 `pause/resume/cancel/retry`；给 UI 的事件 `download-progress {received,total,streams,speed,state}/download-stopped/done/failed`（done 带整文件 sha256）。
+- **WebView2 接入**（`WebView2Engine`）：`DownloadStarting` 对 http/https **先 `GetDeferral` → 取 Cookie（含 HttpOnly）→ `DownloadProber`**：`ok && 2xx && 不是 HTML 登录页` → `Handled+Cancel`、发 `download-starting(engine=segmented)`、发 `segmentedDownloadRequested(job{key,url,target,cookie,referer,userAgent})`；probe 失败 / 401/403/4xx / HTML 登录页 / 关闭分段 / blob:data: → `Handled+Cancel(FALSE)` + `ResultFilePath=<target>.part` 原生下载（完成后改名）；`setDownloadConfig(segmentedEnabled, streams)` 由 Shell 下发。移除 `SimpleDownload`。
+- **Shell**：全局 `DownloadManager`；`onDownloadEvent` 处理 progress/stopped/starting/done/failed 并把行写入 `browser.db` 的 `downloads` 表（`BrowserStore::recordDownload/downloads/markUnfinishedDownloadsPaused/clearDownloads`，启动时未完成行改 paused 并加载历史到下载页）；`pauseDownload/resumeDownload/cancelDownload/retryDownload`（历史行 paused 继续时按 url/target 重新入队并接管 `.part`）；设置 `browser.downloadStreams`（1–16 默认 4）、`browser.downloadConcurrency`（1–8 默认 3）、`browser.downloadSegmented`（默认 true），改流数即时下发到所有引擎。
+- **UI**：`DownloadsPage.qml` 状态文案扩展（进行中：已收/总量/速度/流数、排队中、已暂停·已保存 X（可续传）、已取消、失败原因）；进度条 paused 用 `outline`；按钮 暂停/继续/重试/取消/打开所在文件夹；`SettingsPage.qml` 下载区新增 分段下载引擎 Toggle、单任务流数上限 −/＋、并发下载任务 −/＋。
+- **CLI**：`--download-probe <url> --download-out <dir> --download-probe-json <file> [--sha256 HEX] [--streams N] [--no-proxy|--proxy URL]` 改走 `SegmentedDownload`：报告含 `probe/stats/sha256/expectedSha256/events/path/exitCode`；退出码 `0 成功 / 1 失败 / 2 校验不符 / 130 停止`、超 300s 记 `timedOut`。`--download-test` 汇总全局下载事件（segmented + native）。
+
+### 9.2 验证（2026-12-25，`dist/TenderBrowser.exe` 最终构建复验）
+
+- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8`；`dist/` 已更新（`windexployqt` 资产未变）。
+- 单测：`TenderBrowserTests.exe -platform offscreen` → **36 passed, 0 failed**（新增 16 个：`downloadWindowsAndPieces`、`downloadNames`、`downloadProbeHosts`、`spansAndLandingCommit`、`landingRecordsAndLocks`、`downloadDroppedPieceResumesFromFrontier`、`downloadServerIgnoresRangeUsedAsSingleStream`、`downloadPauseResumeAndCancel`、`downloadDeadProcessResume`、`downloadStallRetiresAndHealthyGrows`、`downloadPauseBeforeStart`、`downloadRefusedRangeReprobe`、`downloadShaMismatchExitCode2`、`downloadProxyErrorNoDirect`、`downloadManagerQueueAndStates`、`storeDownloadRecords`；Fake HTTP 服务器移植自 Flower `fake_server.py`，覆盖 206/忽略 Range 200/半截断/416/慢滴流/请求记录）。
+- **120MB 多流**：`docs/shots/m4-download-probe.json` —— `http://127.0.0.1:8791/big.bin`（125,829,120 B），`--streams 4 --sha256 55dbdf26…99dc` → exit 0，`sha256` 一致，`stats={peakStreams:2, additions:2, stalls:0}`，无 `.part*` 残留。
+- **sha256 不符**：`docs/shots/m4-download-sha-mismatch.json` → exit 2，`error=sha256 mismatch`，文件保留在真名 `big.bin`，事件尾 `failed`（含 expected/actual）。
+- **杀进程续传**：先 `timeout 3.5s` 杀 `--slow/big.bin` 运行（留下 `big.bin.<tag>.part` 31,588,352 B + `.part.json` spans `[[0,15594812],[15728640,31326208]]` + `.part.lock`）→ 同 URL 重跑 → `docs/shots/m4-download-resume.json`：`resumed.done=31981568`、exit 0、sha 一致、耗时 17.6s，完成后仅剩 `big.bin`（无 `.part/.part.json/.part.lock`）。
+- **代理不可达不直连**：`docs/shots/m4-download-proxy-error.json` → `--proxy http://127.0.0.1:9` 打开 `http://probe.invalid/blob.bin` → exit 1，`error=probe failed: Connection refused`，输出目录为空。
+- **小文件单流**：`docs/shots/m4-download-small.json`（1 MiB）→ exit 0，`peakStreams:1, additions:0`，不带 sidecar。
+- **GUI 拦截（分段）**：`--download-test http://127.0.0.1:8791/dl.html`（页面 link `download` 指向 120MB，`--eval-file` 程序化点击）→ `docs/shots/m4-download-test.json`：`download-starting engine=segmented probeStatus=200 ranges=true size=125829120` → 27 条 progress → `done via=segmented sha256=55dbdf26…99dc`（与源一致）；`files` 125,829,120 B，`leftoverParts=[]`。
+- **原生回退**：404 链接 `docs/shots/m4-download-native-fallback.json`（`engine=native probeStatus=404` → `failed via=native interruptReason=19`，无文件）；blob `docs/shots/m4-download-native-blob.json`（`engine=native` → `blob.txt` 10 B，sha `e997afd1…`，无 `.part`）。
+- **下载历史跨重启**：GUI 拦截后 `browser.db downloads` 行保存；重新启动打开 `tenderbrowser://downloads` 显示 `big.bin 已完成 · 120.0 MB`（`docs/shots/m4-02-downloads.png`）。
+- **UI**：`docs/shots/m4-01-settings.png`（设置页上部）、`docs/shots/m4-01-settings-download.png`（下载区：分段下载引擎开关、单任务流数上限 4 ±、并发下载任务 3 ±）、`docs/shots/m4-02-downloads.png`（下载页历史行 + 打开所在文件夹）。
+
+### 9.3 已知限制
+
+- 下载页的暂停/继续/取消/重试按钮已接线并有 manager/engine 级单测，但本轮未在真实窗口里逐个点击截图验证（GUI 验证覆盖了 启动→拦截→进度→完成→历史持久化）。
+- 完成/失败的系统 Toast（UIUX §4.10）未做；下载页每行「移除记录（不删文件）」未做（整页「清除已完成」已实现并同步清 downloads 表）。
+- 历史 paused 行点「继续」按 URL 重新入队并依赖 `.part.json` 身份校验接续；若服务器已变更长度/无 Range，会从单流重下（符合设计）。
+- 代理仅支持 HTTP（`ProxySettings`），SOCKS5 不提供；浏览器下载的 Referer/UA/Cookie 取自事件当时状态，不持久化 Cookie。
+- 原生回退（blob/data/登录页/4xx）不跨次续传（WebView2 原生语义），且 404 失败的 `.part` 由 WebView2 自行清理，页面无该文件时目录保持干净（实测）。
+
+### 9.4 M4 踩过的坑
+
+1. **Range 响应校验必须按「本次请求起点」**：重试/续传后流的 `at` 已不是分片起点（frontier），拿 `leaseStart` 拼 `Content-Range` 前缀会把正常 206 误判为“server ignored the range”。用 `st->at`（meta 到达时 == 请求起点）。
+2. **`readyRead` 只读一个 chunk 会丢尾部**：Qt 把所有已收字节一次性交给 `bytesAvailable()`，读 256KiB 后若没有新数据不会再触发 `readyRead`，导致单流 commit 报 `download ended early: 2140009 of 4194304`。`onStreamReadyRead` 内循环读到 `bytesAvailable()==0`（或到 lease 尾）。
+3. **下载期间必须节流写条子**：`Landing::persist` 原先只在暂停/失败调用，进程被杀后没有任何 `PartRecord` 可接管；在 `onStreamReadyRead` 末尾加 `persist(false)`（`Landing` 内部 2s 节流）后杀进程续传成立。
+4. **commit 后仍有迟到 persist 把 `.part.json` 写回来**：`Landing::persist` 增加 `m_done` 守卫；同理 `notePool/maybeProgress` 在 `m_running=false` 后不再发进度（否则完成事件后会冒出 `streams=0` 的 progress，UI 可能把 done 行改回 active，Shell 侧也加了「完成态不被 active 进度复活」守卫）。
+5. **`QString()` 绑进 `TEXT NOT NULL` 是 NULL**：`recordDownload` 的 `error` 默认空 QString 在 SQLite 触发 NOT NULL 约束，insert 静默失败（测试 `rows.size()==0`）；绑定前 `error.isNull() ? "" : error`。
+6. **Fake HTTP 服务器响应 `Connection: close` 时仍要发完字节**：`sock->write(out + body); flush(); disconnectFromHost()` 对小负载 OK；慢滴流用 `QTimer` 分块并在 socket 销毁时自动停。
+7. **下载测试的「起始字节」断言**：探测阶段 HEAD 合作时不发 GET peek（只有 HEAD），所以续传后 `rangeStarts()` 首项直接是 frontier，可精确断言 `after.first() == frontier`；要杀进程复现需保证 pause 前沿 > 首个分片中点（否则首个分片 Range 校验 + 池请求会多要一次，`fetched < size` 不成立）。

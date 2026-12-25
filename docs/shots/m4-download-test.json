@@ -1,0 +1,381 @@
+{
+    "events": [
+        {
+            "engine": "segmented",
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-starting",
+            "mime": "application/octet-stream",
+            "name": "big.bin",
+            "probeStatus": 200,
+            "ranges": true,
+            "size": 125829120,
+            "suggested": "big.bin",
+            "target": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "uri": "http://127.0.0.1:8791/big.bin",
+            "url": "http://127.0.0.1:8791/big.bin"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 0,
+            "state": "queued",
+            "total": 0,
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 0,
+            "speed": 0,
+            "state": "active",
+            "streams": 4,
+            "total": 0,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 0,
+            "speed": 0,
+            "state": "active",
+            "streams": 4,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 0,
+            "speed": 0,
+            "state": "active",
+            "streams": 2,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 1900544,
+            "speed": 0,
+            "state": "active",
+            "streams": 2,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 7795108,
+            "speed": 0,
+            "state": "active",
+            "streams": 2,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 13671616,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 21802260,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 28572088,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 35173212,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 39723100,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 44170460,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 47185920,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 52484852,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 55927700,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 61356952,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 65694172,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 70668476,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 75327160,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 78689920,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 79259320,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 79259320,
+            "speed": 0,
+            "state": "active",
+            "streams": 2,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 82824560,
+            "speed": 0,
+            "state": "active",
+            "streams": 2,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 87739760,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 94371840,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 101599960,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 107478236,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 110481212,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 117112832,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 121464504,
+            "speed": 0,
+            "state": "active",
+            "streams": 1,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "download-progress",
+            "received": 125829120,
+            "speed": 0,
+            "state": "active",
+            "streams": 0,
+            "total": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        },
+        {
+            "exitCode": 0,
+            "key": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "kind": "done",
+            "path": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "sha256": "55dbdf260733731b35d21cb70a18a31a62d439cfea77cb4bf59987dd926e99dc",
+            "size": 125829120,
+            "url": "http://127.0.0.1:8791/big.bin",
+            "via": "segmented"
+        }
+    ],
+    "files": [
+        {
+            "name": "big.bin",
+            "path": "C:/tmp/scratch/m3-m4/dl_gui/big.bin",
+            "sha256": "55dbdf260733731b35d21cb70a18a31a62d439cfea77cb4bf59987dd926e99dc",
+            "size": 125829120,
+            "via": "segmented"
+        }
+    ],
+    "leftoverParts": [
+    ],
+    "outDir": "C:/tmp/scratch/m3-m4/dl_gui",
+    "stillActive": false,
+    "timestamp": "2026-12-25T16:37:00",
+    "url": "http://127.0.0.1:8791/dl.html"
+}

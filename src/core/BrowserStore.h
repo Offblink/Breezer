@@ -3,6 +3,8 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QVariantMap>
+#include <QVector>
 #include <optional>
 
 struct BookmarkFolder {
@@ -48,6 +50,14 @@ public:
     // Site permissions: decision 0 = none, 1 = allow, 2 = deny.
     int permissionDecision(const QString &origin, int kind) const;
     void setPermissionDecision(const QString &origin, int kind, int decision);
+
+    // Download history (M4): one row per target path, upserted on state change.
+    qint64 recordDownload(const QString &url, const QString &targetPath, qint64 total,
+                          qint64 received, const QString &state, const QString &engine,
+                          const QString &error = QString(), qint64 finishedAt = 0);
+    QVector<QVariantMap> downloads() const;
+    void markUnfinishedDownloadsPaused();
+    void clearDownloads();
 
 private:
     bool exec(const QString &sql);

@@ -74,4 +74,7 @@ signals:
     // rules" link) and route hit logging for the routing settings page.
     void internalNavigationRequested(const QString &url);
     void routeHit(const QJsonObject &hit);
+    // M4: an intercepted http(s) download that should run through the
+    // segmented engine (job: key/url/target/cookie/referer/userAgent).
+    void segmentedDownloadRequested(const QJsonObject &job);
 };

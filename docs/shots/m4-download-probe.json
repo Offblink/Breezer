@@ -1,0 +1,381 @@
+{
+    "events": [
+        {
+            "dir": "C:/tmp/scratch/m3-m4/dl_final",
+            "file": "big.bin",
+            "kind": "probe",
+            "ranges": true,
+            "requested": "http://127.0.0.1:8791/big.bin",
+            "size": 125829120,
+            "status": 200,
+            "streams": 4,
+            "t": 1798187860930,
+            "url": "http://127.0.0.1:8791/big.bin"
+        },
+        {
+            "done": 0,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187860962,
+            "total": 125829120
+        },
+        {
+            "done": 321200,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187861022,
+            "total": 125829120
+        },
+        {
+            "done": 2705216,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187861082,
+            "total": 125829120
+        },
+        {
+            "done": 5190832,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187861143,
+            "total": 125829120
+        },
+        {
+            "done": 8139952,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187861203,
+            "total": 125829120
+        },
+        {
+            "done": 11002720,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861263,
+            "total": 125829120
+        },
+        {
+            "done": 14997132,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861336,
+            "total": 125829120
+        },
+        {
+            "done": 17235360,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861396,
+            "total": 125829120
+        },
+        {
+            "done": 22094240,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861456,
+            "total": 125829120
+        },
+        {
+            "done": 24423848,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861535,
+            "total": 125829120
+        },
+        {
+            "done": 30042276,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861595,
+            "total": 125829120
+        },
+        {
+            "done": 33619164,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861655,
+            "total": 125829120
+        },
+        {
+            "done": 37794652,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861715,
+            "total": 125829120
+        },
+        {
+            "done": 40237496,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861775,
+            "total": 125829120
+        },
+        {
+            "done": 44497336,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861835,
+            "total": 125829120
+        },
+        {
+            "done": 48363156,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861896,
+            "total": 125829120
+        },
+        {
+            "done": 51951232,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187861950,
+            "total": 125829120
+        },
+        {
+            "done": 51951232,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187861965,
+            "total": 125829120
+        },
+        {
+            "done": 57368440,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 2,
+            "t": 1798187862026,
+            "total": 125829120
+        },
+        {
+            "done": 61863324,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862086,
+            "total": 125829120
+        },
+        {
+            "done": 65151068,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862147,
+            "total": 125829120
+        },
+        {
+            "done": 70254592,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862207,
+            "total": 125829120
+        },
+        {
+            "done": 71368704,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862266,
+            "total": 125829120
+        },
+        {
+            "done": 76216760,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862328,
+            "total": 125829120
+        },
+        {
+            "done": 80205532,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862391,
+            "total": 125829120
+        },
+        {
+            "done": 83164380,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862454,
+            "total": 125829120
+        },
+        {
+            "done": 85690280,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862515,
+            "total": 125829120
+        },
+        {
+            "done": 86507520,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862579,
+            "total": 125829120
+        },
+        {
+            "done": 88866816,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862640,
+            "total": 125829120
+        },
+        {
+            "done": 91094236,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862704,
+            "total": 125829120
+        },
+        {
+            "done": 93519068,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862765,
+            "total": 125829120
+        },
+        {
+            "done": 95248792,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862825,
+            "total": 125829120
+        },
+        {
+            "done": 98040248,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862885,
+            "total": 125829120
+        },
+        {
+            "done": 100320260,
+            "kind": "progress",
+            "speed": 0,
+            "streams": 1,
+            "t": 1798187862945,
+            "total": 125829120
+        },
+        {
+            "done": 100541312,
+            "kind": "progress",
+            "speed": 48493093,
+            "streams": 1,
+            "t": 1798187862952,
+            "total": 125829120
+        },
+        {
+            "done": 100541312,
+            "kind": "progress",
+            "speed": 48493093,
+            "streams": 2,
+            "t": 1798187862970,
+            "total": 125829120
+        },
+        {
+            "done": 104332508,
+            "kind": "progress",
+            "speed": 48493093,
+            "streams": 1,
+            "t": 1798187863033,
+            "total": 125829120
+        },
+        {
+            "done": 108658688,
+            "kind": "progress",
+            "speed": 48493093,
+            "streams": 1,
+            "t": 1798187863095,
+            "total": 125829120
+        },
+        {
+            "done": 112458972,
+            "kind": "progress",
+            "speed": 48493093,
+            "streams": 1,
+            "t": 1798187863156,
+            "total": 125829120
+        },
+        {
+            "done": 117964800,
+            "kind": "progress",
+            "speed": 48493093,
+            "streams": 1,
+            "t": 1798187863225,
+            "total": 125829120
+        },
+        {
+            "done": 122945536,
+            "kind": "progress",
+            "speed": 48493093,
+            "streams": 1,
+            "t": 1798187863284,
+            "total": 125829120
+        },
+        {
+            "additions": 2,
+            "bytes": 125829120,
+            "file": "C:/tmp/scratch/m3-m4/dl_final/big.bin",
+            "kind": "done",
+            "retirements": 0,
+            "seconds": 4.228,
+            "sha256": "55dbdf260733731b35d21cb70a18a31a62d439cfea77cb4bf59987dd926e99dc",
+            "stalls": 0,
+            "streams_peak": 2,
+            "t": 1798187865124
+        }
+    ],
+    "exitCode": 0,
+    "expectedSha256": "55dbdf260733731b35d21cb70a18a31a62d439cfea77cb4bf59987dd926e99dc",
+    "ok": true,
+    "outDir": "C:/tmp/scratch/m3-m4/dl_final",
+    "path": "C:/tmp/scratch/m3-m4/dl_final/big.bin",
+    "probe": {
+        "contentType": "application/octet-stream",
+        "file": "big.bin",
+        "ok": true,
+        "ranges": true,
+        "size": 125829120,
+        "status": 200,
+        "url": "http://127.0.0.1:8791/big.bin"
+    },
+    "sha256": "55dbdf260733731b35d21cb70a18a31a62d439cfea77cb4bf59987dd926e99dc",
+    "stats": {
+        "additions": 2,
+        "peakStreams": 2,
+        "retirements": 0,
+        "stalls": 0
+    },
+    "streams": 4,
+    "target": "C:/tmp/scratch/m3-m4/dl_final/big.bin",
+    "timestamp": "2026-12-25T16:37:45",
+    "url": "http://127.0.0.1:8791/big.bin"
+}

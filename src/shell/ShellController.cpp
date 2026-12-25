@@ -3,6 +3,7 @@
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
 #include "core/NavigationRules.h"
+#include "core/download/DownloadManager.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
 #include "core/route/LocalStaticServer.h"
@@ -299,6 +300,8 @@ QPointer<BrowserStore> g_store;
 QVector<QPointer<ShellController>> g_windows;
 QSharedPointer<tb::RouteRules> g_routeRules;
 QVector<QJsonObject> g_routeHits;
+QPointer<tb::DownloadManager> g_downloadManager;
+QJsonArray g_downloadEvents;
 
 QString sessionFilePath(const QString &configDir)
 {
@@ -385,6 +388,24 @@ bool ShellController::start()
     m_settings = std::make_unique<QSettings>(
         QDir(m_options.configDir).filePath(QStringLiteral("config.ini")), QSettings::IniFormat);
     loadSettings();
+
+    // ---- download manager (M4): process-wide queue + concurrency ----
+    if (!g_downloadManager) {
+        g_downloadManager = new tb::DownloadManager(qApp);
+        QObject::connect(g_downloadManager, &tb::DownloadManager::taskEvent, qApp,
+                         [](const QJsonObject &ev) {
+                             for (const QPointer<ShellController> &w : g_windows) {
+                                 if (w)
+                                     w->onDownloadEvent(ev);
+                             }
+                         });
+    }
+    g_downloadManager->setConcurrency(m_downloadConcurrency);
+    g_downloadManager->setDefaultStreams(m_downloadStreams);
+    if (g_store && g_store->isOpen())
+        g_store->markUnfinishedDownloadsPaused();
+    if (!m_isChild)
+        loadStoredDownloads();
 
     // ---- routing rules / proxy (M3) ----
     if (!g_routeRules) {
@@ -686,8 +707,11 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
     const QString dlDir = m_pendingDownloadProbe ? m_pendingDownloadOutDir : m_downloadDir;
     if (!dlDir.isEmpty())
         engine->setDownloadDir(dlDir);
+    engine->setDownloadConfig(m_downloadSegmented, m_downloadStreams);
     if (m_pendingDownloadProbe)
         m_pendingDownloadProbe = false;
+    connect(engine, &BrowserEngine::segmentedDownloadRequested, this,
+            [this](const QJsonObject &job) { startSegmentedJob(job); });
 
     engine->setAcceleratorHandler([this](int vk, int mods) { return handleVirtualKey(vk, mods); });
     engine->setSuspendDelayMs(m_options.suspendDelayMs);
@@ -2120,21 +2144,87 @@ int ShellController::updateDownloadEntry(const QString &key,
     return -1;
 }
 
+QVariantMap ShellController::downloadEntry(const QString &key) const
+{
+    for (const QVariantMap &m : m_downloads) {
+        if (m.value(QStringLiteral("key")).toString() == key)
+            return m;
+    }
+    return QVariantMap();
+}
+
+void ShellController::persistDownloadEntry(const QVariantMap &entry, bool force)
+{
+    if (!g_store || !g_store->isOpen())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!force && now - m_lastDownloadPersistMs < 2000)
+        return;
+    m_lastDownloadPersistMs = now;
+    const QString state = entry.value(QStringLiteral("state")).toString();
+    const bool finished = state == QLatin1String("done") || state == QLatin1String("failed")
+        || state == QLatin1String("canceled");
+    g_store->recordDownload(entry.value(QStringLiteral("url")).toString(),
+                            entry.value(QStringLiteral("key")).toString(),
+                            entry.value(QStringLiteral("total")).toLongLong(),
+                            entry.value(QStringLiteral("received")).toLongLong(), state,
+                            entry.value(QStringLiteral("engine")).toString(),
+                            entry.value(QStringLiteral("error")).toString(),
+                            finished ? now : 0);
+}
+
 void ShellController::onDownloadEvent(const QJsonObject &ev)
 {
     const QString kind = ev.value(QStringLiteral("kind")).toString();
     const QString key = ev.value(QStringLiteral("key")).toString();
+    g_downloadEvents.append(ev);
+    while (g_downloadEvents.size() > 400)
+        g_downloadEvents.removeFirst();
     if (kind == QLatin1String("download-progress")) {
+        const QString evState = ev.value(QStringLiteral("state")).toString();
+        QVariantMap updated;
         updateDownloadEntry(key, [&](QVariantMap &m) {
+            const QString curState = m.value(QStringLiteral("state")).toString();
+            if ((evState.isEmpty() || evState == QLatin1String("active"))
+                && (curState == QLatin1String("done") || curState == QLatin1String("failed")
+                    || curState == QLatin1String("canceled")))
+                return; // a late progress event never revives a finished row
             m.insert(QStringLiteral("received"), qint64(ev.value(QStringLiteral("received")).toDouble()));
             const qint64 total = qint64(ev.value(QStringLiteral("total")).toDouble());
             if (total > 0)
                 m.insert(QStringLiteral("total"), total);
-            if (m.value(QStringLiteral("state")).toString() == QLatin1String("done")
-                || m.value(QStringLiteral("state")).toString() == QLatin1String("failed"))
+            if (ev.contains(QStringLiteral("streams")))
+                m.insert(QStringLiteral("streams"), int(ev.value(QStringLiteral("streams")).toDouble()));
+            if (ev.contains(QStringLiteral("speed")))
+                m.insert(QStringLiteral("speed"), qint64(ev.value(QStringLiteral("speed")).toDouble()));
+            if (!evState.isEmpty())
+                m.insert(QStringLiteral("state"), evState);
+            else if (curState == QLatin1String("paused"))
                 return;
-            m.insert(QStringLiteral("state"), QStringLiteral("active"));
+            else
+                m.insert(QStringLiteral("state"), QStringLiteral("active"));
+            updated = m;
         });
+        if (!updated.isEmpty())
+            persistDownloadEntry(updated, false);
+        emit downloadsChanged();
+        return;
+    }
+    if (kind == QLatin1String("download-stopped")) {
+        const bool canceled = ev.value(QStringLiteral("canceled")).toBool();
+        QVariantMap updated;
+        if (updateDownloadEntry(key, [&](QVariantMap &m) {
+                m.insert(QStringLiteral("state"),
+                         canceled ? QStringLiteral("canceled") : QStringLiteral("paused"));
+                m.insert(QStringLiteral("received"),
+                         qint64(ev.value(QStringLiteral("received")).toDouble()));
+                const qint64 total = qint64(ev.value(QStringLiteral("total")).toDouble());
+                if (total > 0)
+                    m.insert(QStringLiteral("total"), total);
+                m.insert(QStringLiteral("speed"), qint64(0));
+                updated = m;
+            }) >= 0)
+            persistDownloadEntry(updated, true);
         emit downloadsChanged();
         return;
     }
@@ -2147,35 +2237,15 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
         m.insert(QStringLiteral("engine"), ev.value(QStringLiteral("engine")).toString());
         m.insert(QStringLiteral("state"), QStringLiteral("active"));
         m.insert(QStringLiteral("received"), qint64(0));
-        m.insert(QStringLiteral("total"), qint64(0));
+        m.insert(QStringLiteral("total"), qint64(ev.value(QStringLiteral("size")).toDouble()));
+        m.insert(QStringLiteral("streams"), 0);
+        m.insert(QStringLiteral("speed"), qint64(0));
         m.insert(QStringLiteral("error"), QString());
         m.insert(QStringLiteral("startedAt"), QDateTime::currentMSecsSinceEpoch());
-        const int idx = updateDownloadEntry(key, [&](QVariantMap &existing) {
-            existing = m;
-        });
+        const int idx = updateDownloadEntry(key, [&](QVariantMap &existing) { existing = m; });
         if (idx < 0)
             m_downloads.append(m);
-        emit downloadsChanged();
-        return;
-    }
-    if (kind == QLatin1String("custom-start")) {
-        if (updateDownloadEntry(key, [&](QVariantMap &m) {
-                m.insert(QStringLiteral("url"), ev.value(QStringLiteral("url")).toString());
-                m.insert(QStringLiteral("state"), QStringLiteral("active"));
-            }) < 0) {
-            QVariantMap m;
-            m.insert(QStringLiteral("key"), key);
-            m.insert(QStringLiteral("name"), QFileInfo(key).fileName());
-            m.insert(QStringLiteral("url"), ev.value(QStringLiteral("url")).toString());
-            m.insert(QStringLiteral("path"), key);
-            m.insert(QStringLiteral("engine"), QStringLiteral("segmented"));
-            m.insert(QStringLiteral("state"), QStringLiteral("active"));
-            m.insert(QStringLiteral("received"), qint64(0));
-            m.insert(QStringLiteral("total"), qint64(0));
-            m.insert(QStringLiteral("error"), QString());
-            m.insert(QStringLiteral("startedAt"), QDateTime::currentMSecsSinceEpoch());
-            m_downloads.append(m);
-        }
+        persistDownloadEntry(m, true);
         emit downloadsChanged();
         return;
     }
@@ -2184,14 +2254,20 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
         const QString path = ev.value(QStringLiteral("path")).toString();
         const qint64 size = qint64(ev.value(QStringLiteral("size")).toDouble());
         const QString error = ev.value(QStringLiteral("error")).toString();
+        QVariantMap updated;
         if (updateDownloadEntry(key, [&](QVariantMap &m) {
                 m.insert(QStringLiteral("state"),
                          done ? QStringLiteral("done") : QStringLiteral("failed"));
-                m.insert(QStringLiteral("path"), path);
+                if (!path.isEmpty())
+                    m.insert(QStringLiteral("path"), path);
                 m.insert(QStringLiteral("received"), done ? size : m.value(QStringLiteral("received")));
                 if (done)
                     m.insert(QStringLiteral("total"), size);
+                if (ev.contains(QStringLiteral("sha256")))
+                    m.insert(QStringLiteral("sha256"), ev.value(QStringLiteral("sha256")).toString());
                 m.insert(QStringLiteral("error"), error);
+                m.insert(QStringLiteral("speed"), qint64(0));
+                updated = m;
             }) < 0) {
             QVariantMap m;
             m.insert(QStringLiteral("key"), key);
@@ -2206,8 +2282,89 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
             m.insert(QStringLiteral("error"), error);
             m.insert(QStringLiteral("startedAt"), QDateTime::currentMSecsSinceEpoch());
             m_downloads.append(m);
+            updated = m;
         }
+        persistDownloadEntry(updated, true);
         emit downloadsChanged();
+    }
+}
+
+void ShellController::startSegmentedJob(const QJsonObject &job)
+{
+    if (!g_downloadManager)
+        return;
+    tb::DownloadRequest req;
+    req.key = job.value(QStringLiteral("key")).toString();
+    req.url = QUrl(job.value(QStringLiteral("url")).toString());
+    req.targetPath = job.value(QStringLiteral("target")).toString();
+    if (req.targetPath.isEmpty())
+        req.targetPath = req.key;
+    if (req.key.isEmpty())
+        req.key = req.targetPath;
+    req.cookieHeader = job.value(QStringLiteral("cookie")).toString();
+    req.referer = job.value(QStringLiteral("referer")).toString();
+    req.userAgent = job.value(QStringLiteral("userAgent")).toString();
+    req.proxy = m_activeProxy.proxyForUrl(req.url);
+    g_downloadManager->enqueue(req, m_downloadStreams);
+}
+
+void ShellController::loadStoredDownloads()
+{
+    if (!g_store || !g_store->isOpen())
+        return;
+    const QVector<QVariantMap> rows = g_store->downloads();
+    for (const QVariantMap &row : rows) {
+        const QString key = row.value(QStringLiteral("targetPath")).toString();
+        if (key.isEmpty() || !downloadEntry(key).isEmpty())
+            continue;
+        QVariantMap m = row;
+        m.insert(QStringLiteral("key"), key);
+        m.insert(QStringLiteral("name"), QFileInfo(key).fileName());
+        m.insert(QStringLiteral("path"), key);
+        m.insert(QStringLiteral("startedAt"), row.value(QStringLiteral("createdAt")).toLongLong());
+        const QString state = row.value(QStringLiteral("state")).toString();
+        if (state == QLatin1String("active") || state == QLatin1String("probing")
+            || state == QLatin1String("queued")) {
+            m.insert(QStringLiteral("state"), QStringLiteral("paused"));
+            g_store->recordDownload(row.value(QStringLiteral("url")).toString(), key,
+                                    row.value(QStringLiteral("total")).toLongLong(),
+                                    row.value(QStringLiteral("received")).toLongLong(),
+                                    QStringLiteral("paused"),
+                                    row.value(QStringLiteral("engine")).toString(), QString(), 0);
+        }
+        m.insert(QStringLiteral("speed"), qint64(0));
+        m_downloads.append(m);
+    }
+    if (!rows.isEmpty())
+        emit downloadsChanged();
+}
+
+void ShellController::applyDownloadSettingsToEngines()
+{
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (!w)
+            continue;
+        for (const Tab &t : w->m_tabs) {
+            if (t.engine)
+                t.engine->setDownloadConfig(m_downloadSegmented, m_downloadStreams);
+        }
+    }
+}
+
+void ShellController::removeDownloadParts(const QString &targetPath)
+{
+    const QFileInfo fi(targetPath);
+    const QString dir = fi.absolutePath();
+    const QString name = fi.fileName();
+    QDir d(dir);
+    const QStringList entries = d.entryList(QDir::Files);
+    for (const QString &entry : entries) {
+        if (entry == name + QStringLiteral(".part")
+            || entry == name + QStringLiteral(".part.json")
+            || entry == name + QStringLiteral(".part.lock")
+            || (entry.startsWith(name + QLatin1Char('.')) && entry.endsWith(QStringLiteral(".part")))) {
+            QFile::remove(d.filePath(entry));
+        }
     }
 }
 
@@ -2235,10 +2392,105 @@ void ShellController::clearFinishedDownloads()
 {
     QVector<QVariantMap> kept;
     for (const QVariantMap &m : m_downloads) {
-        if (m.value(QStringLiteral("state")).toString() == QLatin1String("active"))
+        const QString state = m.value(QStringLiteral("state")).toString();
+        if (state == QLatin1String("active") || state == QLatin1String("queued")
+            || state == QLatin1String("paused"))
             kept.append(m);
     }
     m_downloads = kept;
+    if (g_store && g_store->isOpen())
+        g_store->clearDownloads();
+    emit downloadsChanged();
+}
+
+void ShellController::pauseDownload(const QString &key)
+{
+    if (g_downloadManager)
+        g_downloadManager->pause(key);
+}
+
+void ShellController::resumeDownload(const QString &key)
+{
+    if (!g_downloadManager)
+        return;
+    const QString state = g_downloadManager->stateOf(key);
+    if (!state.isEmpty()) {
+        if (state == QLatin1String("paused"))
+            g_downloadManager->resume(key);
+        else if (state == QLatin1String("failed") || state == QLatin1String("canceled"))
+            g_downloadManager->retry(key);
+        return;
+    }
+    // A paused row restored from the downloads table (no in-memory task):
+    // enqueue it fresh; the engine adopts the leftover part when it matches.
+    const QVariantMap entry = downloadEntry(key);
+    const QUrl url(entry.value(QStringLiteral("url")).toString());
+    if (url.isEmpty())
+        return;
+    tb::DownloadRequest req;
+    req.key = key;
+    req.url = url;
+    req.targetPath = key;
+    req.proxy = m_activeProxy.proxyForUrl(url);
+    g_downloadManager->enqueue(req, m_downloadStreams);
+    QVariantMap updated;
+    updateDownloadEntry(key, [&](QVariantMap &m) {
+        m.insert(QStringLiteral("state"), QStringLiteral("queued"));
+        m.insert(QStringLiteral("error"), QString());
+        updated = m;
+    });
+    if (!updated.isEmpty())
+        persistDownloadEntry(updated, true);
+    emit downloadsChanged();
+}
+
+void ShellController::cancelDownload(const QString &key)
+{
+    if (!g_downloadManager)
+        return;
+    if (!g_downloadManager->stateOf(key).isEmpty()) {
+        g_downloadManager->cancel(key);
+        return;
+    }
+    removeDownloadParts(key);
+    QVariantMap updated;
+    if (updateDownloadEntry(key, [&](QVariantMap &m) {
+            m.insert(QStringLiteral("state"), QStringLiteral("canceled"));
+            m.insert(QStringLiteral("speed"), qint64(0));
+            updated = m;
+        }) >= 0) {
+        persistDownloadEntry(updated, true);
+        emit downloadsChanged();
+    }
+}
+
+void ShellController::retryDownload(const QString &key)
+{
+    if (!g_downloadManager)
+        return;
+    const QString state = g_downloadManager->stateOf(key);
+    if (!state.isEmpty()) {
+        g_downloadManager->retry(key);
+        return;
+    }
+    const QVariantMap entry = downloadEntry(key);
+    const QUrl url(entry.value(QStringLiteral("url")).toString());
+    if (url.isEmpty())
+        return;
+    tb::DownloadRequest req;
+    req.key = key;
+    req.url = url;
+    req.targetPath = key;
+    req.proxy = m_activeProxy.proxyForUrl(url);
+    g_downloadManager->enqueue(req, m_downloadStreams);
+    QVariantMap updated;
+    updateDownloadEntry(key, [&](QVariantMap &m) {
+        m.insert(QStringLiteral("state"), QStringLiteral("queued"));
+        m.insert(QStringLiteral("error"), QString());
+        updated = m;
+    });
+    if (!updated.isEmpty())
+        persistDownloadEntry(updated, true);
     emit downloadsChanged();
 }
 
@@ -2704,6 +2956,9 @@ void ShellController::loadSettings()
     if (m_downloadDir.isEmpty())
         m_downloadDir = defaultDownloadDir();
     m_downloadDir = QDir::cleanPath(m_downloadDir);
+    m_downloadStreams = qBound(1, m_settings->value(QStringLiteral("browser.downloadStreams"), 4).toInt(), 16);
+    m_downloadConcurrency = qBound(1, m_settings->value(QStringLiteral("browser.downloadConcurrency"), 3).toInt(), 8);
+    m_downloadSegmented = m_settings->value(QStringLiteral("browser.downloadSegmented"), true).toBool();
     m_routingEnabled = m_settings->value(QStringLiteral("routing.enabled"), true).toBool();
     m_proxy = tb::ProxySettings::load(*m_settings);
 }
@@ -2811,6 +3066,41 @@ void ShellController::setRestoreSession(bool on)
         return;
     m_restoreSession = on;
     saveSetting(QStringLiteral("browser.restoreSession"), on);
+    emit settingsChanged();
+}
+
+void ShellController::setDownloadStreams(int n)
+{
+    n = qBound(1, n, 16);
+    if (m_downloadStreams == n)
+        return;
+    m_downloadStreams = n;
+    saveSetting(QStringLiteral("browser.downloadStreams"), n);
+    if (g_downloadManager)
+        g_downloadManager->setDefaultStreams(n);
+    applyDownloadSettingsToEngines();
+    emit settingsChanged();
+}
+
+void ShellController::setDownloadConcurrency(int n)
+{
+    n = qBound(1, n, 8);
+    if (m_downloadConcurrency == n)
+        return;
+    m_downloadConcurrency = n;
+    saveSetting(QStringLiteral("browser.downloadConcurrency"), n);
+    if (g_downloadManager)
+        g_downloadManager->setConcurrency(n);
+    emit settingsChanged();
+}
+
+void ShellController::setDownloadSegmented(bool on)
+{
+    if (m_downloadSegmented == on)
+        return;
+    m_downloadSegmented = on;
+    saveSetting(QStringLiteral("browser.downloadSegmented"), on);
+    applyDownloadSettingsToEngines();
     emit settingsChanged();
 }
 
@@ -3383,10 +3673,11 @@ void ShellController::pollDownloadTest(int quiet)
     if (m_finished)
         return;
     WebView2Engine *engine = activeEngine();
-    const bool active = engine && engine->hasActiveDownloads();
+    const bool active = (engine && engine->hasActiveDownloads())
+        || (g_downloadManager && g_downloadManager->hasActive());
     quiet = active ? 0 : quiet + 1;
     const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - m_downloadStartMs;
-    if ((quiet >= 3 && elapsed >= 800) || elapsed >= 30000) {
+    if ((quiet >= 3 && elapsed >= 800) || elapsed >= 120000) {
         writeDownloadReport(active);
         finishAndQuit();
         return;
@@ -3397,7 +3688,9 @@ void ShellController::pollDownloadTest(int quiet)
 void ShellController::writeDownloadReport(bool stillActive)
 {
     WebView2Engine *engine = activeEngine();
-    const QJsonArray events = engine ? engine->downloadEvents() : QJsonArray();
+    QJsonArray events = g_downloadEvents;
+    if (events.isEmpty() && engine)
+        events = engine->downloadEvents();
     QJsonObject report;
     report.insert(QStringLiteral("timestamp"),
                   QDateTime::currentDateTime().toString(Qt::ISODate));

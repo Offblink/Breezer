@@ -144,6 +144,61 @@ Item {
                         onClicked: browser.openDownloadDir()
                     }
                 }
+                SettingRow {
+                    width: parent.width
+                    label: "分段下载引擎"
+                    desc: "http(s) 下载走自研分段引擎（暂停/继续/断点续传）；关闭后全部走 WebView2 原生"
+                    ToggleSwitch {
+                        checked: browser.downloadSegmented
+                        onToggled: (value) => browser.setDownloadSegmented(value)
+                    }
+                }
+                SettingRow {
+                    width: parent.width
+                    label: "单任务流数上限"
+                    desc: "1–16 条并行连接（默认 4；起 2，按速率自适应、停滞降流）"
+                    DialogButton {
+                        text: "−"
+                        onClicked: browser.setDownloadStreams(browser.downloadStreams - 1)
+                    }
+                    Text {
+                        width: 28
+                        height: 32
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: browser.downloadStreams
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                    }
+                    DialogButton {
+                        text: "+"
+                        onClicked: browser.setDownloadStreams(browser.downloadStreams + 1)
+                    }
+                }
+                SettingRow {
+                    width: parent.width
+                    label: "并发下载任务"
+                    desc: "同时进行的分段任务数（1–8，默认 3）；超出部分排队"
+                    DialogButton {
+                        text: "−"
+                        onClicked: browser.setDownloadConcurrency(browser.downloadConcurrency - 1)
+                    }
+                    Text {
+                        width: 28
+                        height: 32
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: browser.downloadConcurrency
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                    }
+                    DialogButton {
+                        text: "+"
+                        onClicked: browser.setDownloadConcurrency(browser.downloadConcurrency + 1)
+                    }
+                }
             }
 
             // ---- 关于 ----

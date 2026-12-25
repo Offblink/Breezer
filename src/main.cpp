@@ -1,4 +1,4 @@
-#include "core/download/SimpleDownload.h"
+#include "core/download/DownloadEngine.h"
 #include "core/route/RouteRules.h"
 #include "shell/ShellController.h"
 
@@ -32,45 +32,80 @@ int runHeadlessDownload(const QUrl &url, const QString &outDir, const QString &j
                         const QString &proxyUrl)
 {
     QDir().mkpath(outDir);
-    QString name = QUrl::fromPercentEncoding(url.fileName().toUtf8());
-    if (name.isEmpty())
-        name = QStringLiteral("download.bin");
-    const QString target = QDir(outDir).filePath(name);
-
-    SimpleDownload dl;
+    tb::SegmentedDownload dl;
+    tb::DownloadOptions opts;
+    opts.url = url;
+    opts.destDir = outDir;
+    opts.streams = streams > 0 ? qBound(1, streams, tb::kMaxStreams) : 4;
+    opts.expectedSha256 = tb::normalizeSha256(expectedSha);
+    opts.resume = true;
+    opts.probeFirst = true;
     if (noProxy) {
-        dl.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+        opts.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
     } else if (!proxyUrl.isEmpty()) {
         const QUrl pu(proxyUrl);
-        dl.setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, pu.host(),
-                                  pu.port() > 0 ? pu.port() : 8080));
+        if (pu.scheme().startsWith(QLatin1String("socks"))) {
+            opts.proxy = QNetworkProxy(QNetworkProxy::Socks5Proxy, pu.host(),
+                                       pu.port() > 0 ? pu.port() : 1080);
+        } else {
+            opts.proxy = QNetworkProxy(QNetworkProxy::HttpProxy, pu.host(),
+                                       pu.port() > 0 ? pu.port() : 8080);
+        }
     } else {
         const QList<QNetworkProxy> proxies =
             QNetworkProxyFactory::systemProxyForQuery(QNetworkProxyQuery(url));
-        dl.setProxy(proxies.isEmpty() ? QNetworkProxy(QNetworkProxy::NoProxy) : proxies.first());
+        opts.proxy = proxies.isEmpty() ? QNetworkProxy(QNetworkProxy::NoProxy) : proxies.first();
     }
+    dl.setOptions(opts);
 
     int exitCode = 1;
     QString finalPath;
     QString error;
     bool timedOut = false;
+    bool stopped = false;
     QEventLoop loop;
-    QObject::connect(&dl, &SimpleDownload::finished,
+    QObject::connect(&dl, &tb::SegmentedDownload::finished,
                      [&](bool, const QString &path, const QString &err, int code) {
                          exitCode = code;
                          finalPath = path;
                          error = err;
                          loop.quit();
                      });
-    QTimer::singleShot(120000, &loop, [&]() {
+    QObject::connect(&dl, &tb::SegmentedDownload::stopped, [&](bool canceled) {
+        Q_UNUSED(canceled);
+        stopped = true;
+        exitCode = 130;
+        error = QStringLiteral("stopped");
+        loop.quit();
+    });
+    QTimer::singleShot(300000, &loop, [&]() {
         timedOut = true;
         exitCode = 1;
         error = QStringLiteral("timeout");
+        dl.pause();
         loop.quit();
     });
-    dl.start(url, target, QString(), QString(), expectedSha);
+    dl.start();
     if (dl.isRunning())
         loop.exec();
+
+    const tb::DownloadProbeResult probe = dl.probeResult();
+    const tb::DownloadStats stats = dl.stats();
+    QJsonObject probeObj;
+    probeObj.insert(QStringLiteral("url"), probe.url.toString());
+    probeObj.insert(QStringLiteral("file"), probe.filename);
+    probeObj.insert(QStringLiteral("size"), double(probe.size));
+    probeObj.insert(QStringLiteral("ranges"), probe.ranges);
+    probeObj.insert(QStringLiteral("status"), probe.status);
+    probeObj.insert(QStringLiteral("contentType"), probe.contentType);
+    probeObj.insert(QStringLiteral("ok"), probe.ok);
+    if (!probe.error.isEmpty())
+        probeObj.insert(QStringLiteral("error"), probe.error);
+    QJsonObject statsObj;
+    statsObj.insert(QStringLiteral("peakStreams"), stats.peakStreams);
+    statsObj.insert(QStringLiteral("additions"), stats.additions);
+    statsObj.insert(QStringLiteral("retirements"), stats.retirements);
+    statsObj.insert(QStringLiteral("stalls"), stats.stalls);
 
     QJsonObject report;
     report.insert(QStringLiteral("timestamp"),
@@ -78,14 +113,21 @@ int runHeadlessDownload(const QUrl &url, const QString &outDir, const QString &j
     report.insert(QStringLiteral("url"), url.toString());
     report.insert(QStringLiteral("outDir"), outDir);
     report.insert(QStringLiteral("streams"), streams);
-    report.insert(QStringLiteral("target"), target);
+    report.insert(QStringLiteral("target"), dl.targetPath());
     report.insert(QStringLiteral("path"), finalPath);
     report.insert(QStringLiteral("exitCode"), exitCode);
     report.insert(QStringLiteral("ok"), exitCode == 0);
+    report.insert(QStringLiteral("probe"), probeObj);
+    report.insert(QStringLiteral("stats"), statsObj);
+    report.insert(QStringLiteral("sha256"), dl.sha256Hex());
+    if (!expectedSha.isEmpty())
+        report.insert(QStringLiteral("expectedSha256"), tb::normalizeSha256(expectedSha));
     if (!error.isEmpty())
         report.insert(QStringLiteral("error"), error);
     if (timedOut)
         report.insert(QStringLiteral("timedOut"), true);
+    if (stopped)
+        report.insert(QStringLiteral("stopped"), true);
     report.insert(QStringLiteral("events"), dl.events());
     QDir().mkpath(QFileInfo(jsonPath).absolutePath());
     QFile out(jsonPath);
