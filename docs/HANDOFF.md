@@ -1,8 +1,8 @@
-# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 / M3 / M4 完成）
+# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 / M3 / M4 / M5 完成）
 
 - 日期：2026-12-25
-- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；**M3 路由与代理已落地并验证**（见 §8）；**M4 分段下载引擎已落地并验证**（见 §9）；M5–M6 未开始。
-- 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`、`docs/shots/m2-*`（截图 + JSON）
+- 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；**M3 路由与代理已落地并验证**（见 §8）；**M4 分段下载引擎已落地并验证**（见 §9）；**M5 数据与诊断已落地并验证**（见 §10）；M6 未开始。
+- 结果归档：`docs/shots/m0-*.json`、`docs/shots/m0-04-grab-150pct.png`、`docs/shots/m1-*.png`、`docs/shots/m2-*`、`docs/shots/m3-*`、`docs/shots/m4-*`、`docs/shots/m5-*.png`（截图 + JSON）
 - 环境：WebView2 Runtime 159.0.4402.78；WebView2 SDK 1.0.3719.77（`~/.nuget/packages/microsoft.web.webview2`）；Qt 6.8.3 msvc2022_64；本机显示 1493×933 逻辑 @ 150%（物理 2240×1400）；VS 2022 Build Tools。
 
 ## 1. 门结果
@@ -74,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - **M2**：✅ 已落地并验证（多窗口/弹窗策略、后台 suspend、标签拖拽/拖出、会话恢复、查找条、错误页、查看源代码、打印/内置 PDF、完整右键菜单、权限弹窗、外部协议、`ProcessFailed`、窗口级 HTML5 全屏）——见 §7；剩余细项（历史/书签页 UI、omnibox 建议等）见 §7.6。
 - **M3**：✅ 已落地并验证（RouteRules/RouteHandler/LocalStaticServer/ProxyConfig、规则设置页/屏蔽页/本地站/命中日志/代理、热重载、`--route-test`）——见 §8；SW 站点仍按 M0 实测限制（WebResourceRequested 不覆盖 SW 应答）。
 - **M4**：✅ 已落地并验证（Flower 语义分段引擎 DownloadProbe/DownloadLanding/DownloadEngine/DownloadManager 替换 SimpleDownload；并发队列、暂停/继续/取消/重试、`.part` 条子/锁/接续、downloads 表、下载页与设置 UI、CLI 探针）——见 §9。
-- M5：SQLite（history/bookmarks/downloads/zoom/permissions）、session.json、清浏览数据、`tenderbrowser://diagnostics`。
+- **M5**：✅ 已落地并验证（history 表与历史页、书签管理页、omnibox 本地建议、favicon、清浏览数据、诊断页、强调色/搜索引擎、权限管理、下载移除记录、下载完成 Toast、新标签页常用站点）——见 §10。
 - M6：默认浏览器注册与 `ms-settings:defaultapps?registeredAppUser=...`、`--assoc-probe`、单实例 `QLocalServer`、托盘/任务栏 AUMID/图标、打包安装脚本、`--uninstall-cleanup`。
 - 依赖：M0 未加 QML 组件库（只复制了 `Expressive.qml`）；M1 按 UIUX 需要再同步 `qml/components/` 并扩展 `tools/sync-tender-ui.ps1` 清单。
 
@@ -308,3 +308,69 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 5. **`QString()` 绑进 `TEXT NOT NULL` 是 NULL**：`recordDownload` 的 `error` 默认空 QString 在 SQLite 触发 NOT NULL 约束，insert 静默失败（测试 `rows.size()==0`）；绑定前 `error.isNull() ? "" : error`。
 6. **Fake HTTP 服务器响应 `Connection: close` 时仍要发完字节**：`sock->write(out + body); flush(); disconnectFromHost()` 对小负载 OK；慢滴流用 `QTimer` 分块并在 socket 销毁时自动停。
 7. **下载测试的「起始字节」断言**：探测阶段 HEAD 合作时不发 GET peek（只有 HEAD），所以续传后 `rangeStarts()` 首项直接是 frontier，可精确断言 `after.first() == frontier`；要杀进程复现需保证 pause 前沿 > 首个分片中点（否则首个分片 Range 校验 + 池请求会多要一次，`fetched < size` 不成立）。
+
+## 10. M5 数据与诊断实现与验证（2026-12-25）
+
+### 10.1 已实现
+
+- **历史**：`history(url PK, title, visit_count, first_visit, last_visit)` 表 + 索引（`BrowserStore::addHistoryVisit/history/removeHistory/clearHistory/historyCount/trimHistory`）。`NavigationCompleted` 成功且非内部页（http/https/file）时 upsert（空标题不覆盖旧标题，`visit_count+1`），按 `history.maxItems`（默认 5000）裁剪。`tenderbrowser://history` QML 页（`HistoryPage.qml`）：搜索框过滤、按天分组（今天/昨天/YYYY-MM-DD）、行（favicon/标题/主机+访问次数/时间/悬停删除）、点击当前标签打开、中键新标签、清空历史二次确认 overlay。
+- **书签管理页**：`tenderbrowser://bookmarks`（`BookmarksPage.qml`）：全部书签（含文件夹名 chip）、搜索、悬停编辑/删除、点击打开/中键新标签、右上「添加书签」；编辑/新建复用 `bookmarkDialog`（新增 `openBookmarkEditor(id)`/`newBookmark()`，编辑时标题/URL/文件夹预填；`Ctrl+D` 仍按当前页打开）。收藏栏/文件夹逻辑不变。
+- **omnibox 本地建议**：`ShellController::omniboxSuggestions(text)` + `Omnibox::historyFrecency/omniboxTextMatches`（visit_count × 最近衰减：<1d 1.0 / <7d 0.7 / <30d 0.4 / 更早 0.15）；有输入：首行搜索/访问 + 标签页≤3 + 书签≤2 + 历史≤5（frecency 排序，按 URL 去重）；空输入：最近关闭≤3 + 历史前 6。**独立非聚焦 tool 窗口** `omniboxPopup`（`Qt.Tool | FramelessWindowHint | WindowDoesNotAcceptFocus | WindowStaysOnTopHint`，`omnibox.mapToGlobal` 定位，宽 max(omnibox,420)≤640、高≤420）；键盘 ↑↓ 循环、Enter 当前、Alt+Enter 新标签、Tab 补全并保持焦点、Esc 关闭并还焦点；点击行同 Enter；150ms 防抖。
+- **favicon 抓取**：`WebView2Engine` 挂 `ICoreWebView2_15::add_FaviconChanged` + `GetFavicon(PNG)`，`IStream` 读成 `data:image/png;base64,…` 经 `BrowserEngine::faviconChanged` 发出；`ShellController` 写到 `Tab.favicon` 并按 host 缓存（历史/书签/常用站点行共享），`FaviconBadge.qml` 有图显示图、无图回退首字母色块（标签条 16、历史/书签 20、常用站点 32）。
+- **清浏览数据**：设置页「数据」→「清除浏览数据…」overlay 对话框（历史记录 / 缓存 / Cookie 与站点数据 / 下载记录，可勾选）→ `clearBrowsingData(...)`：历史清 `history` 表；下载记录只清已完成/失败/取消（不删文件）；WebView2 经 `WebView2Env::clearBrowsingData(flags)` 调 `ICoreWebView2Profile2::ClearBrowsingData`（profile 由首个 controller 捕获并保留到 env 状态）：history→`BROWSING_HISTORY`、cache→`DISK_CACHE|CACHE_STORAGE`、cookies→`COOKIES|ALL_DOM_STORAGE`；完成后状态条提示。
+- **诊断页**：`tenderbrowser://diagnostics`（`DiagnosticsPage.qml`）：版本/WebView2/Qt/配置目录/UA 信息卡 + 编解码/MSE/Web API 两列 ✓/✗ 清单 + 缺 H.264/AAC 红条 + 运行自检/复制报告；`runDiagnostics()` 用当前引擎，若无则懒建隐藏 `m_diagEngine`，执行 `compatProbeScript()` 并把结果存 `m_diagResult`；`copyDiagnosticsReport()` 拼文本到剪贴板。
+- **强调色 / 搜索引擎**：`config.ini` `accent`（20 色，默认 cobalt）+ `browser.searchEngine`（bing/baidu/google/duckduckgo）；设置页外观加 20 色圆点（选中外圈、实时生效）、浏览器加搜索引擎分段按钮。`qml/Expressive.qml` 在原 Tender 复制基础上追加 `accent/accentTable/accentColor/onAccentColor/customAccent` 并让 `primary/contentPrimary/primaryContainer/contentPrimaryContainer` 随 accent 派生（cobalt 保持原 M3 色值）；`BrowserWindow` 以 Binding 写入 `Expressive.accent`。**注意：`Expressive.qml` 自此有意偏离 Tender 原文件**，`qml/tender-ui.sha256` 已更新为本文件哈希；重跑 `sync-tender-ui.ps1` 会覆盖掉 accent 段，届时需重新应用本段或把同步脚本改为排除该文件。
+- **站点权限管理**：设置页「站点权限」列出 `permissions` 表（origin · 权限名、当前允许/阻止），允许/阻止/移除（写 1/2/0）；`permissions` 表补 `updated_at`（旧库 `PRAGMA table_info` + `ALTER TABLE` 迁移）。
+- **下载**：下载页每行新增「打开」（已完成，`openDownloadFile`）、已完成/失败/取消行「移除记录」（`removeDownloadRecord` 只删列表行与 downloads 记录，不删磁盘文件）；下载完成/失败触发右下角 `toastWindow`（独立 `Qt.Tool` 非聚焦窗口，420×64，标题+副标题+「打开所在文件夹」/「查看」+关闭；4s 自动消失，点击主体进下载页）。
+- **新标签页 / 内部页导航**：新标签页显示历史常用站点（按 host 去重前 6，含 favicon；空历史显示 设置/历史/书签/下载 四入口）；`InternalNav.qml`（设置 · 历史 · 书签 · 下载 · 路由 · 诊断 chips）加入设置/历史/书签/下载/路由/诊断页；主菜单加历史/书签入口；`Ctrl+H` 开历史、`Ctrl+Shift+Delete` 开设置并弹清数据对话框（双通道 QML Shortcut + `processShortcut`，`handleVirtualKey` 补 `VK_DELETE`）。
+
+### 10.2 新增 / 改动文件
+
+```
+新增: qml/InternalNav.qml  qml/FaviconBadge.qml
+新增: qml/HistoryPage.qml  qml/BookmarksPage.qml  qml/DiagnosticsPage.qml
+改动: src/core/BrowserStore.{h,cpp}      history 表/方法、permissions 列表+更新+迁移、removeDownloadRecord
+改动: src/core/Omnibox.{h,cpp}          内部页 history/bookmarks/diagnostics、historyFrecency、omniboxTextMatches
+改动: src/engine/BrowserEngine.h         faviconChanged 信号
+改动: src/engine/WebView2Engine.{h,cpp}  ICoreWebView2_15 favicon 抓取、profile2 捕获、WebView2Env::clearBrowsingData
+改动: src/shell/ShellController.{h,cpp}  M5 属性/方法/信号、建议、诊断、清数据、权限、toast、favicon 缓存
+改动: qml/BrowserWindow.qml              omniboxPopup 独立窗口、toastWindow、页面 Loader、主菜单/快捷键、favicon 绑定、accent Binding
+改动: qml/Expressive.qml                 accent 表与 primary 派生
+改动: qml/SettingsPage.qml               强调色、搜索引擎、数据、站点权限、清数据对话框
+改动: qml/DownloadsPage.qml              内部页导航、打开/移除记录
+改动: qml/NewTabPage.qml                 常用站点/空历史入口
+改动: qml/RoutingPage.qml                内部页导航
+改动: CMakeLists.txt / tests/test_core.cpp (39 tests)
+```
+
+### 10.3 验证（2026-12-25，`dist/TenderBrowser.exe` 最终构建复验）
+
+- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8`；部署 `dist/TenderBrowser.exe`。
+- 单测：`TenderBrowserTests.exe -platform offscreen` → **39 passed, 0 failed**（新增 `storesHistoryVisits`、`storesPermissionListAndDownloadRemoval`、`omniboxSuggestionHelpers`，并扩展内部页映射断言；覆盖空标题不覆盖旧标题、trim、按 host/权限删除、frecency 单调性）。
+- **历史落库**（隔离配置 `cfg2` + 本地 8801 站点，4 次启动访问 index/page2/index/page3）：`history` 三行，`index.html` `visit_count=2` 且 `first_visit < last_visit`，标题为页面 `<title>`（M5 Alpha/Gamma/Beta）。
+- **截图**（`docs/shots/m5-*.png`）：`m5-01-history.png`（按天分组、访问 2 次、搜索框、清空按钮、内部页 chips）、`m5-02-bookmarks.png`（3 书签 + 文件夹 chip + 编辑/删除）、`m5-03-diagnostics.png`（版本/Qt 6.8.3/WebView2 159.0.4402.78/UA + 编解码/MSE 全 ✓）、`m5-04-settings.png`（20 色强调色 + 搜索引擎）、`m5-05-newtab.png`（常用站点）、`m5-12-toast.png`（`download (5).bin 下载完成` + 打开所在文件夹，420×64 logical）。
+- **favicon**：带 `<link rel="icon" href="/fav.png">` 的页面加载后，标签条显示真实 16×16 图标（`m5-06-favicon-tab.png`），不再是首字母色块。
+- **omnibox 建议**（`m5-07-omnibox.png`）：聚焦空输入弹历史（M5 Alpha/Gamma/Beta + 主机 + 底栏提示）；输入 `page2` 弹「搜索」行 + 书签「M5 Beta」；↓ 选中、Enter 打开 page2，弹窗关闭、标签标题/URL 切到 M5 Beta。
+- **强调色**：设置页点粉色圆点 → 立即切到 pink（`m5-08-accent-pink.png`，tab 指示条/开关/链接同步），`config.ini` 落 `accent=pink`。
+- **清浏览数据**：设置页「清除浏览数据…」对话框（`m5-09-clear-dialog.png`，4 项勾选）→ 清除 → 状态条「已清除浏览数据」、`history`/`downloads` 行归零、permissions 保留、WebView2 `ClearBrowsingData` 回调成功（非失败）。
+- **站点权限**：设置页列出 `http://127.0.0.1:8801 · 摄像头 当前：允许`（`m5-10-settings-lower.png`）；点移除 → 行消失显示空态，`permissions` 表为空。
+- **下载 Toast / 移除记录**：页面点 `download` 链接 → 1 MiB 分段下载完成，`download.bin` 落 scratch 下载目录、downloads 表 done，右下 toast 出现并 4s 自动消失（`m5-12-toast.png`）；下载页显示 打开 / 打开所在文件夹 / 移除记录（`m5-11-downloads.png`）；点移除记录 → 列表 5→4 行、downloads 表 5→4 行，磁盘 5 个文件全部保留。
+
+### 10.4 M5 踩过的坑
+
+1. **omnibox 下拉不能画在主窗口里**：WebView2 子 HWND 位于 QML 合成面之上，主窗口内 overlay 在内容区会被网页盖住（实测只露出书签栏那一截）。必须做成独立非聚焦 `Window`（`Qt.Tool | WindowDoesNotAcceptFocus | WindowStaysOnTopHint`）并用 `omnibox.mapToGlobal(0, omnibox.height + 6)` 定位；这样键盘焦点仍留在主窗口 omniboxInput，↑↓/Enter/Tab/Esc 才不会被弹窗抢走。
+2. **favicon 只对有合法图标的站点出现**：`FaviconChanged` 仅在 Chromium 成功解码图标后触发；测试用的手写 base64 PNG 是坏文件（PIL `broken data stream`），浏览器能 GET 但图标为空，表现为“事件不走”——先 `Image.open(...).load()` 验证素材。
+3. **history 的 `title` 是 NOT NULL**：`addHistoryVisit` 传空 `QString()` 绑成 NULL，`excluded.title` 在 `CASE` 里判空不报错但 `INSERT` 会因该行 NOT NULL 失败（整个 upsert 静默不执行、visit_count 不增）；绑定前转成非 null 空串。
+4. **旧库 `permissions` 无 `updated_at`**：`CREATE TABLE IF NOT EXISTS` 不会补列；在 `open()` 里查 `PRAGMA table_info`，缺列时 `ALTER TABLE ADD COLUMN`。
+5. **`onDownloadEvent` 的 done 分支要等事件到达再弹 toast**：实测分段 1 MiB 下载约在点击后 ~0.5–1s 完成；用短固定等待截不到 toast，需轮询窗口列表找 360/420×64 的独立 `TenderBrowser` tool 窗再截图。
+6. **真机点击/滚动的测试驱动**：`computer` 工具对含 Chromium 子窗口的顶层窗会在背景路由拒绝 click/drag/wheel/chord（提示 renderer 只吃系统输入队列），且 `takeover` 被 Windows 拒绝；用自写 PowerShell P/Invoke（`AttachThreadInput` 前后台线程 → `SetForegroundWindow` + `SetWindowPos(HWND_TOPMOST)` → **先 `SetProcessDPIAware()`** → `SetCursorPos`/`mouse_event`/`keybd_event`）才能命中网页与 QML。非 DPI-aware 进程的 `SetCursorPos(318,466)` 会被虚拟化到物理 (477,699)，点空链接。
+
+### 10.5 已知限制
+
+- 历史页/书签页/新标签页的 favicon 来自本次进程 favicon 缓存（按 host），冷启动时尚未访问过的站点回退首字母色块；favicon 不落库。
+- omnibox 建议仅本地（标签/书签/历史/最近关闭），无远程搜索建议（按 SPEC v1）；输入 URL 时会显示「搜索/访问」首行，按 Enter 默认走首行（搜索或访问由 `normalizeOmniboxInput` 决定），选历史/书签需 ↓ 或点击。
+- Toast 同时只显示最近一条（未做多条堆叠/悬停暂停计时）；`browser.confirmCloseWithDownloads` 未接（Qt 6 `QQuickWindow::closing` 不可取消，需另做关闭拦截）。
+- 清除浏览数据不清理 WebView2 自动填充/密码/WebAuthn 等其它 profile 数据（仅 history/cache/cookies/站点数据）；清 Cookie 后已打开页面不会即时刷新登录态。
+- 权限管理是 TenderBrowser 自身 `permissions` 表（实际 WebView2 设置仍由每次 `PermissionRequested` 查表决定），未写回 WebView2 profile 默认权限。
+- 历史页搜索/书签页搜索为前端过滤（最多取最近 500 条历史）；`history.maxItems` 未在设置页暴露（仅 config.ini）。
+- `qml/Expressive.qml` 已偏离 Tender 源；`tools/sync-tender-ui.ps1` 未改（重跑会覆盖 accent 段）。

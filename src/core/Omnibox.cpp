@@ -22,8 +22,7 @@ QString searchUrl(const QString &query, const QString &searchEngine)
 
 QString internalUrlForPage(const QString &page)
 {
-    if (page == QLatin1String("newtab") || page == QLatin1String("settings")
-        || page == QLatin1String("downloads") || page == QLatin1String("routing"))
+    if (isInternalQmlPage(page))
         return QStringLiteral("tenderbrowser://") + page;
     return QString();
 }
@@ -33,11 +32,42 @@ QString internalPageFromUrl(const QString &url)
     const QUrl u(url);
     if (u.scheme().compare(QLatin1String("tenderbrowser"), Qt::CaseInsensitive) != 0)
         return QString();
-    const QString path = u.host().toLower();
-    if (path == QLatin1String("newtab") || path == QLatin1String("settings")
-        || path == QLatin1String("downloads") || path == QLatin1String("routing"))
-        return path;
-    return path;
+    return u.host().toLower();
+}
+
+bool isInternalQmlPage(const QString &page)
+{
+    const QString p = page.toLower();
+    return p == QLatin1String("newtab") || p == QLatin1String("settings")
+        || p == QLatin1String("downloads") || p == QLatin1String("routing")
+        || p == QLatin1String("history") || p == QLatin1String("bookmarks")
+        || p == QLatin1String("diagnostics") || p == QLatin1String("error")
+        || p == QLatin1String("view-source");
+}
+
+double historyFrecency(int visitCount, qint64 lastVisitMs, qint64 nowMs)
+{
+    if (visitCount <= 0)
+        return 0.0;
+    double decay = 0.15;
+    if (lastVisitMs > 0 && nowMs >= lastVisitMs) {
+        const double days = double(nowMs - lastVisitMs) / 86400000.0;
+        if (days < 1.0)
+            decay = 1.0;
+        else if (days < 7.0)
+            decay = 0.7;
+        else if (days < 30.0)
+            decay = 0.4;
+    }
+    return double(visitCount) * decay;
+}
+
+bool omniboxTextMatches(const QString &query, const QString &title, const QString &url)
+{
+    const QString q = query.trimmed().toLower();
+    if (q.isEmpty())
+        return true;
+    return title.toLower().contains(q) || url.toLower().contains(q);
 }
 
 QString normalizeOmniboxInput(const QString &text, const QString &searchEngine)

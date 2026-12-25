@@ -19,6 +19,11 @@ Window {
         property: "dark"
         value: browser ? browser.darkTheme : true
     }
+    Binding {
+        target: Expressive
+        property: "accent"
+        value: browser ? browser.accentName : "cobalt"
+    }
 
     readonly property bool isMaximized: visibility === Window.Maximized
     readonly property bool fullScreenMode: browser ? browser.fullScreen : false
@@ -163,22 +168,15 @@ Window {
                             && tabStrip.dragIndex !== index ? 2 : 0
                         border.color: Expressive.primary
 
-                        Rectangle {
+                        FaviconBadge {
                             width: 16
                             height: 16
-                            radius: Expressive.shapeXs
-                            color: Expressive.secondaryContainer
+                            size: 16
+                            source: modelData.favicon || ""
+                            label: modelData.letter
                             anchors.left: parent.left
                             anchors.leftMargin: 10
                             anchors.verticalCenter: parent.verticalCenter
-                            Text {
-                                anchors.centerIn: parent
-                                text: modelData.letter
-                                color: Expressive.contentSecondaryContainer
-                                font.family: Expressive.fontFamily
-                                font.pixelSize: 10
-                                font.weight: Font.DemiBold
-                            }
                         }
 
                         Text {
@@ -444,25 +442,61 @@ Window {
                     text: win.displayUrl(browser ? browser.url : "", false)
                     onAccepted: {
                         var t = text
-                        text = win.displayUrl(browser.url, false)
-                        omniboxInput.focus = false
+                        omniboxPopup.close(true)
                         browser.navigateRequested(t)
                     }
                     onActiveFocusChanged: {
                         if (activeFocus) {
                             text = win.displayUrl(browser.url, true)
                             selectAll()
+                            omniboxPopup.refresh("")
                         } else {
                             text = win.displayUrl(browser.url, false)
+                            omniboxPopup.open = false
                         }
                     }
+                    onTextEdited: {
+                        omniboxDebounce.restart()
+                    }
                     Keys.onPressed: (event) => {
-                        if (event.key === Qt.Key_Escape) {
-                            text = win.displayUrl(browser.url, false)
-                            omniboxInput.focus = false
+                        if (event.key === Qt.Key_Down) {
+                            if (omniboxPopup.visible) {
+                                omniboxPopup.move(1)
+                                event.accepted = true
+                            }
+                        } else if (event.key === Qt.Key_Up) {
+                            if (omniboxPopup.visible) {
+                                omniboxPopup.move(-1)
+                                event.accepted = true
+                            }
+                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            if (omniboxPopup.visible && omniboxPopup.current()) {
+                                omniboxPopup.activate((event.modifiers & Qt.AltModifier) !== 0)
+                            } else {
+                                var t = omniboxInput.text
+                                omniboxPopup.close(true)
+                                browser.navigateRequested(t)
+                            }
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_Tab) {
+                            var row = omniboxPopup.current()
+                            if (row) {
+                                omniboxInput.text = row["url"] || omniboxInput.text
+                                omniboxInput.selectAll()
+                                omniboxPopup.refresh(omniboxInput.text)
+                                event.accepted = true
+                            }
+                        } else if (event.key === Qt.Key_Escape) {
+                            omniboxPopup.close(true)
                             event.accepted = true
                         }
                     }
+                }
+                Timer {
+                    id: omniboxDebounce
+                    interval: 150
+                    repeat: false
+                    onTriggered: omniboxPopup.refresh(omniboxInput.text)
                 }
 
                 Rectangle {
@@ -739,6 +773,9 @@ Window {
                 : win.internalPage === "settings" ? settingsComp
                 : win.internalPage === "downloads" ? downloadsComp
                 : win.internalPage === "routing" ? routingComp
+                : win.internalPage === "history" ? historyComp
+                : win.internalPage === "bookmarks" ? bookmarksComp
+                : win.internalPage === "diagnostics" ? diagnosticsComp
                 : win.internalPage === "error" ? errorComp
                 : win.internalPage === "view-source" ? viewSourceComp
                 : null
@@ -749,8 +786,179 @@ Window {
     Component { id: settingsComp; SettingsPage {} }
     Component { id: downloadsComp; DownloadsPage {} }
     Component { id: routingComp; RoutingPage {} }
+    Component { id: historyComp; HistoryPage {} }
+    Component { id: bookmarksComp; BookmarksPage {} }
+    Component { id: diagnosticsComp; DiagnosticsPage {} }
     Component { id: errorComp; ErrorPage {} }
     Component { id: viewSourceComp; ViewSourcePage {} }
+
+    // ---- omnibox suggestions popup (separate non-focusable tool window above WebView2) ----
+    Window {
+        id: omniboxPopup
+        objectName: "omniboxPopup"
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
+        transientParent: win
+        color: "transparent"
+        visible: open && rows.length > 0
+        width: Math.min(640, Math.max(omnibox.width, 420), win.width - 8)
+        height: visible ? Math.min(rows.length * 40, 360) + 40 : 0
+
+        property var rows: []
+        property int selected: 0
+        property bool open: false
+
+        function updatePosition() {
+            var p = omnibox.mapToGlobal(0, omnibox.height + 6)
+            var maxX = win.x + win.width - width - 8
+            x = Math.max(win.x + 8, Math.min(Math.round(p.x), maxX))
+            y = Math.round(p.y)
+        }
+        function refresh(query) {
+            rows = browser ? browser.omniboxSuggestions(query) : []
+            selected = 0
+            open = rows.length > 0 && omniboxInput.activeFocus
+            if (open)
+                updatePosition()
+            popupList.positionViewAtBeginning()
+        }
+        function move(delta) {
+            if (rows.length === 0)
+                return
+            selected = (selected + delta + rows.length) % rows.length
+            popupList.positionViewAtIndex(selected, ListView.Contain)
+        }
+        function current() {
+            return (selected >= 0 && selected < rows.length) ? rows[selected] : null
+        }
+        function activate(newTab) {
+            var row = current()
+            if (!row)
+                return
+            var kind = row["kind"] || ""
+            var url = row["url"] || ""
+            var ti = row["tabIndex"]
+            if (kind === "tab" && !newTab)
+                browser.selectTab(ti)
+            else
+                browser.openSuggestion(kind, url, ti, newTab)
+            close(true)
+        }
+        function close(blur) {
+            open = false
+            if (blur) {
+                omniboxInput.text = win.displayUrl(browser.url, false)
+                omniboxInput.focus = false
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeLg
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+            clip: true
+
+            ListView {
+                id: popupList
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: 6
+                height: Math.min(contentHeight, 360)
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                model: omniboxPopup.rows
+
+                delegate: Rectangle {
+                    width: popupList.width
+                    height: 40
+                    color: index === omniboxPopup.selected
+                        ? Expressive.primaryContainer
+                        : (rowMouse.containsMouse ? Expressive.hover : "transparent")
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: {
+                            var k = modelData["kind"]
+                            if (k === "search")
+                                return "\uE721"
+                            if (k === "bookmark")
+                                return "\uE734"
+                            if (k === "history")
+                                return "\uE81C"
+                            if (k === "closed")
+                                return "\uE7A7"
+                            return "\uE7C3"
+                        }
+                        color: index === omniboxPopup.selected
+                            ? Expressive.contentPrimaryContainer : Expressive.contentVariant
+                        font.family: "Segoe MDL2 Assets"
+                        font.pixelSize: 14
+                    }
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 40
+                        anchors.right: subText.left
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData["title"] || modelData["url"] || ""
+                        color: index === omniboxPopup.selected
+                            ? Expressive.contentPrimaryContainer : Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        id: subText
+                        anchors.right: parent.right
+                        anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData["subtitle"] || ""
+                        color: index === omniboxPopup.selected
+                            ? Expressive.contentPrimaryContainer : Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 12
+                    }
+                    MouseArea {
+                        id: rowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: (mouse) => {
+                            omniboxPopup.selected = index
+                            omniboxPopup.activate((mouse.modifiers & Qt.AltModifier) !== 0)
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 34
+                color: Expressive.surfaceContainer
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
+                Text {
+                    anchors.centerIn: parent
+                    text: "↑↓ 选择 · Enter 打开 · Alt+Enter 新标签 · Tab 补全"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 11
+                }
+            }
+        }
+    }
 
     // ---- main menu (separate popup window) ----
     Window {
@@ -906,6 +1114,26 @@ Window {
                     onClicked: {
                         mainMenu.visible = false
                         browser.openInternal("downloads")
+                    }
+                }
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE81C"
+                    text: "历史"
+                    shortcut: "Ctrl+H"
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.openInternal("history")
+                    }
+                }
+                MenuRow {
+                    width: menuCol.width - 12
+                    glyph: "\uE734"
+                    text: "书签"
+                    shortcut: ""
+                    onClicked: {
+                        mainMenu.visible = false
+                        browser.openInternal("bookmarks")
                     }
                 }
                 MenuRow {
@@ -1724,6 +1952,115 @@ Window {
         }
     }
 
+    // ---- download toast (separate tool window, non-focusable, auto-hide in C++) ----
+    Window {
+        id: toastWindow
+        objectName: "toastWindow"
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
+        transientParent: win
+        color: "transparent"
+        width: 420
+        height: 64
+        visible: browser ? browser.toastVisible : false
+        x: win.x + win.width - width - 16
+        y: win.y + win.height - height - 16
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Expressive.shapeLg
+            color: Expressive.surfaceContainerHigh
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: browser.toastOpenDownloads()
+            }
+
+            Row {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 8
+                spacing: 10
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: browser && browser.toastFailed ? "\uE783" : "\uE896"
+                    color: browser && browser.toastFailed ? Expressive.error : Expressive.primary
+                    font.family: "Segoe MDL2 Assets"
+                    font.pixelSize: 18
+                }
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(40, parent.width - 46 - actionBtn.width - closeBtn.width - 20)
+                    spacing: 2
+                    Text {
+                        width: parent.width
+                        text: browser ? browser.toastTitle : ""
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 14
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        width: parent.width
+                        text: browser ? browser.toastSubtitle : ""
+                        color: Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 12
+                        elide: Text.ElideMiddle
+                    }
+                }
+                Rectangle {
+                    id: actionBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: browser && browser.toastActionText.length > 0
+                    width: visible ? actionLabel.implicitWidth + 20 : 0
+                    height: 32
+                    radius: Expressive.shapeLg
+                    color: actionMouse.containsMouse ? Expressive.surfaceContainerHighest
+                                                     : Expressive.secondaryContainer
+                    Text {
+                        id: actionLabel
+                        anchors.centerIn: parent
+                        text: browser ? browser.toastActionText : ""
+                        color: Expressive.contentSecondaryContainer
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    MouseArea {
+                        id: actionMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: browser.toastAction()
+                    }
+                }
+                Rectangle {
+                    id: closeBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 26
+                    height: 26
+                    radius: Expressive.shapeFull
+                    color: closeMouse.containsMouse ? Expressive.hover : "transparent"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "\uE8BB"
+                        color: Expressive.contentVariant
+                        font.family: "Segoe MDL2 Assets"
+                        font.pixelSize: 10
+                    }
+                    MouseArea {
+                        id: closeMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: browser.dismissToast()
+                    }
+                }
+            }
+        }
+    }
+
     // ---- shortcuts (chrome/QML focus; page focus is handled by the engine) ----
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab("") }
     Shortcut { sequence: "Ctrl+N"; onActivated: browser.newWindow("") }
@@ -1745,6 +2082,8 @@ Window {
     Shortcut { sequence: "F11"; onActivated: browser.toggleFullScreen() }
     Shortcut { sequence: "F12"; onActivated: browser.handleShortcutKey(Qt.Key_F12, 0) }
     Shortcut { sequence: "Ctrl+J"; onActivated: browser.openInternal("downloads") }
+    Shortcut { sequence: "Ctrl+H"; onActivated: browser.openInternal("history") }
+    Shortcut { sequence: "Ctrl+Shift+Delete"; onActivated: browser.handleShortcutKey(Qt.Key_Delete, Qt.ControlModifier | Qt.ShiftModifier) }
     Shortcut { sequence: "Ctrl+O"; onActivated: browser.openLocalFile() }
     Shortcut { sequence: "Ctrl+D"; onActivated: browser.openBookmarkDialog() }
     Shortcut { sequence: "Ctrl+0"; onActivated: browser.zoomReset() }

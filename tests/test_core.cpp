@@ -275,6 +275,9 @@ private slots:
     void classifiesSchemesAndErrors();
     void mapsPermissionNames();
     void storesPermissionDecisions();
+    void storesHistoryVisits();
+    void storesPermissionListAndDownloadRemoval();
+    void omniboxSuggestionHelpers();
     void routesMatchAndValidate();
     void routeHandlerActions();
     void routeHandlerLocalSiteRange();
@@ -327,9 +330,23 @@ void TestCore::mapsInternalPages()
              QStringLiteral("settings"));
     QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://downloads")),
              QStringLiteral("downloads"));
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://history")),
+             QStringLiteral("history"));
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://bookmarks")),
+             QStringLiteral("bookmarks"));
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://diagnostics")),
+             QStringLiteral("diagnostics"));
     QCOMPARE(tb::internalPageFromUrl(QStringLiteral("https://example.com")), QString());
     QCOMPARE(tb::internalUrlForPage(QStringLiteral("settings")),
              QStringLiteral("tenderbrowser://settings"));
+    QCOMPARE(tb::internalUrlForPage(QStringLiteral("history")),
+             QStringLiteral("tenderbrowser://history"));
+    QCOMPARE(tb::internalUrlForPage(QStringLiteral("bookmarks")),
+             QStringLiteral("tenderbrowser://bookmarks"));
+    QCOMPARE(tb::internalUrlForPage(QStringLiteral("diagnostics")),
+             QStringLiteral("tenderbrowser://diagnostics"));
+    QVERIFY(tb::isInternalQmlPage(QStringLiteral("diagnostics")));
+    QVERIFY(!tb::isInternalQmlPage(QStringLiteral("nope")));
 }
 
 void TestCore::storesBookmarksAndZoom()
@@ -517,6 +534,116 @@ void TestCore::storesPermissionDecisions()
     store.setPermissionDecision(QStringLiteral("https://example.com"), 2, 0);
     QCOMPARE(store.permissionDecision(QStringLiteral("https://example.com"), 2), 0);
     store.close();
+}
+
+void TestCore::storesHistoryVisits()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    BrowserStore store;
+    QString error;
+    QVERIFY2(store.open(dir.filePath(QStringLiteral("browser.db")), &error), qPrintable(error));
+    QCOMPARE(store.historyCount(), 0);
+
+    store.addHistoryVisit(QStringLiteral("https://example.com/a"), QStringLiteral("Example A"));
+    QTest::qWait(3);
+    store.addHistoryVisit(QStringLiteral("https://example.com/b"), QStringLiteral("Example B"));
+    QTest::qWait(3);
+    store.addHistoryVisit(QStringLiteral("https://example.com/a"), QStringLiteral("Example A2"));
+
+    auto rows = store.history(10);
+    QCOMPARE(rows.size(), 2);
+    // Most recently visited first.
+    QCOMPARE(rows[0].url, QStringLiteral("https://example.com/a"));
+    QCOMPARE(rows[0].title, QStringLiteral("Example A2"));
+    QCOMPARE(rows[0].visitCount, 2);
+    QVERIFY(rows[0].firstVisit > 0);
+    QVERIFY(rows[0].lastVisit >= rows[0].firstVisit);
+    QCOMPARE(rows[1].url, QStringLiteral("https://example.com/b"));
+
+    // An empty title never clobbers the stored title.
+    QTest::qWait(3);
+    store.addHistoryVisit(QStringLiteral("https://example.com/a"), QString());
+    rows = store.history(10);
+    QCOMPARE(rows[0].title, QStringLiteral("Example A2"));
+    QCOMPARE(rows[0].visitCount, 3);
+
+    // Trim keeps the newest N by last_visit.
+    QTest::qWait(3);
+    store.addHistoryVisit(QStringLiteral("https://example.com/c"), QStringLiteral("C"));
+    QTest::qWait(3);
+    store.addHistoryVisit(QStringLiteral("https://example.com/d"), QStringLiteral("D"));
+    QCOMPARE(store.historyCount(), 4);
+    store.trimHistory(2);
+    QCOMPARE(store.historyCount(), 2);
+    rows = store.history(10);
+    QCOMPARE(rows[0].url, QStringLiteral("https://example.com/d"));
+    QCOMPARE(rows[1].url, QStringLiteral("https://example.com/c"));
+
+    QVERIFY(store.removeHistory(QStringLiteral("https://example.com/d")));
+    QCOMPARE(store.historyCount(), 1);
+    store.clearHistory();
+    QCOMPARE(store.historyCount(), 0);
+    store.close();
+}
+
+void TestCore::storesPermissionListAndDownloadRemoval()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    BrowserStore store;
+    QString error;
+    QVERIFY2(store.open(dir.filePath(QStringLiteral("browser.db")), &error), qPrintable(error));
+    store.setPermissionDecision(QStringLiteral("https://a.test"), 2, 1);
+    store.setPermissionDecision(QStringLiteral("https://b.test"), 1, 2);
+    auto perms = store.permissions();
+    QCOMPARE(perms.size(), 2);
+    bool sawA = false;
+    for (const PermissionEntry &p : perms) {
+        if (p.origin == QLatin1String("https://a.test") && p.kind == 2) {
+            sawA = true;
+            QCOMPARE(p.decision, 1);
+            QVERIFY(p.updatedAt > 0);
+        }
+    }
+    QVERIFY(sawA);
+    QVERIFY(store.removePermission(QStringLiteral("https://a.test"), 2));
+    QCOMPARE(store.permissions().size(), 1);
+    store.setPermissionDecision(QStringLiteral("https://b.test"), 1, 0); // 0 removes
+    QCOMPARE(store.permissions().size(), 0);
+
+    store.recordDownload(QStringLiteral("http://x/a.bin"), QStringLiteral("C:/out/a.bin"), 10, 10,
+                         QStringLiteral("done"), QStringLiteral("segmented"), QString(), 123);
+    store.recordDownload(QStringLiteral("http://x/b.bin"), QStringLiteral("C:/out/b.bin"), 10, 5,
+                         QStringLiteral("paused"), QStringLiteral("segmented"));
+    QCOMPARE(store.downloads().size(), 2);
+    QVERIFY(store.removeDownloadRecord(QStringLiteral("C:/out/a.bin")));
+    QCOMPARE(store.downloads().size(), 1);
+    QCOMPARE(store.downloads().first().value(QStringLiteral("targetPath")).toString(),
+             QStringLiteral("C:/out/b.bin"));
+    store.close();
+}
+
+void TestCore::omniboxSuggestionHelpers()
+{
+    const qint64 now = 1700000000000LL;
+    const qint64 day = 86400000LL;
+    const double fresh = tb::historyFrecency(3, now - day / 2, now);
+    const double week = tb::historyFrecency(3, now - 3 * day, now);
+    const double month = tb::historyFrecency(3, now - 20 * day, now);
+    const double old = tb::historyFrecency(3, now - 60 * day, now);
+    QCOMPARE(fresh, 3.0);
+    QVERIFY(week < fresh);
+    QVERIFY(month < week);
+    QVERIFY(old < month);
+    QCOMPARE(tb::historyFrecency(0, now, now), 0.0);
+    QVERIFY(tb::omniboxTextMatches(QStringLiteral("rust"), QStringLiteral("Rust Docs"),
+                                   QStringLiteral("https://doc.rust-lang.org")));
+    QVERIFY(tb::omniboxTextMatches(QStringLiteral("example.com"), QStringLiteral("Hi"),
+                                   QStringLiteral("https://example.com/x")));
+    QVERIFY(!tb::omniboxTextMatches(QStringLiteral("rust"), QStringLiteral("Python"),
+                                    QStringLiteral("https://python.org")));
+    QVERIFY(tb::omniboxTextMatches(QString(), QStringLiteral("anything"), QStringLiteral("any")));
 }
 
 void TestCore::routesMatchAndValidate()

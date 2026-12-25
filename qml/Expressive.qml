@@ -9,6 +9,35 @@ import QtQuick
 
 QtObject {
     property bool dark: true
+    // M5: accent name from Settings (20 Metro colors; default cobalt keeps the
+    // original M3 palette). `accent` is bound by BrowserWindow to browser.accentName.
+    property string accent: "cobalt"
+    readonly property var accentTable: ({
+        "amber": "#FFB900",
+        "brown": "#825A2C",
+        "cobalt": "#0050EF",
+        "crimson": "#A20025",
+        "cyan": "#1BA1E2",
+        "emerald": "#008A00",
+        "green": "#60A917",
+        "indigo": "#6A00FF",
+        "lime": "#A4C400",
+        "magenta": "#D80073",
+        "mauve": "#76608A",
+        "olive": "#6D8764",
+        "orange": "#FA6800",
+        "pink": "#F472D0",
+        "purple": "#7A3B7E",
+        "red": "#E51400",
+        "sienna": "#A0522D",
+        "steel": "#647687",
+        "teal": "#00ABA9",
+        "violet": "#AA00FF"
+    })
+    readonly property bool customAccent: accent !== "" && accent !== "cobalt"
+    readonly property color accentColor: accentTable[accent] !== undefined
+        ? accentTable[accent] : accentTable["cobalt"]
+    readonly property color onAccentColor: contrastColor(accentColor)
 
     // ---------- M3 Expressive shape scale (dp) ----------
     readonly property int shapeNone: 0
@@ -33,10 +62,18 @@ QtObject {
     readonly property color contentVariant: dark ? "#CAC4D0" : "#49454F"
     readonly property color outline: dark ? "#938F99" : "#79747E"
     readonly property color outlineVariant: dark ? "#49454F" : "#CAC4D0"
-    readonly property color primary: dark ? "#D0BCFF" : "#6750A4"
-    readonly property color contentPrimary: dark ? "#381E72" : "#FFFFFF"
-    readonly property color primaryContainer: dark ? "#4F378B" : "#EADDFF"
-    readonly property color contentPrimaryContainer: dark ? "#EADDFF" : "#21005D"
+    readonly property color primary: customAccent
+        ? (dark ? Qt.lighter(accentColor, 1.55) : accentColor)
+        : (dark ? "#D0BCFF" : "#6750A4")
+    readonly property color contentPrimary: customAccent
+        ? onAccentColor
+        : (dark ? "#381E72" : "#FFFFFF")
+    readonly property color primaryContainer: customAccent
+        ? (dark ? Qt.darker(accentColor, 1.9) : Qt.lighter(accentColor, 1.8))
+        : (dark ? "#4F378B" : "#EADDFF")
+    readonly property color contentPrimaryContainer: customAccent
+        ? (dark ? Qt.lighter(accentColor, 1.9) : Qt.darker(accentColor, 1.7))
+        : (dark ? "#EADDFF" : "#21005D")
     readonly property color secondaryContainer: dark ? "#4A4458" : "#E8DEF8"
     readonly property color contentSecondaryContainer: dark ? "#E8DEF8" : "#1D192B"
     readonly property color tertiaryContainer: dark ? "#633B48" : "#FFD8E4"

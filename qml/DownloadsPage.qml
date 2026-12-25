@@ -58,11 +58,19 @@ Item {
         }
     }
 
+    InternalNav {
+        id: nav
+        x: 32
+        y: header.y + header.height + 4
+        width: page.width - 64
+        current: "downloads"
+    }
+
     // Empty state
     Column {
         visible: page.items.length === 0
         anchors.centerIn: parent
-        anchors.verticalCenterOffset: 20
+        anchors.verticalCenterOffset: 60
         spacing: 8
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -92,7 +100,7 @@ Item {
         id: dlList
         visible: page.items.length > 0
         x: 32
-        y: header.y + header.height + 12
+        y: nav.y + nav.height + 10
         width: page.width - 64
         height: page.height - y - 24
         clip: true
@@ -233,10 +241,23 @@ Item {
                     onClicked: browser.cancelDownload(modelData.key)
                 }
                 ActionButton {
+                    visible: modelData.state === "done"
+                    text: "打开"
+                    glyph: "\uE8A7"
+                    onClicked: browser.openDownloadFile(modelData.path ? modelData.path : modelData.key)
+                }
+                ActionButton {
                     visible: modelData.state === "done" || modelData.state === "failed"
                     text: "打开所在文件夹"
                     glyph: "\uE838"
                     onClicked: browser.openDownloadFolder(modelData.path ? modelData.path : modelData.key)
+                }
+                ActionButton {
+                    visible: modelData.state === "done" || modelData.state === "failed"
+                        || modelData.state === "canceled"
+                    text: "移除记录"
+                    glyph: "\uE74D"
+                    onClicked: browser.removeDownloadRecord(modelData.key)
                 }
             }
 

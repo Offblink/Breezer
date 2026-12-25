@@ -12,6 +12,13 @@ class WebView2Env;
 namespace tb {
 class RouteRules;
 struct ProxySettings;
+// M5: browsing-data kinds for WebView2Env::clearBrowsingData (independent of
+// WebView2 headers so the shell does not have to include them).
+enum ClearBrowsingFlag {
+    ClearBrowsingHistory = 0x1,
+    ClearBrowsingCache = 0x2,
+    ClearBrowsingCookies = 0x4
+};
 }
 
 // One engine = one WebView2 controller/webview (one tab). All engines share a
@@ -103,6 +110,9 @@ public:
     bool isFailed() const;
     QString runtimeVersion() const;
     QString lastError() const;
+    // M5: clear WebView2 profile data (tb::ClearBrowsingFlag bits) via
+    // ICoreWebView2Profile2::ClearBrowsingData. Callback runs on the UI thread.
+    void clearBrowsingData(quint32 flags, std::function<void(bool ok, const QString &error)> callback);
 
 signals:
     void ready();

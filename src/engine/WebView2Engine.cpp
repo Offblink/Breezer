@@ -109,6 +109,29 @@ QString fileNameFromDisposition(const QString &disposition)
     return QString();
 }
 
+// M5: read a COM IStream (WebView2 GetFavicon result) into a bounded byte array.
+QByteArray readStreamAll(IStream *stream, int maxBytes = 4 * 1024 * 1024)
+{
+    QByteArray out;
+    if (!stream)
+        return out;
+    STATSTG stat{};
+    if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) && stat.cbSize.QuadPart > 0
+        && stat.cbSize.QuadPart <= quint64(maxBytes))
+        out.reserve(int(stat.cbSize.QuadPart));
+    char buf[8192];
+    while (out.size() < maxBytes) {
+        ULONG read = 0;
+        const HRESULT hr = stream->Read(buf, sizeof(buf), &read);
+        if (FAILED(hr) || read == 0)
+            break;
+        out.append(buf, int(read));
+        if (read < sizeof(buf))
+            break;
+    }
+    return out;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -121,6 +144,7 @@ public:
     QPointer<WebView2Env> q;
     ComPtr<ICoreWebView2Environment> env;
     ComPtr<ICoreWebView2EnvironmentOptions> options; // must outlive async env creation
+    ComPtr<ICoreWebView2Profile2> profile2; // M5: captured from the first controller
     QString runtimeVersion;
     QString lastError;
     bool started = false;
@@ -226,6 +250,44 @@ QString WebView2Env::runtimeVersion() const
 QString WebView2Env::lastError() const
 {
     return m_state->lastError;
+}
+
+void WebView2Env::clearBrowsingData(quint32 flags,
+                                    std::function<void(bool, const QString &)> callback)
+{
+    auto state = m_state;
+    if (!state->profile2) {
+        if (callback)
+            callback(false, QStringLiteral("WebView2 profile not ready"));
+        return;
+    }
+    COREWEBVIEW2_BROWSING_DATA_KINDS kinds =
+        static_cast<COREWEBVIEW2_BROWSING_DATA_KINDS>(0);
+    if (flags & tb::ClearBrowsingHistory)
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY;
+    if (flags & tb::ClearBrowsingCache)
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE;
+    if (flags & tb::ClearBrowsingCookies)
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE;
+    if (kinds == 0) {
+        if (callback)
+            callback(true, QString());
+        return;
+    }
+    auto cb = std::make_shared<std::function<void(bool, const QString &)>>(std::move(callback));
+    const HRESULT hr = state->profile2->ClearBrowsingData(
+        kinds,
+        Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+            [cb](HRESULT errorCode) -> HRESULT {
+                if (cb && *cb)
+                    (*cb)(SUCCEEDED(errorCode),
+                          SUCCEEDED(errorCode) ? QString() : hresultToString(errorCode));
+                return S_OK;
+            }).Get());
+    if (FAILED(hr) && cb && *cb)
+        (*cb)(false, hresultToString(hr));
 }
 
 // ---------------------------------------------------------------------------
@@ -488,6 +550,19 @@ void WebView2Engine::Impl::onControllerCreated(HRESULT hr, ICoreWebView2Controll
     }
 
     controller->put_ZoomFactor(zoomFactor);
+    // M5: keep the profile around so ClearBrowsingData works even after this
+    // tab is closed.
+    {
+        ComPtr<ICoreWebView2_13> w13;
+        if (SUCCEEDED(webview.As(&w13)) && w13) {
+            ComPtr<ICoreWebView2Profile> prof;
+            if (SUCCEEDED(w13->get_Profile(&prof)) && prof) {
+                ComPtr<ICoreWebView2Profile2> p2;
+                if (SUCCEEDED(prof.As(&p2)) && p2 && envState)
+                    envState->profile2 = p2;
+            }
+        }
+    }
     wireEvents();
     applyBounds();
     controller->put_IsVisible(visible ? TRUE : FALSE);
@@ -824,6 +899,36 @@ void WebView2Engine::Impl::wireEvents()
                 return S_OK;
             }).Get(),
         nullptr);
+
+    ComPtr<ICoreWebView2_15> w15;
+    if (SUCCEEDED(webview.As(&w15)) && w15) {
+        w15->add_FaviconChanged(
+            Callback<ICoreWebView2FaviconChangedEventHandler>(
+                [self](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+                    if (self->closed || !self->q || !sender)
+                        return S_OK;
+                    ComPtr<ICoreWebView2_15> w;
+                    if (FAILED(sender->QueryInterface(IID_PPV_ARGS(&w))) || !w)
+                        return S_OK;
+                    auto weakQ = QPointer<WebView2Engine>(self->q);
+                    w->GetFavicon(
+                        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                        Callback<ICoreWebView2GetFaviconCompletedHandler>(
+                            [self, weakQ](HRESULT hr, IStream *stream) -> HRESULT {
+                                if (FAILED(hr) || !stream || self->closed || !weakQ)
+                                    return S_OK;
+                                const QByteArray bytes = readStreamAll(stream);
+                                if (!bytes.isEmpty()) {
+                                    emit weakQ->faviconChanged(
+                                        QStringLiteral("data:image/png;base64,")
+                                        + QString::fromLatin1(bytes.toBase64()));
+                                }
+                                return S_OK;
+                            }).Get());
+                    return S_OK;
+                }).Get(),
+            nullptr);
+    }
 
     controller->add_ZoomFactorChanged(
         Callback<ICoreWebView2ZoomFactorChangedEventHandler>(

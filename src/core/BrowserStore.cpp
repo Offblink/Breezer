@@ -73,7 +73,14 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
                        "error TEXT NOT NULL DEFAULT '',"
                        "created_at INTEGER NOT NULL,"
                        "finished_at INTEGER NOT NULL DEFAULT 0)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_downloads_target ON downloads(target_path)")
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_downloads_target ON downloads(target_path)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS history("
+                       "url TEXT PRIMARY KEY,"
+                       "title TEXT NOT NULL DEFAULT '',"
+                       "visit_count INTEGER NOT NULL DEFAULT 1,"
+                       "first_visit INTEGER NOT NULL,"
+                       "last_visit INTEGER NOT NULL)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_history_last ON history(last_visit DESC)")
     };
     for (const QString &sql : schema) {
         if (!q.exec(sql)) {
@@ -82,6 +89,19 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
             close();
             return false;
         }
+    }
+    // M5 migration: pre-M5 permissions tables lack updated_at.
+    {
+        bool hasUpdatedAt = false;
+        QSqlQuery info(db);
+        if (info.exec(QStringLiteral("PRAGMA table_info(permissions)"))) {
+            while (info.next()) {
+                if (info.value(1).toString() == QLatin1String("updated_at"))
+                    hasUpdatedAt = true;
+            }
+        }
+        if (!hasUpdatedAt)
+            q.exec(QStringLiteral("ALTER TABLE permissions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0"));
     }
     m_open = true;
     return true;
@@ -340,11 +360,138 @@ void BrowserStore::setPermissionDecision(const QString &origin, int kind, int de
         return;
     }
     QSqlQuery q(db);
-    q.prepare(QStringLiteral("INSERT INTO permissions(origin, kind, decision) VALUES(?,?,?) "
-                             "ON CONFLICT(origin, kind) DO UPDATE SET decision = excluded.decision"));
+    q.prepare(QStringLiteral("INSERT INTO permissions(origin, kind, decision, updated_at) VALUES(?,?,?,?) "
+                             "ON CONFLICT(origin, kind) DO UPDATE SET decision = excluded.decision, "
+                             "updated_at = excluded.updated_at"));
     q.addBindValue(origin.toLower());
     q.addBindValue(kind);
     q.addBindValue(decision);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.exec();
+}
+
+QList<PermissionEntry> BrowserStore::permissions() const
+{
+    QList<PermissionEntry> out;
+    if (!m_open)
+        return out;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    if (!q.exec(QStringLiteral("SELECT origin, kind, decision, updated_at FROM permissions "
+                               "ORDER BY updated_at DESC, origin, kind")))
+        return out;
+    while (q.next()) {
+        PermissionEntry p;
+        p.origin = q.value(0).toString();
+        p.kind = q.value(1).toInt();
+        p.decision = q.value(2).toInt();
+        p.updatedAt = q.value(3).toLongLong();
+        out.append(p);
+    }
+    return out;
+}
+
+bool BrowserStore::removePermission(const QString &origin, int kind)
+{
+    if (!m_open || origin.isEmpty())
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("DELETE FROM permissions WHERE origin = ? AND kind = ?"));
+    q.addBindValue(origin.toLower());
+    q.addBindValue(kind);
+    return q.exec();
+}
+
+void BrowserStore::addHistoryVisit(const QString &url, const QString &title)
+{
+    if (!m_open || url.isEmpty())
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    // Must be a non-null empty string: a NULL bound value would violate
+    // history.title NOT NULL on the excluded row.
+    const QString safeTitle = title.isNull() ? QStringLiteral("") : title.trimmed();
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral(
+        "INSERT INTO history(url, title, visit_count, first_visit, last_visit) VALUES(?,?,1,?,?) "
+        "ON CONFLICT(url) DO UPDATE SET "
+        "title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE history.title END, "
+        "visit_count = history.visit_count + 1, last_visit = excluded.last_visit"));
+    q.addBindValue(url);
+    q.addBindValue(safeTitle);
+    q.addBindValue(now);
+    q.addBindValue(now);
+    q.exec();
+}
+
+QList<HistoryEntry> BrowserStore::history(int limit) const
+{
+    QList<HistoryEntry> out;
+    if (!m_open)
+        return out;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT url, title, visit_count, first_visit, last_visit "
+                             "FROM history ORDER BY last_visit DESC LIMIT ?"));
+    q.addBindValue(qMax(1, limit));
+    if (!q.exec())
+        return out;
+    while (q.next()) {
+        HistoryEntry h;
+        h.url = q.value(0).toString();
+        h.title = q.value(1).toString();
+        h.visitCount = q.value(2).toInt();
+        h.firstVisit = q.value(3).toLongLong();
+        h.lastVisit = q.value(4).toLongLong();
+        out.append(h);
+    }
+    return out;
+}
+
+bool BrowserStore::removeHistory(const QString &url)
+{
+    if (!m_open || url.isEmpty())
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("DELETE FROM history WHERE url = ?"));
+    q.addBindValue(url);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+void BrowserStore::clearHistory()
+{
+    if (!m_open)
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.exec(QStringLiteral("DELETE FROM history"));
+}
+
+int BrowserStore::historyCount() const
+{
+    if (!m_open)
+        return 0;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    if (q.exec(QStringLiteral("SELECT COUNT(*) FROM history")) && q.next())
+        return q.value(0).toInt();
+    return 0;
+}
+
+void BrowserStore::trimHistory(int maxItems)
+{
+    if (!m_open || maxItems <= 0)
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral(
+        "DELETE FROM history WHERE url NOT IN "
+        "(SELECT url FROM history ORDER BY last_visit DESC LIMIT ?)"));
+    q.addBindValue(maxItems);
     q.exec();
 }
 
@@ -443,4 +590,15 @@ void BrowserStore::clearDownloads()
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
     QSqlQuery q(db);
     q.exec(QStringLiteral("DELETE FROM downloads WHERE state IN ('done', 'failed', 'canceled')"));
+}
+
+bool BrowserStore::removeDownloadRecord(const QString &targetPath)
+{
+    if (!m_open || targetPath.isEmpty())
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("DELETE FROM downloads WHERE target_path = ?"));
+    q.addBindValue(targetPath);
+    return q.exec();
 }

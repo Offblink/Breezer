@@ -20,6 +20,7 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QGuiApplication>
+#include <QHash>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -38,6 +39,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <QWindow>
+
+#include <algorithm>
 
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -191,11 +194,26 @@ QString pageTitle(const QString &page)
         return QStringLiteral("下载");
     if (page == QLatin1String("routing"))
         return QStringLiteral("路由与代理");
+    if (page == QLatin1String("history"))
+        return QStringLiteral("历史");
+    if (page == QLatin1String("bookmarks"))
+        return QStringLiteral("书签");
+    if (page == QLatin1String("diagnostics"))
+        return QStringLiteral("诊断");
     if (page == QLatin1String("error"))
         return QStringLiteral("无法访问此网站");
     if (page == QLatin1String("view-source"))
         return QStringLiteral("网页源代码");
     return page;
+}
+
+bool isOpenableInternalPage(const QString &page)
+{
+    const QString p = page.toLower();
+    return p == QLatin1String("newtab") || p == QLatin1String("settings")
+        || p == QLatin1String("downloads") || p == QLatin1String("routing")
+        || p == QLatin1String("history") || p == QLatin1String("bookmarks")
+        || p == QLatin1String("diagnostics");
 }
 
 QString tabLetter(const QString &title, const QString &url, const QString &internal)
@@ -208,6 +226,12 @@ QString tabLetter(const QString &title, const QString &url, const QString &inter
         return QStringLiteral("下");
     if (internal == QLatin1String("routing"))
         return QStringLiteral("路");
+    if (internal == QLatin1String("history"))
+        return QStringLiteral("历");
+    if (internal == QLatin1String("bookmarks"))
+        return QStringLiteral("书");
+    if (internal == QLatin1String("diagnostics"))
+        return QStringLiteral("诊");
     QString host = QUrl(url).host();
     if (host.startsWith(QLatin1String("www.")))
         host = host.mid(4);
@@ -215,6 +239,55 @@ QString tabLetter(const QString &title, const QString &url, const QString &inter
         return host.left(1).toUpper();
     const QString t = title.trimmed();
     return t.isEmpty() ? QStringLiteral("·") : t.left(1).toUpper();
+}
+
+// M5 accent palette (same 20 names/colors as Tender's Metro tokens).
+struct AccentToken {
+    const char *name;
+    const char *color;
+    const char *onColor;
+};
+
+const QVector<AccentToken> &accentTokens()
+{
+    static const QVector<AccentToken> list = {
+        {"amber", "#FFB900", "#000000"},
+        {"brown", "#825A2C", "#FFFFFF"},
+        {"cobalt", "#0050EF", "#FFFFFF"},
+        {"crimson", "#A20025", "#FFFFFF"},
+        {"cyan", "#1BA1E2", "#000000"},
+        {"emerald", "#008A00", "#FFFFFF"},
+        {"green", "#60A917", "#FFFFFF"},
+        {"indigo", "#6A00FF", "#FFFFFF"},
+        {"lime", "#A4C400", "#000000"},
+        {"magenta", "#D80073", "#FFFFFF"},
+        {"mauve", "#76608A", "#FFFFFF"},
+        {"olive", "#6D8764", "#FFFFFF"},
+        {"orange", "#FA6800", "#FFFFFF"},
+        {"pink", "#F472D0", "#FFFFFF"},
+        {"purple", "#7A3B7E", "#FFFFFF"},
+        {"red", "#E51400", "#FFFFFF"},
+        {"sienna", "#A0522D", "#FFFFFF"},
+        {"steel", "#647687", "#FFFFFF"},
+        {"teal", "#00ABA9", "#000000"},
+        {"violet", "#AA00FF", "#FFFFFF"},
+    };
+    return list;
+}
+
+bool isValidAccent(const QString &name)
+{
+    for (const AccentToken &a : accentTokens()) {
+        if (name == QLatin1String(a.name))
+            return true;
+    }
+    return false;
+}
+
+bool isValidSearchEngine(const QString &engine)
+{
+    return engine == QLatin1String("bing") || engine == QLatin1String("baidu")
+        || engine == QLatin1String("google") || engine == QLatin1String("duckduckgo");
 }
 
 QString titleForUrl(const QString &url)
@@ -573,9 +646,7 @@ bool ShellController::start()
             syncActive(true);
         } else {
             const QString page = tb::internalPageFromUrl(target);
-            if (!page.isEmpty() && (page == QLatin1String("newtab")
-                                    || page == QLatin1String("settings")
-                                    || page == QLatin1String("downloads"))) {
+            if (isOpenableInternalPage(page)) {
                 Tab t;
                 t.id = m_nextTabId++;
                 t.internal = page;
@@ -794,6 +865,8 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                                         .arg(t->url));
                 while (t->navEvents.size() > 12)
                     t->navEvents.removeFirst();
+                if (ok && t->internal.isEmpty())
+                    recordHistoryVisit(*t);
                 if (!ok && tb::shouldShowErrorPage(status)
                     && t->internal != QLatin1String("error")) {
                     if (status == 0) {
@@ -922,6 +995,20 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         if (t)
             t->playingAudio = playing;
     });
+    connect(engine, &BrowserEngine::faviconChanged, this, [this, tabId](const QString &dataUri) {
+        Tab *t = tabById(tabId);
+        if (!t || dataUri.isEmpty())
+            return;
+        t->favicon = dataUri;
+        const QString host = QUrl(t->url).host().toLower();
+        if (!host.isEmpty() && m_favicons.value(host) != dataUri)
+            m_favicons.insert(host, dataUri);
+        emit tabsChanged();
+        if (!host.isEmpty()) {
+            emit bookmarksChanged();
+            emit historyStoreChanged();
+        }
+    });
     connect(engine, &BrowserEngine::fullScreenChanged, this, [this, tabId](bool full) {
         Tab *t = tabById(tabId);
         if (!t || t != activeTab())
@@ -1040,9 +1127,7 @@ void ShellController::newTab(const QString &url)
     QString localPath;
     const QString target = url.isEmpty() ? QString() : resolveLocalUrl(url, &localPath);
     const QString page = target.isEmpty() ? QString() : tb::internalPageFromUrl(target);
-    if (!target.isEmpty() && !page.isEmpty()
-        && (page == QLatin1String("newtab") || page == QLatin1String("settings")
-            || page == QLatin1String("downloads") || page == QLatin1String("routing"))) {
+    if (!target.isEmpty() && isOpenableInternalPage(page)) {
         t.internal = page;
         t.url = target;
         t.title = pageTitle(page);
@@ -1302,8 +1387,7 @@ void ShellController::openUrl(const QString &url)
 void ShellController::openInternal(const QString &page)
 {
     const QString p = page.toLower();
-    if (p != QLatin1String("newtab") && p != QLatin1String("settings")
-        && p != QLatin1String("downloads") && p != QLatin1String("routing"))
+    if (!isOpenableInternalPage(p))
         return;
     if (m_findVisible) {
         if (WebView2Engine *e = activeEngine())
@@ -1698,8 +1782,10 @@ void ShellController::respondPermission(int decision)
         return;
     const PendingPermission p = m_currentPermission;
     const bool allow = decision != 0;
-    if (decision == 2 && m_store)
+    if (decision == 2 && m_store) {
         m_store->setPermissionDecision(p.origin, p.kind, 1);
+        emit permissionsChanged();
+    }
     if (p.engine)
         p.engine->resolvePermission(p.requestId, allow);
     m_permissionVisible = false;
@@ -1752,6 +1838,190 @@ void ShellController::showStatus(const QString &message)
             emit statusChanged();
         }
     });
+}
+
+void ShellController::showDownloadToast(const QString &title, const QString &subtitle,
+                                        bool failed, const QString &path)
+{
+    m_toastVisible = true;
+    m_toastTitle = title;
+    m_toastSubtitle = subtitle;
+    m_toastFailed = failed;
+    m_toastActionPath = path;
+    m_toastActionText = failed ? QStringLiteral("查看") : QStringLiteral("打开所在文件夹");
+    const int serial = ++m_toastSerial;
+    emit toastChanged();
+    QTimer::singleShot(4000, this, [this, serial]() {
+        if (m_toastSerial == serial && m_toastVisible) {
+            m_toastVisible = false;
+            emit toastChanged();
+        }
+    });
+}
+
+void ShellController::dismissToast()
+{
+    if (!m_toastVisible)
+        return;
+    m_toastVisible = false;
+    ++m_toastSerial;
+    emit toastChanged();
+}
+
+void ShellController::toastAction()
+{
+    const bool failed = m_toastFailed;
+    const QString path = m_toastActionPath;
+    dismissToast();
+    if (failed)
+        openInternal(QStringLiteral("downloads"));
+    else
+        openDownloadFolder(path);
+}
+
+void ShellController::toastOpenDownloads()
+{
+    dismissToast();
+    openInternal(QStringLiteral("downloads"));
+}
+
+// ---------------------------------------------------------------------------
+// Permissions / browsing data / diagnostics (M5)
+// ---------------------------------------------------------------------------
+
+QVariantList ShellController::permissions() const
+{
+    QVariantList out;
+    if (!m_store)
+        return out;
+    for (const PermissionEntry &p : m_store->permissions()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("origin"), p.origin);
+        m.insert(QStringLiteral("kind"), p.kind);
+        m.insert(QStringLiteral("kindName"), tb::permissionKindName(p.kind));
+        m.insert(QStringLiteral("decision"), p.decision);
+        m.insert(QStringLiteral("decisionName"),
+                 p.decision == 1 ? QStringLiteral("允许") : QStringLiteral("阻止"));
+        m.insert(QStringLiteral("updatedAt"), p.updatedAt);
+        out.append(m);
+    }
+    return out;
+}
+
+void ShellController::setPermissionDecision(const QString &origin, int kind, int decision)
+{
+    if (!m_store || origin.isEmpty() || (decision != 0 && decision != 1 && decision != 2))
+        return;
+    m_store->setPermissionDecision(origin, kind, decision);
+    emit permissionsChanged();
+}
+
+void ShellController::clearBrowsingData(bool history, bool cache, bool cookies, bool downloads)
+{
+    if (history && m_store) {
+        m_store->clearHistory();
+        emit historyStoreChanged();
+    }
+    if (downloads)
+        clearFinishedDownloads();
+    quint32 flags = 0;
+    if (history)
+        flags |= tb::ClearBrowsingHistory;
+    if (cache)
+        flags |= tb::ClearBrowsingCache;
+    if (cookies)
+        flags |= tb::ClearBrowsingCookies;
+    if (flags != 0 && m_env) {
+        m_env->clearBrowsingData(flags, [this](bool ok, const QString &error) {
+            showStatus(ok ? QStringLiteral("已清除浏览数据")
+                          : (QStringLiteral("清除失败：") + error));
+        });
+    } else {
+        showStatus(QStringLiteral("已清除浏览数据"));
+    }
+}
+
+QVariantMap ShellController::diagnostics() const
+{
+    QVariantMap m;
+    m.insert(QStringLiteral("appVersion"), appVersion());
+    m.insert(QStringLiteral("webView2Version"), webView2Version());
+    m.insert(QStringLiteral("qtVersion"), qtVersion());
+    m.insert(QStringLiteral("configDir"), configDir());
+    m.insert(QStringLiteral("running"), m_diagRunning);
+    m.insert(QStringLiteral("ran"), !m_diagResult.isEmpty());
+    m.insert(QStringLiteral("timestamp"), m_diagTimestamp);
+    m.insert(QStringLiteral("userAgent"), m_diagResult.value(QStringLiteral("ua")).toString());
+    m.insert(QStringLiteral("results"), m_diagResult);
+    return m;
+}
+
+void ShellController::runDiagnostics()
+{
+    if (m_diagRunning)
+        return;
+    WebView2Engine *engine = activeEngine();
+    if (!engine) {
+        for (Tab &t : m_tabs) {
+            if (t.engine) {
+                engine = t.engine;
+                break;
+            }
+        }
+    }
+    if (!engine && m_env && m_window) {
+        if (!m_diagEngine) {
+            m_diagEngine = new WebView2Engine(m_env, this);
+            m_diagEngine->setVisible(false);
+            m_diagEngine->initialize(reinterpret_cast<void *>(m_window->winId()));
+        }
+        engine = m_diagEngine;
+    }
+    if (!engine) {
+        showStatus(QStringLiteral("诊断不可用：引擎未就绪"));
+        return;
+    }
+    m_diagRunning = true;
+    emit diagnosticsChanged();
+    if (!engine->isReady()) {
+        connect(engine, &BrowserEngine::ready, this, [this]() {
+            m_diagRunning = false;
+            runDiagnostics();
+        }, Qt::SingleShotConnection);
+        return;
+    }
+    engine->executeScript(tb::compatProbeScript(), [this](const QString &raw, bool ok) {
+        m_diagRunning = false;
+        if (ok) {
+            const QJsonValue value = tb::decodeExecuteScriptResult(raw);
+            m_diagResult = value.toObject().toVariantMap();
+        }
+        m_diagTimestamp = QDateTime::currentDateTime().toString(Qt::ISODate);
+        emit diagnosticsChanged();
+    });
+}
+
+void ShellController::copyDiagnosticsReport()
+{
+    const QVariantMap d = diagnostics();
+    QStringList lines;
+    lines << QStringLiteral("TenderBrowser 诊断报告");
+    lines << QStringLiteral("时间: %1").arg(d.value(QStringLiteral("timestamp")).toString());
+    lines << QStringLiteral("版本: %1").arg(d.value(QStringLiteral("appVersion")).toString());
+    lines << QStringLiteral("WebView2 Runtime: %1").arg(d.value(QStringLiteral("webView2Version")).toString());
+    lines << QStringLiteral("Qt: %1").arg(d.value(QStringLiteral("qtVersion")).toString());
+    lines << QStringLiteral("配置目录: %1").arg(d.value(QStringLiteral("configDir")).toString());
+    lines << QStringLiteral("UA: %1").arg(d.value(QStringLiteral("userAgent")).toString());
+    lines << QStringLiteral("能力:");
+    const QVariantMap results = d.value(QStringLiteral("results")).toMap();
+    QStringList keys = results.keys();
+    keys.sort();
+    for (const QString &key : keys)
+        lines << QStringLiteral("  %1 = %2").arg(key, results.value(key).toString());
+    if (QClipboard *cb = QGuiApplication::clipboard()) {
+        cb->setText(lines.join(QLatin1Char('\n')));
+        showStatus(QStringLiteral("已复制诊断报告"));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2120,6 +2390,266 @@ QVariantList ShellController::bookmarksInFolder(int folderId)
     return out;
 }
 
+QVariantList ShellController::allBookmarks() const
+{
+    QVariantList out;
+    if (!m_store)
+        return out;
+    QHash<int, QString> folderNames;
+    for (const BookmarkFolder &f : m_store->folders())
+        folderNames.insert(f.id, f.name);
+    for (const Bookmark &b : m_store->bookmarks()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), b.id);
+        m.insert(QStringLiteral("title"), b.title.isEmpty() ? b.url : b.title);
+        m.insert(QStringLiteral("url"), b.url);
+        m.insert(QStringLiteral("host"), QUrl(b.url).host());
+        m.insert(QStringLiteral("folderId"), b.folderId);
+        m.insert(QStringLiteral("folderName"),
+                 b.folderId == 0 ? QStringLiteral("书签栏") : folderNames.value(b.folderId));
+        m.insert(QStringLiteral("createdAt"), b.createdAt);
+        m.insert(QStringLiteral("favicon"),
+                 m_favicons.value(QUrl(b.url).host().toLower()));
+        out.append(m);
+    }
+    return out;
+}
+
+void ShellController::openBookmarkEditor(int id)
+{
+    if (!m_store || id <= 0)
+        return;
+    for (const Bookmark &b : m_store->bookmarks()) {
+        if (b.id != id)
+            continue;
+        m_bookmarkDialogTitle = b.title;
+        m_bookmarkDialogUrl = b.url;
+        m_bookmarkDialogFolderId = b.folderId;
+        m_bookmarkDialogEditId = b.id;
+        m_bookmarkDialogVisible = true;
+        emit bookmarkDialogChanged();
+        return;
+    }
+}
+
+void ShellController::newBookmark()
+{
+    m_bookmarkDialogTitle.clear();
+    m_bookmarkDialogUrl.clear();
+    m_bookmarkDialogFolderId = 0;
+    m_bookmarkDialogEditId = 0;
+    m_bookmarkDialogVisible = true;
+    emit bookmarkDialogChanged();
+}
+
+// ---------------------------------------------------------------------------
+// History / omnibox suggestions (M5)
+// ---------------------------------------------------------------------------
+
+void ShellController::recordHistoryVisit(Tab &tab)
+{
+    if (!m_store || tab.url.isEmpty())
+        return;
+    const QUrl u(tab.url);
+    const QString scheme = u.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")
+        && scheme != QLatin1String("file"))
+        return;
+    const QString title = tab.title.isEmpty() ? titleForUrl(tab.url) : tab.title;
+    m_store->addHistoryVisit(tab.url, title);
+    m_store->trimHistory(m_historyMaxItems);
+    emit historyStoreChanged();
+}
+
+QVariantList ShellController::history() const
+{
+    QVariantList out;
+    if (!m_store)
+        return out;
+    for (const HistoryEntry &h : m_store->history(500)) {
+        const QString host = QUrl(h.url).host();
+        QVariantMap m;
+        m.insert(QStringLiteral("url"), h.url);
+        m.insert(QStringLiteral("title"), h.title.isEmpty() ? h.url : h.title);
+        m.insert(QStringLiteral("host"), host);
+        m.insert(QStringLiteral("visitCount"), h.visitCount);
+        m.insert(QStringLiteral("firstVisit"), h.firstVisit);
+        m.insert(QStringLiteral("lastVisit"), h.lastVisit);
+        m.insert(QStringLiteral("favicon"), m_favicons.value(host.toLower()));
+        out.append(m);
+    }
+    return out;
+}
+
+QVariantList ShellController::topSites() const
+{
+    QVariantList out;
+    if (!m_store)
+        return out;
+    QSet<QString> seenHosts;
+    for (const HistoryEntry &h : m_store->history(60)) {
+        const QUrl u(h.url);
+        const QString host = u.host();
+        if (host.isEmpty() || seenHosts.contains(host.toLower()))
+            continue;
+        seenHosts.insert(host.toLower());
+        QVariantMap m;
+        m.insert(QStringLiteral("url"), h.url);
+        m.insert(QStringLiteral("title"), h.title.isEmpty() ? host : h.title);
+        m.insert(QStringLiteral("host"), host);
+        m.insert(QStringLiteral("favicon"), m_favicons.value(host.toLower()));
+        out.append(m);
+        if (out.size() >= 6)
+            break;
+    }
+    return out;
+}
+
+void ShellController::removeHistory(const QString &url)
+{
+    if (!m_store || url.isEmpty())
+        return;
+    m_store->removeHistory(url);
+    emit historyStoreChanged();
+}
+
+void ShellController::clearHistory()
+{
+    if (m_store)
+        m_store->clearHistory();
+    emit historyStoreChanged();
+}
+
+QVariantList ShellController::omniboxSuggestions(const QString &text)
+{
+    QVariantList out;
+    const QString q = text.trimmed();
+    auto add = [&out](const QString &kind, const QString &title, const QString &url,
+                      const QString &subtitle, int tabIndex = -1) {
+        QVariantMap m;
+        m.insert(QStringLiteral("kind"), kind);
+        m.insert(QStringLiteral("title"), title);
+        m.insert(QStringLiteral("url"), url);
+        m.insert(QStringLiteral("subtitle"), subtitle);
+        m.insert(QStringLiteral("tabIndex"), tabIndex);
+        out.append(m);
+    };
+    auto isSearchTarget = [](const QString &u) {
+        return u.contains(QLatin1String("bing.com/search"))
+            || u.contains(QLatin1String("baidu.com/s?"))
+            || u.contains(QLatin1String("google.com/search"))
+            || u.contains(QLatin1String("duckduckgo.com/?"));
+    };
+    if (!q.isEmpty()) {
+        const QString target = tb::normalizeOmniboxInput(q, m_searchEngine);
+        add(QStringLiteral("search"), q, target,
+            isSearchTarget(target) ? QStringLiteral("搜索") : QStringLiteral("打开"));
+    }
+    QSet<QString> seen;
+    if (!q.isEmpty()) {
+        int added = 0;
+        for (int i = 0; i < m_tabs.size() && added < 3; ++i) {
+            const Tab &t = m_tabs.at(i);
+            const QString url = t.internal.isEmpty() ? t.url : tb::internalUrlForPage(t.internal);
+            if (url.isEmpty() || seen.contains(url))
+                continue;
+            if (!tb::omniboxTextMatches(q, t.title, url))
+                continue;
+            seen.insert(url);
+            add(QStringLiteral("tab"), t.title.isEmpty() ? titleForUrl(url) : t.title, url,
+                QStringLiteral("标签页"), i);
+            ++added;
+        }
+        if (m_store) {
+            added = 0;
+            for (const Bookmark &b : m_store->bookmarks()) {
+                if (added >= 2)
+                    break;
+                if (seen.contains(b.url) || !tb::omniboxTextMatches(q, b.title, b.url))
+                    continue;
+                seen.insert(b.url);
+                add(QStringLiteral("bookmark"), b.title.isEmpty() ? b.url : b.title, b.url,
+                    QStringLiteral("书签"));
+                ++added;
+            }
+        }
+    } else {
+        int added = 0;
+        for (const ClosedTab &c : m_closedTabs) {
+            if (added >= 3)
+                break;
+            if (c.url.isEmpty() || seen.contains(c.url))
+                continue;
+            seen.insert(c.url);
+            add(QStringLiteral("closed"), c.title.isEmpty() ? titleForUrl(c.url) : c.title,
+                c.url, QStringLiteral("最近关闭"));
+            ++added;
+        }
+    }
+    if (m_store) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        struct Candidate {
+            HistoryEntry entry;
+            double score = 0.0;
+        };
+        QVector<Candidate> candidates;
+        for (const HistoryEntry &h : m_store->history(500)) {
+            if (seen.contains(h.url))
+                continue;
+            if (!q.isEmpty() && !tb::omniboxTextMatches(q, h.title, h.url))
+                continue;
+            candidates.append({h, tb::historyFrecency(h.visitCount, h.lastVisit, now)});
+        }
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const Candidate &a, const Candidate &b) { return a.score > b.score; });
+        const int limit = q.isEmpty() ? 6 : 5;
+        int added = 0;
+        for (const Candidate &c : candidates) {
+            if (added >= limit)
+                break;
+            const QString host = QUrl(c.entry.url).host();
+            const QString subtitle = q.isEmpty()
+                ? (host.isEmpty() ? QStringLiteral("历史记录") : host)
+                : QStringLiteral("历史记录");
+            add(QStringLiteral("history"),
+                c.entry.title.isEmpty() ? titleForUrl(c.entry.url) : c.entry.title,
+                c.entry.url, subtitle);
+            ++added;
+        }
+    }
+    if (!q.isEmpty() && out.size() > 9)
+        out = out.mid(0, 9);
+    return out;
+}
+
+void ShellController::openSuggestion(const QString &kind, const QString &url, int tabIndex,
+                                     bool newTabRequested)
+{
+    if (kind == QLatin1String("tab") && tabIndex >= 0 && tabIndex < m_tabs.size()) {
+        selectTab(tabIndex);
+        return;
+    }
+    if (url.isEmpty())
+        return;
+    if (newTabRequested)
+        newTab(url);
+    else
+        openUrl(url);
+}
+
+QVariantList ShellController::accentPalette() const
+{
+    QVariantList out;
+    for (const AccentToken &a : accentTokens()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), QString::fromLatin1(a.name));
+        m.insert(QStringLiteral("color"), QString::fromLatin1(a.color));
+        m.insert(QStringLiteral("onColor"), QString::fromLatin1(a.onColor));
+        out.append(m);
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // Downloads
 // ---------------------------------------------------------------------------
@@ -2286,6 +2816,15 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
         }
         persistDownloadEntry(updated, true);
         emit downloadsChanged();
+        const QString toastPath = path.isEmpty() ? key : path;
+        const QString name = QFileInfo(toastPath).fileName();
+        if (done) {
+            showDownloadToast(name + QStringLiteral(" 下载完成"),
+                              QStringLiteral("点击查看下载列表"), false, toastPath);
+        } else {
+            showDownloadToast(name + QStringLiteral(" 下载失败"),
+                              error.isEmpty() ? QStringLiteral("下载失败") : error, true, toastPath);
+        }
     }
 }
 
@@ -2386,6 +2925,35 @@ void ShellController::openDownloadFolder(const QString &path)
         dir = QFileInfo(target).absolutePath();
     QDir().mkpath(dir);
     QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+}
+
+void ShellController::openDownloadFile(const QString &path)
+{
+    if (path.trimmed().isEmpty())
+        return;
+    if (QFileInfo::exists(path)) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        return;
+    }
+    openDownloadFolder(path);
+}
+
+void ShellController::removeDownloadRecord(const QString &key)
+{
+    if (key.isEmpty())
+        return;
+    for (int i = 0; i < m_downloads.size(); ++i) {
+        if (m_downloads[i].value(QStringLiteral("key")).toString() != key)
+            continue;
+        const QString state = m_downloads[i].value(QStringLiteral("state")).toString();
+        if (state == QLatin1String("active") || state == QLatin1String("queued"))
+            return;
+        m_downloads.removeAt(i);
+        break;
+    }
+    if (m_store)
+        m_store->removeDownloadRecord(key);
+    emit downloadsChanged();
 }
 
 void ShellController::clearFinishedDownloads()
@@ -2952,6 +3520,12 @@ void ShellController::loadSettings()
     m_devToolsEnabled = m_settings->value(QStringLiteral("browser.devTools"), true).toBool();
     m_restoreSession = m_settings->value(QStringLiteral("browser.restoreSession"), true).toBool();
     m_searchEngine = m_settings->value(QStringLiteral("browser.searchEngine"), QStringLiteral("bing")).toString();
+    if (!isValidSearchEngine(m_searchEngine))
+        m_searchEngine = QStringLiteral("bing");
+    m_accent = m_settings->value(QStringLiteral("accent"), QStringLiteral("cobalt")).toString();
+    if (!isValidAccent(m_accent))
+        m_accent = QStringLiteral("cobalt");
+    m_historyMaxItems = qBound(100, m_settings->value(QStringLiteral("history.maxItems"), 5000).toInt(), 100000);
     m_downloadDir = m_settings->value(QStringLiteral("browser.downloadDir"), defaultDownloadDir()).toString();
     if (m_downloadDir.isEmpty())
         m_downloadDir = defaultDownloadDir();
@@ -3029,6 +3603,24 @@ void ShellController::setThemeMode(const QString &mode)
         return;
     m_themeMode = mode;
     saveSetting(QStringLiteral("theme.mode"), mode);
+    emit settingsChanged();
+}
+
+void ShellController::setAccent(const QString &name)
+{
+    if (!isValidAccent(name) || m_accent == name)
+        return;
+    m_accent = name;
+    saveSetting(QStringLiteral("accent"), name);
+    emit settingsChanged();
+}
+
+void ShellController::setSearchEngine(const QString &name)
+{
+    if (!isValidSearchEngine(name) || m_searchEngine == name)
+        return;
+    m_searchEngine = name;
+    saveSetting(QStringLiteral("browser.searchEngine"), name);
     emit settingsChanged();
 }
 
@@ -3148,6 +3740,7 @@ bool ShellController::handleVirtualKey(int vk, int modifiers)
         case VK_RIGHT: key = Qt::Key_Right; break;
         case VK_TAB: key = Qt::Key_Tab; break;
         case VK_ESCAPE: key = Qt::Key_Escape; break;
+        case VK_DELETE: key = Qt::Key_Delete; break;
         case VK_F3: key = Qt::Key_F3; break;
         case VK_F5: key = Qt::Key_F5; break;
         case VK_F11: key = Qt::Key_F11; break;
@@ -3273,6 +3866,15 @@ bool ShellController::processShortcut(int key, int modifiers)
         openLocalFile();
         return true;
     }
+    if (ctrl && !shift && !alt && key == Qt::Key_H) {
+        openInternal(QStringLiteral("history"));
+        return true;
+    }
+    if (ctrl && shift && !alt && key == Qt::Key_Delete) {
+        openInternal(QStringLiteral("settings"));
+        emit clearDataRequested();
+        return true;
+    }
     if (!ctrl && !alt && !shift && key == Qt::Key_F11) {
         toggleFullScreen();
         return true;
@@ -3368,6 +3970,7 @@ QVariantList ShellController::tabs() const
         m.insert(QStringLiteral("id"), t.id);
         m.insert(QStringLiteral("title"), title);
         m.insert(QStringLiteral("url"), t.url);
+        m.insert(QStringLiteral("favicon"), t.favicon);
         m.insert(QStringLiteral("loading"), t.loading);
         m.insert(QStringLiteral("internal"), t.internal);
         m.insert(QStringLiteral("active"), i == m_activeIndex);
@@ -3881,7 +4484,7 @@ void ShellController::applyRestoredTabs(const QStringList &urls, int activeIndex
         if (url.isEmpty() || page == QLatin1String("newtab")) {
             t.internal = QStringLiteral("newtab");
             t.title = pageTitle(t.internal);
-        } else if (page == QLatin1String("settings") || page == QLatin1String("downloads")) {
+        } else if (isOpenableInternalPage(page)) {
             t.internal = page;
             t.url = url;
             t.title = pageTitle(page);

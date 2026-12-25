@@ -22,6 +22,21 @@ struct Bookmark {
     qint64 createdAt = 0;
 };
 
+struct HistoryEntry {
+    QString url;
+    QString title;
+    int visitCount = 0;
+    qint64 firstVisit = 0;
+    qint64 lastVisit = 0;
+};
+
+struct PermissionEntry {
+    QString origin;
+    int kind = 0;
+    int decision = 0; // 1 = allow, 2 = deny
+    qint64 updatedAt = 0;
+};
+
 // SQLite store (%APPDATA%/TenderBrowser/browser.db, WAL): bookmarks tree
 // (folders + items) and per-host zoom. Main thread only.
 class BrowserStore : public QObject
@@ -50,6 +65,16 @@ public:
     // Site permissions: decision 0 = none, 1 = allow, 2 = deny.
     int permissionDecision(const QString &origin, int kind) const;
     void setPermissionDecision(const QString &origin, int kind, int decision);
+    QList<PermissionEntry> permissions() const;
+    bool removePermission(const QString &origin, int kind);
+
+    // Browsing history (M5): one row per URL, upserted on successful load.
+    void addHistoryVisit(const QString &url, const QString &title);
+    QList<HistoryEntry> history(int limit = 500) const;
+    bool removeHistory(const QString &url);
+    void clearHistory();
+    int historyCount() const;
+    void trimHistory(int maxItems);
 
     // Download history (M4): one row per target path, upserted on state change.
     qint64 recordDownload(const QString &url, const QString &targetPath, qint64 total,
@@ -58,6 +83,7 @@ public:
     QVector<QVariantMap> downloads() const;
     void markUnfinishedDownloadsPaused();
     void clearDownloads();
+    bool removeDownloadRecord(const QString &targetPath);
 
 private:
     bool exec(const QString &sql);

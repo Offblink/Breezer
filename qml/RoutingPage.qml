@@ -75,6 +75,11 @@ Item {
                 }
             }
 
+            InternalNav {
+                width: col.width
+                current: "routing"
+            }
+
             // ---- total switch ----
             SectionCard {
                 width: col.width

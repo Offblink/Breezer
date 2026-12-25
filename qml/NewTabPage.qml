@@ -6,6 +6,8 @@ Item {
     objectName: "newTabPage"
     anchors.fill: parent
 
+    readonly property var sites: browser ? browser.topSites : []
+
     Rectangle {
         anchors.fill: parent
         color: Expressive.surface
@@ -89,7 +91,66 @@ Item {
 
         Item { width: 1; height: 4 }
 
+        Text {
+            visible: page.sites.length > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "常用站点"
+            color: Expressive.contentVariant
+            font.family: Expressive.fontFamily
+            font.pixelSize: 12
+            font.weight: Font.Medium
+        }
+
+        Grid {
+            visible: page.sites.length > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            columns: Math.min(3, page.sites.length)
+            spacing: 8
+
+            Repeater {
+                model: page.sites
+                delegate: Rectangle {
+                    width: 120
+                    height: 84
+                    radius: Expressive.shapeLgInc
+                    color: tileMouse.containsMouse ? Expressive.surfaceContainerHighest
+                                                   : Expressive.surfaceContainerLow
+
+                    FaviconBadge {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.topMargin: 14
+                        size: 32
+                        source: modelData.favicon || ""
+                        label: modelData.host && modelData.host.length > 0
+                            ? modelData.host.charAt(0) : "·"
+                    }
+                    Text {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 10
+                        horizontalAlignment: Text.AlignHCenter
+                        text: modelData.title || modelData.host || ""
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
+                    MouseArea {
+                        id: tileMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: browser.openUrl(modelData.url)
+                    }
+                }
+            }
+        }
+
         Row {
+            visible: page.sites.length === 0
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: 8
 
@@ -97,6 +158,16 @@ Item {
                 text: "设置"
                 glyph: "\uE713"
                 onClicked: browser.openInternal("settings")
+            }
+            QuickChip {
+                text: "历史"
+                glyph: "\uE81C"
+                onClicked: browser.openInternal("history")
+            }
+            QuickChip {
+                text: "书签"
+                glyph: "\uE734"
+                onClicked: browser.openInternal("bookmarks")
             }
             QuickChip {
                 text: "下载"

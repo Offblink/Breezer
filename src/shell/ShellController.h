@@ -3,6 +3,7 @@
 #include "core/route/ProxyConfig.h"
 
 #include <QJsonObject>
+#include <QHash>
 #include <QPointer>
 #include <QRectF>
 #include <QString>
@@ -99,6 +100,21 @@ class ShellController : public QObject
     Q_PROPERTY(int downloadStreams READ downloadStreams NOTIFY settingsChanged)
     Q_PROPERTY(int downloadConcurrency READ downloadConcurrency NOTIFY settingsChanged)
     Q_PROPERTY(bool downloadSegmented READ downloadSegmented NOTIFY settingsChanged)
+    // M5: data & diagnostics.
+    Q_PROPERTY(QString accentName READ accentName NOTIFY settingsChanged)
+    Q_PROPERTY(QString searchEngine READ searchEngine NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantList accentPalette READ accentPalette CONSTANT)
+    Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
+    Q_PROPERTY(QVariantList history READ history NOTIFY historyStoreChanged)
+    Q_PROPERTY(QVariantList topSites READ topSites NOTIFY historyStoreChanged)
+    Q_PROPERTY(QVariantList allBookmarks READ allBookmarks NOTIFY bookmarksChanged)
+    Q_PROPERTY(QVariantList permissions READ permissions NOTIFY permissionsChanged)
+    Q_PROPERTY(QVariantMap diagnostics READ diagnostics NOTIFY diagnosticsChanged)
+    Q_PROPERTY(bool toastVisible READ toastVisible NOTIFY toastChanged)
+    Q_PROPERTY(QString toastTitle READ toastTitle NOTIFY toastChanged)
+    Q_PROPERTY(QString toastSubtitle READ toastSubtitle NOTIFY toastChanged)
+    Q_PROPERTY(QString toastActionText READ toastActionText NOTIFY toastChanged)
+    Q_PROPERTY(bool toastFailed READ toastFailed NOTIFY toastChanged)
     // Bookmark dialog.
     Q_PROPERTY(bool bookmarkDialogVisible READ bookmarkDialogVisible NOTIFY bookmarkDialogChanged)
     Q_PROPERTY(QString bookmarkDialogTitle READ bookmarkDialogTitle NOTIFY bookmarkDialogChanged)
@@ -185,6 +201,20 @@ public:
     int downloadStreams() const { return m_downloadStreams; }
     int downloadConcurrency() const { return m_downloadConcurrency; }
     bool downloadSegmented() const { return m_downloadSegmented; }
+    QString accentName() const { return m_accent; }
+    QString searchEngine() const { return m_searchEngine; }
+    QVariantList accentPalette() const;
+    QString qtVersion() const { return QString::fromLatin1(qVersion()); }
+    QVariantList history() const;
+    QVariantList topSites() const;
+    QVariantList allBookmarks() const;
+    QVariantList permissions() const;
+    QVariantMap diagnostics() const;
+    bool toastVisible() const { return m_toastVisible; }
+    QString toastTitle() const { return m_toastTitle; }
+    QString toastSubtitle() const { return m_toastSubtitle; }
+    QString toastActionText() const { return m_toastActionText; }
+    bool toastFailed() const { return m_toastFailed; }
     bool bookmarkDialogVisible() const { return m_bookmarkDialogVisible; }
     QString bookmarkDialogTitle() const { return m_bookmarkDialogTitle; }
     QString bookmarkDialogUrl() const { return m_bookmarkDialogUrl; }
@@ -270,6 +300,8 @@ public:
     Q_INVOKABLE void respondExternal(bool allow, bool remember);
     // ---- bookmarks ----
     Q_INVOKABLE void openBookmarkDialog();
+    Q_INVOKABLE void openBookmarkEditor(int id);
+    Q_INVOKABLE void newBookmark();
     Q_INVOKABLE void closeBookmarkDialog();
     Q_INVOKABLE void saveBookmark(const QString &title, const QString &url, int folderId);
     Q_INVOKABLE void deleteBookmark(int id);
@@ -277,6 +309,8 @@ public:
     Q_INVOKABLE QVariantList bookmarksInFolder(int folderId);
     // ---- downloads ----
     Q_INVOKABLE void openDownloadFolder(const QString &path);
+    Q_INVOKABLE void openDownloadFile(const QString &path);
+    Q_INVOKABLE void removeDownloadRecord(const QString &key);
     Q_INVOKABLE void clearFinishedDownloads();
     Q_INVOKABLE void pauseDownload(const QString &key);
     Q_INVOKABLE void resumeDownload(const QString &key);
@@ -284,6 +318,8 @@ public:
     Q_INVOKABLE void retryDownload(const QString &key);
     // ---- settings ----
     Q_INVOKABLE void setThemeMode(const QString &mode);
+    Q_INVOKABLE void setAccent(const QString &name);
+    Q_INVOKABLE void setSearchEngine(const QString &name);
     Q_INVOKABLE void setReducedMotion(bool on);
     Q_INVOKABLE void setShowBookmarksBar(bool on);
     Q_INVOKABLE void setDevToolsEnabled(bool on);
@@ -293,6 +329,18 @@ public:
     Q_INVOKABLE void setDownloadSegmented(bool on);
     Q_INVOKABLE void openConfigDir();
     Q_INVOKABLE void openDownloadDir();
+    // ---- history / omnibox / diagnostics / data (M5) ----
+    Q_INVOKABLE void removeHistory(const QString &url);
+    Q_INVOKABLE void clearHistory();
+    Q_INVOKABLE QVariantList omniboxSuggestions(const QString &text);
+    Q_INVOKABLE void openSuggestion(const QString &kind, const QString &url, int tabIndex, bool newTab);
+    Q_INVOKABLE void runDiagnostics();
+    Q_INVOKABLE void copyDiagnosticsReport();
+    Q_INVOKABLE void clearBrowsingData(bool history, bool cache, bool cookies, bool downloads);
+    Q_INVOKABLE void setPermissionDecision(const QString &origin, int kind, int decision);
+    Q_INVOKABLE void dismissToast();
+    Q_INVOKABLE void toastAction();
+    Q_INVOKABLE void toastOpenDownloads();
     // ---- context menu ----
     Q_INVOKABLE void closeContextMenu();
     Q_INVOKABLE void inspectFromContextMenu();
@@ -357,13 +405,19 @@ signals:
     void routeHitsChanged();
     void routeTestChanged();
     void proxyChanged();
+    void historyStoreChanged();
+    void permissionsChanged();
+    void diagnosticsChanged();
+    void toastChanged();
+    void clearDataRequested();
 
 private:
     struct Tab {
         int id = 0;
         QString url;
         QString title;
-        QString internal; // "" | newtab | settings | downloads | error | view-source
+        QString favicon;
+        QString internal; // "" | newtab | settings | downloads | routing | history | bookmarks | diagnostics | error | view-source
         bool loading = false;
         bool canGoBack = false;
         bool canGoForward = false;
@@ -431,6 +485,9 @@ private:
     void processNextPermission();
     void processNextExternal();
     void showStatus(const QString &message);
+    void showDownloadToast(const QString &title, const QString &subtitle, bool failed,
+                           const QString &path);
+    void recordHistoryVisit(Tab &tab);
     void scheduleSessionSave();
     bool loadSessionInto(LaunchOptions *forFirst, QVector<QJsonObject> *otherWindows);
     static void writeSessionFile(bool clean, ShellController *includeClosing);
@@ -499,7 +556,23 @@ private:
     bool m_restoreSession = true;
     QString m_downloadDir;
     QString m_searchEngine = QStringLiteral("bing");
+    QString m_accent = QStringLiteral("cobalt");
+    int m_historyMaxItems = 5000;
     QString m_webView2Version;
+
+    // M5: data & diagnostics.
+    QHash<QString, QString> m_favicons; // host -> PNG data URI
+    QVariantMap m_diagResult;
+    bool m_diagRunning = false;
+    QString m_diagTimestamp;
+    WebView2Engine *m_diagEngine = nullptr;
+    bool m_toastVisible = false;
+    QString m_toastTitle;
+    QString m_toastSubtitle;
+    QString m_toastActionText;
+    QString m_toastActionPath;
+    bool m_toastFailed = false;
+    int m_toastSerial = 0;
 
     // Routing / proxy (M3)
     bool m_routingEnabled = true;

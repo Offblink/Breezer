@@ -61,11 +61,16 @@ qt_add_qml_module(TenderBrowser
     VERSION 1.0
     QML_FILES
         qml/Expressive.qml
+        qml/FaviconBadge.qml
+        qml/InternalNav.qml
         qml/BrowserWindow.qml
         qml/NewTabPage.qml
         qml/SettingsPage.qml
         qml/DownloadsPage.qml
         qml/RoutingPage.qml
+        qml/HistoryPage.qml
+        qml/BookmarksPage.qml
+        qml/DiagnosticsPage.qml
         qml/ErrorPage.qml
         qml/ViewSourcePage.qml
     SOURCES ${APP_SOURCES}

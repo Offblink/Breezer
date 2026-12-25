@@ -77,4 +77,6 @@ signals:
     // M4: an intercepted http(s) download that should run through the
     // segmented engine (job: key/url/target/cookie/referer/userAgent).
     void segmentedDownloadRequested(const QJsonObject &job);
+    // M5: site favicon as a PNG data URI (empty when the site has none).
+    void faviconChanged(const QString &dataUri);
 };

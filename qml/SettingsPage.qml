@@ -6,6 +6,17 @@ Item {
     objectName: "settingsPage"
     anchors.fill: parent
 
+    property bool clearDialogOpen: false
+    property bool clearHistory: true
+    property bool clearCache: true
+    property bool clearCookies: true
+    property bool clearDownloads: true
+
+    Connections {
+        target: browser
+        function onClearDataRequested() { page.clearDialogOpen = true }
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Expressive.surface
@@ -40,6 +51,11 @@ Item {
             }
             Item { width: 1; height: 4 }
 
+            InternalNav {
+                width: col.width
+                current: "settings"
+            }
+
             // ---- 外观 ----
             SectionCard {
                 width: col.width
@@ -68,6 +84,54 @@ Item {
                         }
                     }
                 }
+                // 强调色（20 色圆点）
+                Item {
+                    width: parent.width
+                    height: 78
+
+                    Column {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 4
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.topMargin: 8
+                        spacing: 6
+                        Text {
+                            text: "强调色"
+                            color: Expressive.content
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 15
+                        }
+                        Text {
+                            text: "焦点环、激活标签指示条、进度条与选中高亮"
+                            color: Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                        }
+                        Flow {
+                            width: parent.width
+                            spacing: 8
+                            Repeater {
+                                model: browser ? browser.accentPalette : []
+                                delegate: Rectangle {
+                                    width: 24
+                                    height: 24
+                                    radius: 12
+                                    color: modelData.color
+                                    border.width: browser.accentName === modelData.name ? 2 : 1
+                                    border.color: browser.accentName === modelData.name
+                                        ? Expressive.content : Expressive.outlineVariant
+                                    MouseArea {
+                                        id: dotMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        onClicked: browser.setAccent(modelData.name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 SettingRow {
                     width: parent.width
                     label: "显示书签栏"
@@ -93,6 +157,34 @@ Item {
                 width: col.width
                 title: "浏览器"
 
+                SettingRow {
+                    width: parent.width
+                    label: "搜索引擎"
+                    desc: "omnibox 输入搜索词时使用"
+                    Row {
+                        spacing: 4
+                        SegButton {
+                            text: "Bing"
+                            active: browser.searchEngine === "bing"
+                            onClicked: browser.setSearchEngine("bing")
+                        }
+                        SegButton {
+                            text: "百度"
+                            active: browser.searchEngine === "baidu"
+                            onClicked: browser.setSearchEngine("baidu")
+                        }
+                        SegButton {
+                            text: "Google"
+                            active: browser.searchEngine === "google"
+                            onClicked: browser.setSearchEngine("google")
+                        }
+                        SegButton {
+                            text: "DuckDuckGo"
+                            active: browser.searchEngine === "duckduckgo"
+                            onClicked: browser.setSearchEngine("duckduckgo")
+                        }
+                    }
+                }
                 SettingRow {
                     width: parent.width
                     label: "允许开发者工具"
@@ -201,6 +293,89 @@ Item {
                 }
             }
 
+            // ---- 数据 ----
+            SectionCard {
+                width: col.width
+                title: "数据"
+
+                SettingRow {
+                    width: parent.width
+                    label: "清除浏览数据…"
+                    desc: "勾选历史记录、缓存与 Cookie、下载记录后清除（不删除已下载文件）"
+                    DialogButton {
+                        text: "清除浏览数据…"
+                        onClicked: page.clearDialogOpen = true
+                    }
+                }
+            }
+
+            // ---- 站点权限 ----
+            SectionCard {
+                width: col.width
+                title: "站点权限"
+
+                Text {
+                    visible: browser && browser.permissions.length === 0
+                    width: parent.width
+                    height: 48
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    text: "没有保存的站点权限（在权限弹窗中选择「始终允许」后显示在这里）"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 13
+                }
+                Repeater {
+                    model: browser ? browser.permissions : []
+                    delegate: Item {
+                        width: parent ? parent.width : 0
+                        height: 52
+
+                        Column {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 4
+                            anchors.right: permActions.left
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Text {
+                                text: modelData.origin + " · " + modelData.kindName
+                                color: Expressive.content
+                                font.family: Expressive.fontFamily
+                                font.pixelSize: 14
+                                elide: Text.ElideMiddle
+                                width: parent.width
+                            }
+                            Text {
+                                text: "当前：" + modelData.decisionName
+                                color: modelData.decision === 1 ? Expressive.primary : Expressive.error
+                                font.family: Expressive.fontFamily
+                                font.pixelSize: 12
+                            }
+                        }
+                        Row {
+                            id: permActions
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+                            DialogButton {
+                                text: "允许"
+                                onClicked: browser.setPermissionDecision(modelData.origin, modelData.kind, 1)
+                            }
+                            DialogButton {
+                                text: "阻止"
+                                onClicked: browser.setPermissionDecision(modelData.origin, modelData.kind, 2)
+                            }
+                            DialogButton {
+                                text: "移除"
+                                onClicked: browser.setPermissionDecision(modelData.origin, modelData.kind, 0)
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---- 关于 ----
             SectionCard {
                 width: col.width
@@ -224,6 +399,133 @@ Item {
                     onButtonClicked: browser.openConfigDir()
                 }
             }
+        }
+    }
+
+    // ---- 清除浏览数据 dialog (page overlay) ----
+    Rectangle {
+        visible: page.clearDialogOpen
+        anchors.fill: parent
+        z: 100
+        color: Expressive.scrim
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: page.clearDialogOpen = false
+        }
+
+        Rectangle {
+            width: 400
+            height: clearCol.implicitHeight + 44
+            anchors.centerIn: parent
+            radius: Expressive.shapeXl
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Column {
+                id: clearCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 22
+                spacing: 10
+
+                Text {
+                    text: "清除浏览数据"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 16
+                    font.weight: Font.Medium
+                }
+                Text {
+                    text: "选择要清除的内容："
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                }
+                CheckRow {
+                    label: "历史记录"
+                    checked: page.clearHistory
+                    onToggled: (v) => page.clearHistory = v
+                }
+                CheckRow {
+                    label: "缓存"
+                    checked: page.clearCache
+                    onToggled: (v) => page.clearCache = v
+                }
+                CheckRow {
+                    label: "Cookie 与站点数据"
+                    checked: page.clearCookies
+                    onToggled: (v) => page.clearCookies = v
+                }
+                CheckRow {
+                    label: "下载记录（不删除已下载文件）"
+                    checked: page.clearDownloads
+                    onToggled: (v) => page.clearDownloads = v
+                }
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    layoutDirection: Qt.RightToLeft
+
+                    DialogButton {
+                        text: "清除"
+                        onClicked: {
+                            browser.clearBrowsingData(page.clearHistory, page.clearCache,
+                                                      page.clearCookies, page.clearDownloads)
+                            page.clearDialogOpen = false
+                        }
+                    }
+                    DialogButton {
+                        text: "取消"
+                        onClicked: page.clearDialogOpen = false
+                    }
+                }
+            }
+        }
+    }
+
+    component CheckRow: Item {
+        property string label: ""
+        property bool checked: true
+        signal toggled(bool value)
+        width: parent ? parent.width : 0
+        height: 36
+
+        Rectangle {
+            id: box
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: 20
+            height: 20
+            radius: Expressive.shapeXs
+            color: parent.checked ? Expressive.primary : "transparent"
+            border.width: 1
+            border.color: parent.checked ? Expressive.primary : Expressive.outline
+            Text {
+                anchors.centerIn: parent
+                visible: parent.parent.checked
+                text: "\uE73E"
+                color: Expressive.contentPrimary
+                font.family: "Segoe MDL2 Assets"
+                font.pixelSize: 11
+            }
+        }
+        Text {
+            anchors.left: box.right
+            anchors.leftMargin: 10
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.label
+            color: Expressive.content
+            font.family: Expressive.fontFamily
+            font.pixelSize: 14
+            elide: Text.ElideRight
+        }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: parent.toggled(!parent.checked)
         }
     }
 
