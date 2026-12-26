@@ -161,7 +161,7 @@ Item {
         radius: Expressive.shapeLg
         color: Expressive.surfaceContainerHigh
         border.width: searchInput.activeFocus ? 2 : 1
-        border.color: searchInput.activeFocus ? Expressive.accentColor : Expressive.outlineVariant
+        border.color: searchInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
 
         Text {
             anchors.left: parent.left
@@ -307,12 +307,12 @@ Item {
                     width: folderText.implicitWidth + 16
                     height: 24
                     radius: Expressive.shapeSm
-                    color: Expressive.secondaryContainer
+                    color: Expressive.surfaceContainerHigh
                     Text {
                         id: folderText
                         anchors.centerIn: parent
                         text: modelData.folderName
-                        color: Expressive.contentSecondaryContainer
+                        color: Expressive.contentVariant
                         font.family: Expressive.fontFamily
                         font.pixelSize: 11
                     }
@@ -512,7 +512,8 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             text: "新建"
-                            color: Expressive.contentPrimaryContainer
+                            color: fmCreateMouse.containsMouse ? Expressive.contentPrimary
+                                                               : Expressive.contentPrimaryContainer
                             font.family: Expressive.fontFamily
                             font.pixelSize: 13
                             font.weight: Font.Medium
@@ -635,7 +636,8 @@ Item {
                                 Text {
                                     anchors.centerIn: parent
                                     text: "重命名"
-                                    color: Expressive.contentPrimaryContainer
+                                    color: fmRenameMouse.containsMouse ? Expressive.contentPrimary
+                                                                       : Expressive.contentPrimaryContainer
                                     font.family: Expressive.fontFamily
                                     font.pixelSize: 12
                                     font.weight: Font.Medium
@@ -733,7 +735,8 @@ Item {
             id: label
             anchors.centerIn: parent
             text: parent.text
-            color: Expressive.contentPrimaryContainer
+            color: btnMouse.containsMouse ? Expressive.contentPrimary
+                                          : Expressive.contentPrimaryContainer
             font.family: Expressive.fontFamily
             font.pixelSize: 13
             font.weight: Font.Medium

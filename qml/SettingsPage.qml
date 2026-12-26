@@ -1019,7 +1019,8 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             text: "保存"
-                            color: Expressive.contentPrimaryContainer
+                            color: pwSaveMouse.containsMouse ? Expressive.contentPrimary
+                                                             : Expressive.contentPrimaryContainer
                             font.family: Expressive.fontFamily
                             font.pixelSize: 13
                             font.weight: Font.Medium
@@ -1181,33 +1182,6 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: parent.buttonText
             onClicked: parent.buttonClicked()
-        }
-    }
-
-    component ToggleSwitch: Rectangle {
-        property bool checked: false
-        property bool hovered: toggleMouse.containsMouse
-        signal toggled(bool value)
-        width: 44
-        height: 24
-        radius: Expressive.shapeFull
-        color: checked ? Expressive.primary : Expressive.surfaceContainerHighest
-        border.width: checked ? 0 : 1
-        border.color: Expressive.outline
-
-        Rectangle {
-            x: checked ? parent.width - width - 3 : 3
-            y: 3
-            width: 18
-            height: 18
-            radius: Expressive.shapeFull
-            color: checked ? Expressive.contentPrimary : Expressive.contentVariant
-        }
-        MouseArea {
-            id: toggleMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            onClicked: parent.toggled(!parent.checked)
         }
     }
 

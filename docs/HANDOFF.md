@@ -1178,3 +1178,41 @@ Tender:
   - 深色 + indigo：轨道 `#BC8CFF`，圆钮 `#1D1B20`
   - 浅色 + amber：轨道 `#FFB900`，圆钮 `#1D1B20`
 - `dist/Breezer.exe` 已更新，SHA256 `b86781cfd5d37871dd049847448817cc9e97b77683544fe74874868e89fdd9a2`（与 `build/release/Release/Breezer.exe` 一致）。
+
+---
+
+## 24. 2026-12-26：强调色体系 P0 + P1（对比度/tonal 容器/中性 chip/共享 ToggleSwitch）
+
+### 24.1 改动
+
+- **P0 · 对比度与一致性**
+  - `qml/BookmarksPage.qml` / `qml/HistoryPage.qml` 搜索框焦点边框 `accentColor` → `primary`（与其余输入框一致）。
+  - `qml/Expressive.qml`：
+    - 新增 `luminance` / `contrastRatio` / `colorParts`（接受 QML color 与 `#RRGGBB`/`#AARRGGBB` 字符串）；
+    - `contrastColor()` 改为对 `#1D1B20` 与 `#FFFFFF` 分别算真实 WCAG 对比度取高者（不再用 `lum > 0.36` 固定阈值）；
+    - 自定义强调色 `primary = tunedPrimary(accentColor, dark)`：保持 HSL 色相，浅色压暗、暗色提亮（已够亮不洗白），保证对 `surfaceContainerHigh` 对比度 ≥ 3:1（循环步长 0.02，最多 40 步）。`accentColor` 原值不变（设置页色点仍显示原色）；cobalt 仍走 M3 固定值。
+- **P1 · 容器色 / 中性 chip / 共享开关**
+  - `primaryContainer` / `contentPrimaryContainer`（自定义强调色）改为 fixed-lightness tonal：`tonalContainer`（暗 L 0.28 / 亮 L 0.90，饱和度 = accentS*0.6+0.08，上限 0.85）、`tonalOnContainer`（暗 L 0.88 / 亮 L 0.22，饱和度 = accentS*0.85+0.05，上限 0.9）。
+  - `secondaryContainer` / `tertiaryContainer` 退为「保留 M3 角色，当前 UI 不用」；原先固定紫的用途改中性或 accent：
+    - `FaviconBadge.qml` 首字母块 → `surfaceContainerHigh` + `contentVariant`；
+    - `BookmarksPage.qml` 文件夹 chip → `surfaceContainerHigh` + `contentVariant`；
+    - `BrowserWindow.qml` 新建文件夹 / Toast 动作按钮 / 「全部下载」→ `surfaceContainerHigh`（hover `surfaceContainerHighest`）+ `content`；
+    - `ViewSourcePage.qml` 「复制全部」→ 同上中性；
+    - `RoutingPage.qml` 代理重启提示条 → `primaryContainer`/`contentPrimaryContainer`；规则动作 chip（`accent: true`）→ `primaryContainer`/`contentPrimaryContainer`。
+  - 新增共享组件 `qml/ToggleSwitch.qml`（已加入 `CMakeLists.txt` `QML_FILES`），删除 `SettingsPage.qml` / `RoutingPage.qml` 内两份重复 `component ToggleSwitch`；增加 hover/press 叠色（`hover`/`press`）+ 滑块 1.06/1.10 缩放 + 滑块位移 150ms `OutCubic` + Tab 聚焦外圈 2px `primary` 焦点环 + Space/Enter 切换。
+  - 顺带修复主按钮 hover 时 `primary` 底配 `contentPrimaryContainer` 字的低对比：`BookmarksPage`（新建/重命名/PrimaryButton）、`BrowserWindow` DialogBtn、`ErrorPage`、`RoutingPage` PrimaryButton、`SaveFileDialog`、`SettingsPage` 保存按钮，hover 时文字改 `contentPrimary`；`NavButton` 徽标（`primary` 底）文字改 `contentPrimary`。
+  - 文档：`docs/UIUX.md` 更新强调色派生说明、favicon/neutral chip、Toggle 规格、路由 chip；`qml/tender-ui.sha256` 更新（`179C94EE…FC001`）。
+
+### 24.2 验证
+
+- qml.exe 探针（20 色 × 明暗，共 40 组）：`primary` 对 `surfaceContainerHigh` 最低 3.08（阈值 3）；`contentPrimary` 对 `primary` 最低 4.13；`primaryContainer` 对 `contentPrimaryContainer` 最低 4.56（阈值 4.5）；`primary` 与原 accent 色相漂移 < 0.02；`badCount=0`。
+  - 样例：浅 purple primary `#7A3B7E` / pc `#ECDEED` / onpc `#4A244C`；浅 amber primary `#A87A00`；暗 purple primary `#BD7BC1` / pc `#5A325D` / onpc `#EAD5EB`；暗 indigo primary `#9447FF` / pc `#3F1778` / onpc `#DCC5FC`。
+- 单测：`BreezerTests.exe -platform offscreen` → **51 passed, 0 failed**。
+- 真机截图（scratch 配置 + DPI-aware PrintWindow，150% DPI）：浅 purple / 暗 purple / 浅 amber / 暗 indigo 四组，无 QML 报错：
+  - 浅 purple：toggle 轨道 `#7A3B7E`、圆钮 `#FFFFFF`；内页选中 chip 浅紫灰；标签指示条 `#7A3B7E`。
+  - 暗 purple：轨道 `#BD7BC1`、圆钮 `#1D1B20`。
+  - 浅 amber：轨道 `#A87A00`、圆钮 `#1D1B20`（修复前轨道 `#FFB900` 与白底对比 1.64）。
+  - 暗 indigo：轨道 `#9447FF`、圆钮 `#FFFFFF`。
+- 共享 `ToggleSwitch`：qml.exe 隔离测试确认 MouseArea 点击触发 `toggled(true)`；真机渲染 checked/on 与 unchecked/off 均正常。
+- `dist/Breezer.exe` 已更新：SHA256 `2646df24012c16a8260c79b06d1056c28e59e6b5ba4f05c11cb7989de22df5c6`（与 `build/release/Release/Breezer.exe` 一致）。用户实例当时在运行，以 rename-swap 部署，旧文件为 `dist/Breezer.exe.old`，关闭旧实例后可删。
+- 未做（P2）：活动标签加 `withAlpha(primary, 0.10)` 底；强调色圆点 tooltip/选中对勾。

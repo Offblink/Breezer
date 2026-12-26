@@ -123,7 +123,9 @@ Item {
             id: btnLabel
             anchors.centerIn: parent
             text: parent.text
-            color: parent.primary ? Expressive.contentPrimaryContainer : Expressive.content
+            color: parent.primary
+                ? (btnArea.containsMouse ? Expressive.contentPrimary : Expressive.contentPrimaryContainer)
+                : Expressive.content
             font.family: Expressive.fontFamily
             font.pixelSize: 14
             font.weight: parent.primary ? Font.Medium : Font.Normal

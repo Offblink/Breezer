@@ -642,7 +642,8 @@ Window {
                         id: saveLabel
                         anchors.centerIn: parent
                         text: dlg.isSave ? "另存到" : (dlg.isFolder ? "选择此文件夹" : "打开")
-                        color: Expressive.contentPrimaryContainer
+                        color: saveMouse.containsMouse && canConfirm ? Expressive.contentPrimary
+                                                                     : Expressive.contentPrimaryContainer
                         font.family: Expressive.fontFamily
                         font.pixelSize: 13
                         font.weight: Font.Medium

@@ -69,16 +69,16 @@ QtObject {
     readonly property color outline: dark ? "#938F99" : "#79747E"
     readonly property color outlineVariant: dark ? "#49454F" : "#CAC4D0"
     readonly property color primary: customAccent
-        ? (dark ? Qt.lighter(accentColor, 1.55) : accentColor)
+        ? tunedPrimary(accentColor, dark)
         : (dark ? "#D0BCFF" : "#6750A4")
     readonly property color contentPrimary: customAccent
         ? accentForeground
         : (dark ? "#381E72" : "#FFFFFF")
     readonly property color primaryContainer: customAccent
-        ? (dark ? Qt.darker(accentColor, 1.9) : Qt.lighter(accentColor, 1.8))
+        ? tonalContainer(accentColor, dark)
         : (dark ? "#4F378B" : "#EADDFF")
     readonly property color contentPrimaryContainer: customAccent
-        ? (dark ? Qt.lighter(accentColor, 1.9) : Qt.darker(accentColor, 1.7))
+        ? tonalOnContainer(accentColor, dark)
         : (dark ? "#EADDFF" : "#21005D")
     readonly property color secondaryContainer: dark ? "#4A4458" : "#E8DEF8"
     readonly property color contentSecondaryContainer: dark ? "#E8DEF8" : "#1D192B"
@@ -184,13 +184,76 @@ QtObject {
         return Qt.rgba(c.r, c.g, c.b, a)
     }
 
-    // Readable foreground (dark ink or white) for an arbitrary background color.
-    // Uses WCAG relative luminance so accent / theme changes stay legible.
-    function contrastColor(c) {
+    // Accepts a QML color or a #RRGGBB / #AARRGGBB string; returns [r, g, b].
+    function colorParts(c) {
+        if (typeof c === "string") {
+            var s = c
+            if (s.charAt(0) === "#") {
+                if (s.length === 7)
+                    return [parseInt(s.substr(1, 2), 16) / 255,
+                            parseInt(s.substr(3, 2), 16) / 255,
+                            parseInt(s.substr(5, 2), 16) / 255]
+                if (s.length === 9)
+                    return [parseInt(s.substr(3, 2), 16) / 255,
+                            parseInt(s.substr(5, 2), 16) / 255,
+                            parseInt(s.substr(7, 2), 16) / 255]
+            }
+            return [0, 0, 0]
+        }
+        return [c.r, c.g, c.b]
+    }
+
+    // WCAG 2.x relative luminance / contrast ratio.
+    function luminance(c) {
         function linear(v) {
             return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
         }
-        var lum = 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-        return lum > 0.36 ? "#1D1B20" : "#FFFFFF"
+        var p = colorParts(c)
+        return 0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2])
+    }
+
+    function contrastRatio(a, b) {
+        var la = luminance(a)
+        var lb = luminance(b)
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+    }
+
+    // Readable foreground (dark ink or white) for an arbitrary background color.
+    // Picks whichever of the two yields the higher real WCAG contrast.
+    function contrastColor(c) {
+        var ink = "#1D1B20"
+        var white = "#FFFFFF"
+        return contrastRatio(c, ink) >= contrastRatio(c, white) ? ink : white
+    }
+
+    // Custom accent -> `primary`: keep the accent hue, but guarantee >= 3:1
+    // against the surface containers controls are drawn on. Light theme darkens
+    // bright accents (amber/lime/pink/teal/...); dark theme lightens dark ones
+    // while leaving already-light accents unchanged (no wash-out to white).
+    function tunedPrimary(base, isDark) {
+        var h = base.hslHue
+        var s = base.hslSaturation
+        var l = isDark ? Math.max(base.hslLightness, 0.62)
+                       : Math.min(base.hslLightness, 0.45)
+        var c = Qt.hsla(h, s, l, 1)
+        var backdrop = isDark ? "#2B2930" : "#ECE6F0"
+        for (var i = 0; i < 40 && contrastRatio(c, backdrop) < 3.0; ++i) {
+            l = isDark ? Math.min(1.0, l + 0.02) : Math.max(0.0, l - 0.02)
+            c = Qt.hsla(h, s, l, 1)
+        }
+        return c
+    }
+
+    // Custom accent -> primaryContainer / contentPrimaryContainer: quiet tonal
+    // variants with fixed lightness bands (M3-ish tone mapping) so selected
+    // rows, chips and text selection stay legible for all 20 accents.
+    function tonalContainer(base, isDark) {
+        var cs = Math.min(0.85, base.hslSaturation * 0.6 + 0.08)
+        return Qt.hsla(base.hslHue, cs, isDark ? 0.28 : 0.90, 1)
+    }
+
+    function tonalOnContainer(base, isDark) {
+        var os = Math.min(0.9, base.hslSaturation * 0.85 + 0.05)
+        return Qt.hsla(base.hslHue, os, isDark ? 0.88 : 0.22, 1)
     }
 }

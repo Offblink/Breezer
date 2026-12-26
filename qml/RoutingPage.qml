@@ -460,14 +460,14 @@ Item {
                     width: parent.width - 16
                     height: 40
                     radius: Expressive.shapeMd
-                    color: Expressive.tertiaryContainer
+                    color: Expressive.primaryContainer
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
                         anchors.leftMargin: 12
                         text: "代理设置已保存，重启 Breezer 后生效"
-                        color: Expressive.contentTertiaryContainer
+                        color: Expressive.contentPrimaryContainer
                         font.family: Expressive.fontFamily
                         font.pixelSize: 13
                     }
@@ -876,31 +876,6 @@ Item {
         }
     }
 
-    component ToggleSwitch: Rectangle {
-        property bool checked: false
-        signal toggled(bool value)
-        width: 44
-        height: 24
-        radius: Expressive.shapeFull
-        color: checked ? Expressive.primary : Expressive.surfaceContainerHighest
-        border.width: checked ? 0 : 1
-        border.color: Expressive.outline
-
-        Rectangle {
-            x: checked ? parent.width - width - 3 : 3
-            y: 3
-            width: 18
-            height: 18
-            radius: Expressive.shapeFull
-            color: checked ? Expressive.contentPrimary : Expressive.contentVariant
-        }
-        MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            onClicked: parent.toggled(!parent.checked)
-        }
-    }
-
     component SegButton: Rectangle {
         property string text: ""
         property bool active: false
@@ -994,7 +969,8 @@ Item {
             id: btnLabel
             anchors.centerIn: parent
             text: parent.text
-            color: Expressive.contentPrimaryContainer
+            color: btnArea.containsMouse ? Expressive.contentPrimary
+                                         : Expressive.contentPrimaryContainer
             font.family: Expressive.fontFamily
             font.pixelSize: 13
             font.weight: Font.Medium
@@ -1061,13 +1037,13 @@ Item {
         width: chipLabel.implicitWidth + 14
         height: 22
         radius: Expressive.shapeSm
-        color: accent ? Expressive.secondaryContainer : Expressive.surfaceContainerHigh
+        color: accent ? Expressive.primaryContainer : Expressive.surfaceContainerHigh
 
         Text {
             id: chipLabel
             anchors.centerIn: parent
             text: parent.text
-            color: parent.accent ? Expressive.contentSecondaryContainer : Expressive.contentVariant
+            color: parent.accent ? Expressive.contentPrimaryContainer : Expressive.contentVariant
             font.family: Expressive.fontFamily
             font.pixelSize: 11
             font.weight: Font.Medium

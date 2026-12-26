@@ -2315,7 +2315,7 @@ WindowShell {
                         width: 76
                         height: 36
                         radius: Expressive.shapeLg
-                        color: newFolderMouse.containsMouse ? Expressive.surfaceContainerHighest : Expressive.secondaryContainer
+                        color: newFolderMouse.containsMouse ? Expressive.surfaceContainerHighest : Expressive.surfaceContainerHigh
 
                         function create() {
                             var name = newFolderInput.text.trim()
@@ -2335,7 +2335,7 @@ WindowShell {
                         Text {
                             anchors.centerIn: parent
                             text: "新建文件夹"
-                            color: Expressive.contentSecondaryContainer
+                            color: Expressive.content
                             font.family: Expressive.fontFamily
                             font.pixelSize: 12
                             font.weight: Font.Medium
@@ -2773,12 +2773,12 @@ WindowShell {
                     height: 32
                     radius: Expressive.shapeLg
                     color: actionMouse.containsMouse ? Expressive.surfaceContainerHighest
-                                                     : Expressive.secondaryContainer
+                                                     : Expressive.surfaceContainerHigh
                     Text {
                         id: actionLabel
                         anchors.centerIn: parent
                         text: browser ? browser.toastActionText : ""
-                        color: Expressive.contentSecondaryContainer
+                        color: Expressive.content
                         font.family: Expressive.fontFamily
                         font.pixelSize: 12
                         font.weight: Font.Medium
@@ -2916,12 +2916,12 @@ WindowShell {
                         height: 30
                         radius: Expressive.shapeFull
                         color: dlPageMouse.containsMouse ? Expressive.surfaceContainerHighest
-                                                         : Expressive.secondaryContainer
+                                                         : Expressive.surfaceContainerHigh
                         Text {
                             id: downloadPageLabel
                             anchors.centerIn: parent
                             text: "全部下载"
-                            color: Expressive.contentSecondaryContainer
+                            color: Expressive.content
                             font.family: Expressive.fontFamily
                             font.pixelSize: 12
                         }
@@ -3314,7 +3314,9 @@ WindowShell {
             id: btnText
             anchors.centerIn: parent
             text: parent.text
-            color: parent.primary ? Expressive.contentPrimaryContainer : Expressive.content
+            color: parent.primary
+                ? (btnMouse.containsMouse ? Expressive.contentPrimary : Expressive.contentPrimaryContainer)
+                : Expressive.content
             font.family: Expressive.fontFamily
             font.pixelSize: 13
             font.weight: parent.primary ? Font.Medium : Font.Normal
@@ -3361,7 +3363,7 @@ WindowShell {
                 id: badgeText
                 anchors.centerIn: parent
                 text: parent.parent.badge > 99 ? "99+" : String(parent.parent.badge)
-                color: Expressive.contentPrimaryContainer
+                color: Expressive.contentPrimary
                 font.family: Expressive.fontFamily
                 font.pixelSize: 10
                 font.weight: Font.DemiBold

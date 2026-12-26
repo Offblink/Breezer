@@ -133,7 +133,7 @@ Item {
         radius: Expressive.shapeLg
         color: Expressive.surfaceContainerHigh
         border.width: searchInput.activeFocus ? 2 : 1
-        border.color: searchInput.activeFocus ? Expressive.accentColor : Expressive.outlineVariant
+        border.color: searchInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
 
         Text {
             anchors.left: parent.left

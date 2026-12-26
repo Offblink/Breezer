@@ -13,13 +13,13 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Expressive.shapeXs
-        color: Expressive.secondaryContainer
+        color: Expressive.surfaceContainerHigh
         visible: favImage.status !== Image.Ready
 
         Text {
             anchors.centerIn: parent
             text: badge.label.length > 0 ? badge.label.toUpperCase() : "·"
-            color: Expressive.contentSecondaryContainer
+            color: Expressive.contentVariant
             font.family: Expressive.fontFamily
             font.pixelSize: Math.max(9, Math.round(badge.size * 0.5))
             font.weight: Font.DemiBold

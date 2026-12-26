@@ -82,6 +82,7 @@ qt_add_qml_module(Breezer
     QML_FILES
         qml/Expressive.qml
         qml/PopFade.qml
+        qml/ToggleSwitch.qml
         qml/FaviconBadge.qml
         qml/InternalNav.qml
         qml/WindowShell.qml

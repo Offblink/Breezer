@@ -51,12 +51,12 @@ Item {
                 height: 36
                 radius: Expressive.shapeLg
                 color: copyArea.containsMouse ? Expressive.surfaceContainerHighest
-                                             : Expressive.secondaryContainer
+                                             : Expressive.surfaceContainerHigh
                 Text {
                     id: copyLabel
                     anchors.centerIn: parent
                     text: "复制全部"
-                    color: Expressive.contentSecondaryContainer
+                    color: Expressive.content
                     font.family: Expressive.fontFamily
                     font.pixelSize: 13
                     font.weight: Font.Medium

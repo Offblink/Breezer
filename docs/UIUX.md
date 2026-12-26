@@ -44,14 +44,19 @@
 | `contentPrimary` | `#381E72` | `#FFFFFF` | primary 上的文字 |
 | `primaryContainer` | `#4F378B` | `#EADDFF` | 选中行底、主按钮底 |
 | `contentPrimaryContainer` | `#EADDFF` | `#21005D` | 上者文字 |
-| `secondaryContainer` | `#4A4458` | `#E8DEF8` | 次级 chip/徽章底 |
+| `secondaryContainer` | `#4A4458` | `#E8DEF8` | 保留 M3 角色（当前 UI 未使用；中性 chip 用 `surfaceContainerHigh`） |
 | `contentSecondaryContainer` | `#E8DEF8` | `#1D192B` | 上者文字 |
-| `tertiaryContainer` | `#633B48` | `#FFD8E4` | 新功能提示/站点首字母块备选 |
+| `tertiaryContainer` | `#633B48` | `#FFD8E4` | 保留 M3 角色（当前 UI 未使用） |
 | `error` | `#F2B8B5` | `#B3261E` | 关闭 hover、失败、无查找结果 |
 | `contentError` | `#601410` | `#FFFFFF` | 上者文字 |
 
-- **强调色**：`App.accentColor` 取 20 色表之一（`Accent` 名称：amber/brown/cobalt/crimson/cyan/emerald/green/indigo/lime/magenta/mauve/olive/orange/pink/purple/red/sienna/steel/teal/violet），配对比色 `accentForeground`（对 `primary` 计算可读文字色）。默认 `cobalt`。用途：焦点环、激活标签指示条、进度条、链接 hover、选中行高亮（浅底）。
-- **语义色限制**：不另造 success/warning 色板。状态只用：`primary`（成功/通过）、`error`（失败/危险）、`contentVariant`（中性/警告说明）、`secondaryContainer`（中性标签）。诊断页 ✓ 用 `primary`，✗ 用 `error`。
+- **强调色**：`App.accentColor` 取 20 色表之一（`Accent` 名称：amber/brown/cobalt/crimson/cyan/emerald/green/indigo/lime/magenta/mauve/olive/orange/pink/purple/red/sienna/steel/teal/violet），默认 `cobalt`（保持上表 M3 固定值）。其余 19 色为派生角色：
+  - `accentColor` = 色表原值（设置页圆点显示原色）；
+  - `primary` = 保色相调过的可用色：浅色压暗、暗色提亮（已够亮则不变），保证对 `surfaceContainerHigh` 的 WCAG 对比度 ≥ 3:1；
+  - `contentPrimary` = `accentForeground` = 对 `primary` 分别计算 `#1D1B20` / `#FFFFFF` 的真实对比度并取高者；
+  - `primaryContainer` / `contentPrimaryContainer` = 固定亮度带 tonal 容器（暗：L 0.28 / 0.88；亮：L 0.90 / 0.22），色相跟随强调色，对比度 ≥ 4.5:1。
+  - 用途：焦点环、激活标签指示条/加载线、进度条、选中项、开关、勾选、主按钮、文本选中。
+- **语义色限制**：不另造 success/warning 色板。状态只用：`primary`（成功/通过）、`error`（失败/危险）、`contentVariant`（中性/警告说明）、`surfaceContainerHigh`（中性标签/chip）。诊断页 ✓ 用 `primary`，✗ 用 `error`。
 - **玻璃/遮罩**（仅弹层/Toast 边框使用，不用作网页背景模糊）：
   - `glassBorder`：暗 `#2EFFFFFF` / 亮 `#24000000`（1px 边框）
   - `glassHairline`：暗 `#40FFFFFF` / 亮 `#B3FFFFFF`（顶部高光，仅菜单/Toast，可选）
@@ -177,7 +182,7 @@
 | 形状 | 圆角 `shapeMd`（12）；底边与工具栏相接；激活标签底 `surfaceContainerHigh`，底边 5px `App.accentColor` 圆角指示条（左右缩进 8） |
 | 未激活 | 透明底，文字 `contentVariant`；hover 10% content；press 16% |
 | 激活 | 文字 `content`，`labelLarge`（14/20 w500）；底 `surfaceContainerHigh` |
-| favicon | 16×16；加载中替换为 16px 旋转小环（`ProgressRing5` 简化/2px 弧，`primary`）；失败回退 16×16 圆角方块（`shapeXs`）+ 域名首字母，底色按域名哈希从强调色/次要容器色选，字色 `contrastColor` |
+- favicon | 16×16；加载中替换为 16px 旋转小环（`ProgressRing5` 简化/2px 弧，`primary`）；失败回退 16×16 圆角方块（`shapeXs`）+ 域名首字母，底色 `surfaceContainerHigh`、字色 `contentVariant`（中性，不随强调色） |
 | 标题 | 单行 `ElideRight`；最多显示到宽度 − padding；`tooltip` = 完整标题 + 域名（独立窗口，500ms 后出现） |
 | 关闭按钮 | 24×24 `shapeFull`，默认隐藏（宽 < 120 或激活/悬停时显示）；hover 10% content，press 16%；图标 `E8BB` |
 | 新建按钮 | 36×36，`shapeMd`；hover 10%；图标 `E710`；始终在标签之后（随内容滚动或固定右侧，v1 固定右侧） |
@@ -298,7 +303,7 @@
   5. **默认浏览器**：状态行（“当前默认浏览器：是/否” + 绿/灰语义用 primary/contentVariant）、按钮「设为默认浏览器」、说明“将打开 Windows 设置”；`.html/.htm` 关联 Toggle（默认关）。
   6. **数据**：清除浏览数据…（对话框勾选：历史/缓存/Cookie/下载记录；确认）；恢复上次会话开关已在上方。
   7. **关于**：版本、WebView2 版本、Qt 版本、开源/致谢、`检查更新`（v1 可无网络，仅显示版本）、打开配置目录。
-- Toggle 规格：44×24，`shapeFull`，轨道 off `surfaceContainerHighest` + 1px `outline`，on `primary`；滑块 18 圆 `content`/`onPrimary`；150ms。
+- Toggle 规格（共享组件 `qml/ToggleSwitch.qml`）：44×24，`shapeFull`，轨道 off `surfaceContainerHighest` + 1px `outline`，on `primary`；滑块 18 圆 off `contentVariant` / on `contentPrimary`；hover/press 叠 `hover`/`press` 且滑块 1.06 / 1.10 弹性缩放；Tab 聚焦显示外圈 2px `primary` 焦点环，Space/Enter 切换；滑块位移 150ms `OutCubic`。
 - InputField：沿用 Tender 高 48（设置页可用 44 紧凑变体）、`shapeLg` 16。
 
 **历史页 `HistoryPage`**：
@@ -326,7 +331,7 @@
 **路由页 `RoutingPage`**：
 
 - 顶部：PageHeader “路由与代理” + “新建规则”主按钮。
-- 规则列表（卡片分组）：每行高 64：启用 Toggle 开关；主行 `host: example.com`（`body`）+ 徽标（作用域 `document/subresource/all`、动作 `本地站点/屏蔽/本地页/重定向`，`secondaryContainer` chip）；次行目标路径/URL（`caption` `contentVariant`）；行尾上移 `E74A`/下移 `E74B`、编辑 `E70F`、删除 `E74D`（hover 显示，触控/键盘可达）。
+- 规则列表（卡片分组）：每行高 64：启用 Toggle 开关；主行 `host: example.com`（`body`）+ 徽标（作用域 `document/subresource/all` 用 `surfaceContainerHigh` chip，动作 `本地站点/屏蔽/本地页/重定向` 用 `primaryContainer` chip）；次行目标路径/URL（`caption` `contentVariant`）；行尾上移 `E74A`/下移 `E74B`、编辑 `E70F`、删除 `E74D`（hover 显示，触控/键盘可达）。
 - 规则编辑器（Dialog，宽 520）：匹配类型下拉（主机/主机后缀/关键字/Glob/正则）、模式 InputField、作用域分段（主文档/子资源/全部）、动作分段（本地站点/本地页面/屏蔽/重定向）、目标（路径 InputField + “选择目录/文件…” 按钮；屏蔽时隐藏）、说明文字（各动作一句话）；保存校验（正则语法、目录存在、路径在允许范围）。
 - 测试条：InputField placeholder “输入 URL 测试命中规则” + “测试”按钮；结果显示命中规则名/动作/目标或“未命中任何规则”。
 - 命中日志（可折叠）：最近 100 条，行高 36：时间、主机、规则、动作；清空按钮；空态说明。
