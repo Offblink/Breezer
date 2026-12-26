@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-26",
+  "build": "dist/Breezer.exe (scratch copy, SHA256 9e1c592b...ebb0)",
+  "dpiScale": 1.5,
+  "rootCause": "Title-bar close button called QWindow::close() directly, which on Windows destroys the window without WM_CLOSE, bypassing CloseEventFilter -> handleCloseRequested -> requestCloseWithAnimation -> windowCloseRequested and therefore both the fade and the active-download close confirmation.",
+  "fix": "WindowShell (base) now owns requestClose() (delegates to host.handleCloseRequested() when present, else fades + shell.close()), connects host.windowCloseRequested to playCloseAnimation(), and completeCloseNow() falls back to shell.close(). BrowserWindow close button calls win.requestClose(); its per-window onWindowCloseRequested handler was removed.",
+  "results": {
+    "before_x_button": {
+      "alpha_trace_ms": [[116.3, 255], [129.1, 255], [141.5, 255], [153.9, null]],
+      "fade": false
+    },
+    "after_x_button": {
+      "alpha_trace_ms": [[151.8, 255], [164.3, 253], [177.2, 247], [189.5, 247], [201.8, 236], [214.3, 218], [226.8, 193], [239.4, 193], [251.8, 155], [264.4, 105], [276.8, 45], [289.5, 0], [302.5, 0], [314.9, null]],
+      "fade_ms_approx": 130,
+      "exit_code": 0
+    },
+    "after_wm_close": {
+      "alpha_trace_ms": [[0.2, 255], [38.2, 253], [50.7, 248], [75.9, 237], [88.4, 219], [101.1, 195], [113.7, 158], [138.7, 109], [151.4, 49], [163.9, 0], [176.1, 0], [188.6, null]],
+      "exit_code": 0
+    },
+    "x_button_with_active_download": {
+      "confirm_dialog": "appeared (630x240 physical at [804,489,1434,729]), main window stayed alpha 255, process alive",
+      "esc_cancel": "dialog closed, main window alpha 255, process alive",
+      "confirm_then_close": {
+        "alpha_trace_ms": [[0.0, 255], [50.4, 253], [101.0, 219], [151.7, 109], [202.3, 0], [252.9, null]],
+        "process_exit_ms": 1411.2
+      }
+    }
+  },
+  "tests": "BreezerTests -platform offscreen: 51 passed, 0 failed"
+}

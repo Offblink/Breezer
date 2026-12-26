@@ -12,6 +12,12 @@ import Breezer
 //     also covers native child HWNDs such as WebView2). Hosts must route
 //     native minimize entry points (WM_SYSCOMMAND SC_MINIMIZE from Win+Down
 //     or the taskbar) to minimizeWindow() so every path shares this fade.
+//     Window chrome closes via requestClose(); hosts that own a close flow
+//     (e.g. close confirmation, graceful download pause) expose
+//     handleCloseRequested() and emit windowCloseRequested() when ready to
+//     fade — the shell turns that signal into playCloseAnimation() itself,
+//     so derived windows never wire the close fade. Hosts without those
+//     hooks fall back to plain shell.close().
 //   * edge-snap drag contract used by WindowSnapDrag (preview + half/quarter
 //     targets + top-edge maximize)
 //   * normal/snapped/maximized geometry bookkeeping
@@ -109,10 +115,36 @@ Window {
         closeOpacityAnim.restart()
     }
 
+    // Unified close entry for window chrome (title-bar close button) and any
+    // QML-driven close. Delegates to the host's close flow when available so
+    // confirmations/graceful shutdown still run before the fade; otherwise
+    // fades the window out and closes it.
+    function requestClose() {
+        if (shell.closeAnimating || shell.minimizeAnimating)
+            return
+        if (shell.host && shell.host.handleCloseRequested) {
+            shell.host.handleCloseRequested()
+            return
+        }
+        shell.playCloseAnimation()
+    }
+
     function completeCloseNow() {
         shell.closeAnimating = false
         if (shell.host && shell.host.completeClose)
             shell.host.completeClose()
+        else
+            shell.close()
+    }
+
+    // Hosts emit windowCloseRequested() once the close flow is ready to fade
+    // (requestClose() with no confirmations, or after user confirmation).
+    Connections {
+        target: shell.host
+        enabled: shell.host !== null && shell.host !== undefined
+        function onWindowCloseRequested() {
+            shell.playCloseAnimation()
+        }
     }
 
     function minimizeWindow() {

@@ -1216,3 +1216,30 @@ Tender:
 - 共享 `ToggleSwitch`：qml.exe 隔离测试确认 MouseArea 点击触发 `toggled(true)`；真机渲染 checked/on 与 unchecked/off 均正常。
 - `dist/Breezer.exe` 已更新：SHA256 `2646df24012c16a8260c79b06d1056c28e59e6b5ba4f05c11cb7989de22df5c6`（与 `build/release/Release/Breezer.exe` 一致）。用户实例当时在运行，以 rename-swap 部署，旧文件为 `dist/Breezer.exe.old`，关闭旧实例后可删。
 - 未做（P2）：活动标签加 `withAlpha(primary, 0.10)` 底；强调色圆点 tooltip/选中对勾。
+
+---
+
+## 25. 2026-12-26：标题栏关闭按钮接入窗壳关闭动效（沉淀到 WindowShell 基类）
+
+### 25.1 问题与根因
+
+- 用户报告：点 Breezer 标题栏 × 关闭没有动效（窗口瞬间消失），要求把关闭动效沉淀进窗壳基类由派生窗口继承。
+- 实测（scratch dist 副本 + `GetLayeredWindowAttributes` alpha 采样）：`WM_CLOSE` 走 `CloseEventFilter → handleCloseRequested → requestCloseWithAnimation → windowCloseRequested → playCloseAnimation`，alpha 255→0 约 160ms；而标题栏 × 的 `onClicked: win.close()` 直接 `QWindow::close()`，Windows 上直接销毁窗口、不发 `WM_CLOSE`，绕过了整个关闭流程——既没有淡出，也会跳过「有下载正在进行」的关闭确认。修复前采样：点击后 alpha 一直停在 255 直到窗口消失（约 154ms，无淡出）。
+
+### 25.2 修法（基类沉淀）
+
+- `qml/WindowShell.qml`（基类）：
+  - 新增 `requestClose()`：标题栏关闭按钮/任何 QML 关闭入口统一调用；若 `host.handleCloseRequested` 存在则委派给宿主关闭流程（关闭确认 / 暂停下载），否则直接 `playCloseAnimation()`。
+  - 基类自带 `Connections { target: shell.host; function onWindowCloseRequested() { shell.playCloseAnimation() } }`——宿主准备好淡出时发信号，派生窗口不再各自接线。
+  - `completeCloseNow()`：宿主无 `completeClose` 时回落 `shell.close()`。
+  - 顶部契约注释补充关闭流程说明（与最小化契约并列）。
+- `qml/BrowserWindow.qml`（派生）：关闭按钮 `onClicked: win.close()` → `win.requestClose()`；删除 `Connections` 里重复的 `onWindowCloseRequested`。
+- C++ 无需改动（`CloseEventFilter` / `handleCloseRequested` / `requestCloseWithAnimation` / `completeClose` 原样复用）。
+
+### 25.3 验证（`docs/shots/m11-close-animation.json`）
+
+- 单测：`BreezerTests -platform offscreen` → **51 passed, 0 failed**。
+- 标题栏 ×（无下载）：alpha 255→253→247→236→218→193→155→105→45→0，约 130–160ms 淡出后退出，rc=0（修复前无淡出）。
+- `WM_CLOSE`：仍然淡出（255→…→0，约 160ms），rc=0。
+- 标题栏 × + 进行中下载 + `browser.confirmCloseWithDownloads=true`：弹出关闭确认（630×240 物理，居中）；Esc 取消后主窗 alpha 255、进程存活；再次 × →「仍要关闭」→ 淡出（约 200ms alpha 到 0）→ 暂停下载后进程退出（约 1.4s）。
+- `dist/Breezer.exe` 已重新打包，SHA256 `9e1c592b0cae0c91be94a6650d26884fc3714842f17527a7b38863077af0ebb0`（与 `build/release/Release/Breezer.exe` 一致）。

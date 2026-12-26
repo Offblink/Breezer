@@ -401,7 +401,9 @@
 | 查找条 | 150ms opacity + y -6→0 | 内容区 bounds 同步更新，不做 height 动画 |
 | 内部页切换 | 180–220ms `curveMain` 淡入 + 12px 上移 | 同 SPEC 内部页 |
 | 窗口最大化/还原/贴靠 | 120ms `curveMain`，可中断 | 同 FileWindow；圆角 180ms OutCubic → 0 |
-| 窗口打开 | 280ms opacity + scale 0.97→1 | 沿用 FileWindow `openDuration` |
+| 窗口打开 | 180ms opacity 0→1 `OutCubic` | `WindowShell.playOpenAnimation`（`Window.opacity`，覆盖 WebView2 子 HWND） |
+| 窗口关闭 | 160ms opacity→0 `InCubic` | 标题栏 × 调 `WindowShell.requestClose()`（宿主可先弹关闭确认）；原生 `WM_CLOSE` 同路径；`reducedMotion` 时即时 |
+| 窗口最小化/恢复 | 160ms `InCubic` 淡出 / 180ms `OutCubic` 淡入 | 最小化后保持 opacity 0；所有原生最小化入口转 `minimizeWindow()` |
 | 加载进度条 | 不确定段 38% 宽 2.6s 循环 | 完成 150ms 淡出 |
 | Toast | 200ms 进 / 150ms 出 | 4s 停留 |
 | 全部 | `App.reducedMotion` 时 1ms | 取消过冲与位移 |

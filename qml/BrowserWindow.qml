@@ -629,7 +629,7 @@ WindowShell {
                 WinButton {
                     glyph: "\uE8BB"
                     close: true
-                    onClicked: win.close()
+                    onClicked: win.requestClose()
                 }
             }
         }
@@ -3264,9 +3264,6 @@ WindowShell {
         function onFindChanged() {
             if (browser.findVisible && findInput.text.length === 0)
                 findInput.text = browser.findQuery
-        }
-        function onWindowCloseRequested() {
-            win.playCloseAnimation()
         }
     }
 
