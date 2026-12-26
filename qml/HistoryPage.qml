@@ -81,9 +81,9 @@ Item {
 
     Item {
         id: header
-        x: 32
+        x: page.contentX
         y: 32
-        width: page.width - 64
+        width: page.contentW
         height: 64
 
         Column {
@@ -117,9 +117,9 @@ Item {
     }
 
     InternalNav {
-        x: 32
+        x: page.contentX
         y: 100
-        width: page.width - 64
+        width: page.contentW
         current: "history"
     }
 

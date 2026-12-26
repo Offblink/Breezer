@@ -691,5 +691,64 @@ docs/shots: l3-suggest-on.png  l3-suggest-off.png  l3-suggest-probe-{baidu,bing,
 ### 14.5 当前状态 / 待办
 
 - L3 已完成并验证；L1（关键词→站点搜索）与 L2（搜索历史）未做。
-- 工作区仍保留此前未提交的 **TenderPickerClient** 接入改动（`src/core/TenderPickerClient.{h,cpp}`、`main.cpp --tender-picker-ipc`、`ShellController` openPicker 优先走 Tender IPC、`tenderPickerClientProtocol` 测试）——用户要求「等 L3 做完一起理」。
+- 工作区仍保留此前未提交的 **TenderPickerClient** 接入改动（`src/core/TenderPickerClient.{h,cpp}`、`main.cpp --tender-picker-ipc`、`ShellController` openPicker 优先走 Tender IPC、`tenderPickerClientProtocol` 测试）——用户要求「等 L3 做完一起理」。（2026-12-26 已提交：`6214968` + `57f5dbd`。）
 - 其它新 TODO 见 §13.4（exe 图标未换、收藏夹弹层打开改为新标签页、常用站点改一行+父站点、书签栏浮层不占高度）。
+
+---
+
+## 15. 2026-12-26 第四轮：§13.4/§14.5 待办 + 用户遗留问题（已实现并验证）
+
+### 15.1 范围与结论
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| exe 图标未换排查 | ✅ 无需改代码 | `assets/breezer.ico` 绿色树叶版已是 PE 资源（9 档 DIB）与 `:/icons/breezer.ico` 同源；`build`/`dist`/`Win32 Shell` 取到的 32px 图标中心色 `(213,230,217)`（新）而非旧蓝色；仅 `build/release/Release/TenderBrowser.exe`（改名残留）是旧蓝图标。若用户仍见旧图标，是旧 TenderBrowser.exe 快捷方式或 Explorer 图标缓存。 |
+| 收藏夹点书签新标签页打开 | ✅ | `folderMenu.activateItem`、书签栏根书签、`BookmarksPage` 行点击统一 `browser.newTab(url)`，不覆盖当前页。 |
+| 常用站点一行 + 父站点聚合 | ✅ | `Omnibox.cpp` 新增 `parentSiteDomain` / `siteDisplayName`；`ShellController::topSites` 按父站点分组（`space/www.bilibili.com`→B站、`news.sina.com.cn`→新浪、IP/localhost 保留、非默认端口标题带 `:port`），最多 6 个；`removeTopSite` 按父站点清历史；`NewTabPage` 改单行横向 Flickable（tile 104×84）。 |
+| 书签栏改浮层不占布局 | ✅ | **关键坑：主窗内 QML overlay 会被 WebView2 子 HWND 盖住**（只有内容区外 9px 边缘可见）。改为独立 `Qt.Tool` 窗口 `bookmarkBarWindow`（`objectName: bookmarkBar`），贴主窗 content 顶部，无边框/不抢焦点、随主窗 x/y/width 绑定；`chromeHeight` 不再含书签栏高度，`contentArea`/WebView2 bounds 不随展开变化。悬停 chrome 底部 14px 热区触发、移开 380ms 淡出；`win.active` 变化时收起。实测内容区像素位置不变、展开/收起 diff 验证通过。 |
+| B 站封面图右键「图片另存为」 | ✅ | `WebView2Engine` 在文档创建时注入 DOM 探针（记录右键/指针位置、`elementFromPoint` 向上找 `img.currentSrc`、`<picture>`、`<video poster>`、CSS `background-image`，绝对化 URL）；`ContextMenuRequested` 无 `imageUri` 时异步 ExecuteScript 补候选。**坑：`decodeExecuteScriptResult` 会把 `JSON.stringify(obj)` 直接解成 object，不能只按 string 处理**。实测 CSS 背景封面（包在 `<a>` 内）右键出现「在新标签页中打开图片 / 图片另存为… / 复制图片地址 / 另存到…」。 |
+| omnibox L1 关键词搜索 | ✅ | `Omnibox::keywordSearchUrl`：`<keyword> <query>` → 站点搜索（bili/bz、gh、zh、bd、bing、g、yt、tb、jd、w、mdn、npm、ddg）；首行建议副标题「在 X 搜索」。无 query 或首 token 像 URL 时仍按原规则。 |
+| omnibox L2 搜索历史 | ✅ | `BrowserStore` 新增 `search_history(term,last_used,use_count)`（大小写不敏感去重、计数递增、300 条上限）；`navigateRequested`/`openSuggestion` 记录搜索词；建议列表加入 `kind=searchhistory` 行（输入匹配含子串、空输入显示最近 3 条「最近搜索」）；清历史/清浏览数据一并清。 |
+| 下载队列 Tender 风格 | ✅ | `DownloadManager` 新增 `moveQueued(key,±1)` / `pinQueued(key)` / `queuedKeys()`；`ShellController` 暴露 `moveDownload`/`pinDownload`、`downloads()` 补 `canMoveUp/canMoveDown/canPin/queueIndex`；工具栏下载按钮改开浮层传输面板并显示进行中 badge；新增独立 `transferPanel` Tool 窗（底部右侧、不抢焦点）列出进行中/排队/暂停/完成行，排队行可上移/下移/置顶，支持暂停/继续/取消/重试/打开文件夹/移除记录；`ITaskbarList3` 任务栏进度（活动 NORMAL / 仅暂停 PAUSED / 全结束 NOPROGRESS，无总长 INDETERMINATE）；下载开始自动弹出、全部完成后 3.5s 自动隐藏。**用户裁决：通知就用 Breezer 自己的，不接 Tender 通知接口。** |
+| Tender Picker API 查缺补漏 | ✅ | 对照 `Tender/docs/PICKER-API.md`：请求字段限长（title 200/filter 500/startDir 1024/suggestedName 260/defaultExt 32/requester 128/id 128）避免服务端直接 error；`folder` 返回目录校验存在性后再交付；补测试 cancelled 不回退、busy、响应 id mismatch、超长截断；5 个调用点与回退策略已符合文档。 |
+| 历史/书签/下载页居中 | ✅ | 三个页面统一 880px 居中列：header、InternalNav、searchBox/ListView 都用 `contentX/contentW`；Downloads 新增同款属性。用户截图指出的 header 贴左已修复。 |
+
+### 15.2 新增/改动文件
+
+```
+改动: src/core/Omnibox.{h,cpp}          keywordSearchUrl、searchQueryForInput、parentSiteDomain、siteDisplayName
+改动: src/core/BrowserStore.{h,cpp}     search_history 表 + SearchTerm/searchHistory/addSearchTerm/clearSearchHistory
+改动: src/shell/ShellController.{h,cpp} topSites 父站点聚合、removeTopSite、搜索历史记录/建议、队列排序/pin、传输面板状态、任务栏进度、openSuggestion 记搜索历史、folder 校验
+改动: src/core/TenderPickerClient.cpp   请求字段限长
+改动: src/core/download/DownloadManager.{h,cpp}  moveQueued/pinQueued/queuedKeys
+改动: src/engine/WebView2Engine.cpp     右键 DOM 图片探针（注入 + 异步补 imageUri）
+改动: qml/BrowserWindow.qml             chrome 高度不含书签栏、浮层书签栏独立 Window、书签新标签页、传输面板+badge、搜索历史图标、active 失焦收起
+改动: qml/NewTabPage.qml                常用站点单行 Flickable
+改动: qml/BookmarksPage.qml             行点击新标签页
+改动: qml/HistoryPage.qml / BookmarksPage.qml / DownloadsPage.qml  880px 居中列
+改动: tests/test_core.cpp               +关键词/父站点/搜索历史/队列 pin/排序/picker cancelled/busy/id/截断断言
+docs/shots: m8-topsites-single-row.png m8-bookmark-bar-overlay.png m8-context-image-actions.png
+            m8-transfer-panel-{active,done,autohidden}.png m8-{history,bookmarks,downloads}-centered.png
+```
+
+### 15.3 验证
+
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests`；`tools/package.ps1` 更新 `dist/Breezer.exe`（与 build 同 SHA 大小）。
+- 单测：`BreezerTests.exe -platform offscreen` → **48 passed, 0 failed**（新增 L1/L2/父站点/store 搜索历史/队列 pin 与顺序/picker busy-cancel-mismatch/字段截断断言）。
+- 真机（150% DPI，隔离 `--config-dir`，本地快/慢 HTTP 测试站）：
+  - 新标签页：单行 5 个站点（B站/GitHub/新浪/127.0.0.1:端口 区分），hover 删除按钮保留（`m8-topsites-single-row.png`）。
+  - 书签栏：悬停 chrome 底部 → 独立浮层窗口出现在内容顶部（`m8-bookmark-bar-overlay.png`）；页面内容位置不变（对比 baseline 仅书签栏区域像素变化）；移开 800ms 后与 baseline 完全一致（0 像素差）。
+  - 右键 CSS background-image 封面（`<a>` 包裹）→ 菜单含图片 4 项（`m8-context-image-actions.png`）。
+  - 下载：点击慢速 32MB 链接 → 传输浮层自动出现（`下载中 · 4.06 MB / 32.0 MB · 2 流`、暂停/取消；工具栏 badge `1`；任务栏按钮进度条）；完成后行变「已完成 · 32.0 MB」+ 完成 Toast；约 15s 后面板与 Toast 自动消失（`m8-transfer-panel-*.png`、裁剪像素比对）。
+  - 历史/书签/下载页居中列截图（`m8-*-centered.png`）。
+  - 多轮启动/退出无 QML TypeError/ReferenceError。
+
+### 15.4 已知限制 / 注意
+
+- 书签栏浮层是独立 Tool 窗口：主窗失焦时自动收起（hover 触发依赖主窗活动）；不是 Qt.Popup，不抢占页面点击。
+- 右键图片探针只在主文档 world 注入；跨域 iframe 内的背景图可能拿不到候选（原生 `HasSourceUri` 图片仍正常）。
+- 下载队列排序/置顶仅作用于 `queued` 任务；对象为 `m_queue` 顺序（内存态，不持久化）；进行中任务不参与排序。
+- 导出/下载完成为止的 toast 仍是单条队列（原有行为）。
+- 搜索历史最多 300 条，只在输入法/键盘或点击建议时记录；从书签/历史直接导航不记搜索词。
+- 任务栏进度在多窗口时每个窗口按自己的 `m_downloads` 反映；主窗口关闭后由其他窗口接管。
+- L1 关键词表为内置常量（见 `Omnibox.cpp` keywordTable），暂不支持用户自定义关键词。

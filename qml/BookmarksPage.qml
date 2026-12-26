@@ -105,9 +105,9 @@ Item {
 
     Item {
         id: header
-        x: 32
+        x: page.contentX
         y: 32
-        width: page.width - 64
+        width: page.contentW
         height: 64
 
         Column {
@@ -146,9 +146,9 @@ Item {
     }
 
     InternalNav {
-        x: 32
+        x: page.contentX
         y: 100
-        width: page.width - 64
+        width: page.contentW
         current: "bookmarks"
     }
 
@@ -365,10 +365,7 @@ Item {
                 acceptedButtons: Qt.LeftButton | Qt.MiddleButton
                 z: -1
                 onClicked: (mouse) => {
-                    if (mouse.button === Qt.MiddleButton)
-                        browser.newTab(modelData.url)
-                    else
-                        browser.openUrl(modelData.url)
+                    browser.newTab(modelData.url)
                 }
             }
         }

@@ -82,6 +82,10 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
                        "first_visit INTEGER NOT NULL,"
                        "last_visit INTEGER NOT NULL)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_history_last ON history(last_visit DESC)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS search_history("
+                       "term TEXT PRIMARY KEY,"
+                       "last_used INTEGER NOT NULL,"
+                       "use_count INTEGER NOT NULL DEFAULT 1)"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS favicons("
                        "host TEXT PRIMARY KEY,"
                        "data TEXT NOT NULL,"
@@ -733,6 +737,84 @@ void BrowserStore::trimHistory(int maxItems)
         "(SELECT url FROM history ORDER BY last_visit DESC LIMIT ?)"));
     q.addBindValue(maxItems);
     q.exec();
+}
+
+QList<SearchTerm> BrowserStore::searchHistory(int limit) const
+{
+    QList<SearchTerm> out;
+    if (!m_open)
+        return out;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT term, use_count, last_used FROM search_history "
+                             "ORDER BY last_used DESC LIMIT ?"));
+    q.addBindValue(qMax(1, limit));
+    if (!q.exec())
+        return out;
+    while (q.next()) {
+        SearchTerm t;
+        t.term = q.value(0).toString();
+        t.useCount = q.value(1).toInt();
+        t.lastUsed = q.value(2).toLongLong();
+        out.append(t);
+    }
+    return out;
+}
+
+void BrowserStore::addSearchTerm(const QString &term)
+{
+    if (!m_open)
+        return;
+    const QString trimmed = term.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    qint64 existingId = -1;
+    int existingCount = 0;
+    {
+        QSqlQuery find(db);
+        find.prepare(QStringLiteral("SELECT rowid, use_count FROM search_history "
+                                    "WHERE lower(term) = lower(?) LIMIT 1"));
+        find.addBindValue(trimmed);
+        if (find.exec() && find.next()) {
+            existingId = find.value(0).toLongLong();
+            existingCount = find.value(1).toInt();
+        }
+    }
+    if (existingId >= 0) {
+        QSqlQuery up(db);
+        up.prepare(QStringLiteral("UPDATE search_history SET term = ?, last_used = ?, "
+                                  "use_count = ? WHERE rowid = ?"));
+        up.addBindValue(trimmed);
+        up.addBindValue(now);
+        up.addBindValue(existingCount + 1);
+        up.addBindValue(existingId);
+        up.exec();
+    } else {
+        QSqlQuery ins(db);
+        ins.prepare(QStringLiteral("INSERT INTO search_history(term, last_used, use_count) "
+                                   "VALUES(?,?,1)"));
+        ins.addBindValue(trimmed);
+        ins.addBindValue(now);
+        ins.exec();
+    }
+    QSqlQuery trim(db);
+    trim.prepare(QStringLiteral(
+        "DELETE FROM search_history WHERE term NOT IN "
+        "(SELECT term FROM search_history ORDER BY last_used DESC LIMIT 300)"));
+    trim.exec();
+}
+
+void BrowserStore::clearSearchHistory()
+{
+    if (!m_open)
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.exec(QStringLiteral("DELETE FROM search_history"));
 }
 
 qint64 BrowserStore::recordDownload(const QString &url, const QString &targetPath, qint64 total,

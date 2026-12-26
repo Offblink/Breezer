@@ -387,4 +387,53 @@ void DownloadManager::cancelAll()
     }
 }
 
+QVector<QString> DownloadManager::queuedKeys() const
+{
+    QVector<QString> keys;
+    for (const Job *job : m_queue) {
+        if (job && job->state == QLatin1String("queued"))
+            keys.append(job->req.key);
+    }
+    return keys;
+}
+
+bool DownloadManager::moveQueued(const QString &key, int delta)
+{
+    if (delta != -1 && delta != 1)
+        return false;
+    int pos = -1;
+    for (int i = 0; i < m_queue.size(); ++i) {
+        if (m_queue.at(i) && m_queue.at(i)->req.key == key) {
+            pos = i;
+            break;
+        }
+    }
+    if (pos < 0)
+        return false;
+    const int target = pos + delta;
+    if (target < 0 || target >= m_queue.size())
+        return false;
+    m_queue.swapItemsAt(pos, target);
+    emit taskEvent(QJsonObject{{QStringLiteral("kind"), QStringLiteral("download-queue")},
+                               {QStringLiteral("key"), key}});
+    return true;
+}
+
+bool DownloadManager::pinQueued(const QString &key)
+{
+    int pos = -1;
+    for (int i = 0; i < m_queue.size(); ++i) {
+        if (m_queue.at(i) && m_queue.at(i)->req.key == key) {
+            pos = i;
+            break;
+        }
+    }
+    if (pos <= 0)
+        return false;
+    m_queue.move(pos, 0);
+    emit taskEvent(QJsonObject{{QStringLiteral("kind"), QStringLiteral("download-queue")},
+                               {QStringLiteral("key"), key}});
+    return true;
+}
+
 } // namespace tb

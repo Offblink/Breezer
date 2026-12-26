@@ -24,4 +24,21 @@ bool isInternalQmlPage(const QString &page);
 double historyFrecency(int visitCount, qint64 lastVisitMs, qint64 nowMs);
 bool omniboxTextMatches(const QString &query, const QString &title, const QString &url);
 
+// L1 keyword search: "<keyword> <query>" (e.g. "gh react", "bili 原神") maps to
+// a site's own search URL. Returns an empty string when the input is not a
+// keyword search. label/queryOut receive the site label and search terms.
+QString keywordSearchUrl(const QString &input, QString *label = nullptr,
+                         QString *queryOut = nullptr);
+
+// True when normalizeOmniboxInput would treat the text as a web search (not an
+// explicit URL/internal page/file path); queryOut receives the search terms.
+bool searchQueryForInput(const QString &text, const QString &searchEngine,
+                         QString *queryOut = nullptr);
+
+// L2/new-tab helpers: registrable parent site of a host ("space.bilibili.com"
+// -> "bilibili.com", "news.sina.com.cn" -> "sina.com.cn", IPs unchanged) and a
+// short display name for familiar sites ("bilibili.com" -> "B站").
+QString parentSiteDomain(const QString &host);
+QString siteDisplayName(const QString &siteDomain);
+
 } // namespace tb

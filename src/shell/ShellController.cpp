@@ -918,6 +918,21 @@ bool ShellController::start()
     m_toastTimer = new QTimer(this);
     m_toastTimer->setSingleShot(true);
     connect(m_toastTimer, &QTimer::timeout, this, [this]() { dismissToast(); });
+    m_transferHideTimer = new QTimer(this);
+    m_transferHideTimer->setSingleShot(true);
+    connect(m_transferHideTimer, &QTimer::timeout, this, [this]() {
+        bool active = false;
+        for (const QVariantMap &m : m_downloads) {
+            const QString s = m.value(QStringLiteral("state")).toString();
+            if (s == QLatin1String("active") || s == QLatin1String("queued")
+                || s == QLatin1String("probing") || s == QLatin1String("paused")) {
+                active = true;
+                break;
+            }
+        }
+        if (!active)
+            setTransferPanelVisible(false);
+    });
 
     // M6: idempotent HKCU capability registration on the default profile only;
     // scratch/test profiles (--config-dir) never touch the user's registry.
@@ -1947,6 +1962,9 @@ void ShellController::navigateRequested(const QString &text)
     const QString input = text.trimmed();
     if (input.isEmpty())
         return;
+    QString searchTerm;
+    if (m_store && tb::searchQueryForInput(input, m_searchEngine, &searchTerm))
+        m_store->addSearchTerm(searchTerm);
     const QString normalized = tb::normalizeOmniboxInput(input, m_searchEngine);
     if (normalized.isEmpty())
         return;
@@ -2565,6 +2583,7 @@ void ShellController::clearBrowsingData(bool history, bool cache, bool cookies, 
 {
     if (history && m_store) {
         m_store->clearHistory();
+        m_store->clearSearchHistory();
         emit historyStoreChanged();
     }
     if ((history || cookies) && m_store) {
@@ -3656,21 +3675,64 @@ QVariantList ShellController::topSites() const
     QVariantList out;
     if (!m_store)
         return out;
-    QSet<QString> seenHosts;
-    for (const HistoryEntry &h : m_store->history(60)) {
+    struct SiteAgg {
+        QString key;
+        QString domain;
+        QString title;
+        QString rootUrl;
+        QString favicon;
+        qint64 lastVisit = 0;
+        double score = 0.0;
+    };
+    QVector<SiteAgg> sites;
+    QHash<QString, int> siteIndex;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const HistoryEntry &h : m_store->history(400)) {
         const QUrl u(h.url);
         const QString host = u.host();
-        if (host.isEmpty() || seenHosts.contains(host.toLower()))
+        const QString scheme = u.scheme().toLower();
+        if (host.isEmpty()
+            || (scheme != QLatin1String("http") && scheme != QLatin1String("https")))
             continue;
-        seenHosts.insert(host.toLower());
+        const QString domain = tb::parentSiteDomain(host);
+        if (domain.isEmpty())
+            continue;
+        const int port = u.port();
+        const bool defaultPort = port <= 0 || port == 80 || port == 443;
+        const QString authority = defaultPort ? domain
+                                              : domain + QStringLiteral(":") + QString::number(port);
+        const QString key = authority.toLower();
+        int idx = siteIndex.value(key, -1);
+        if (idx < 0) {
+            if (sites.size() >= 6)
+                continue;
+            SiteAgg a;
+            a.key = authority;
+            a.domain = domain;
+            a.title = defaultPort ? tb::siteDisplayName(domain) : authority;
+            a.rootUrl = scheme + QStringLiteral("://") + authority + QStringLiteral("/");
+            sites.append(a);
+            idx = sites.size() - 1;
+            siteIndex.insert(key, idx);
+        }
+        SiteAgg &a = sites[idx];
+        a.score += tb::historyFrecency(h.visitCount, h.lastVisit, now);
+        if (h.lastVisit > a.lastVisit)
+            a.lastVisit = h.lastVisit;
+        if (a.favicon.isEmpty())
+            a.favicon = m_favicons.value(host.toLower());
+    }
+    for (const SiteAgg &a : sites) {
         QVariantMap m;
-        m.insert(QStringLiteral("url"), h.url);
-        m.insert(QStringLiteral("title"), h.title.isEmpty() ? host : h.title);
-        m.insert(QStringLiteral("host"), host);
-        m.insert(QStringLiteral("favicon"), m_favicons.value(host.toLower()));
+        m.insert(QStringLiteral("url"), a.rootUrl);
+        m.insert(QStringLiteral("domain"), a.domain);
+        m.insert(QStringLiteral("title"), a.title);
+        m.insert(QStringLiteral("host"), a.key);
+        QString favicon = a.favicon;
+        if (favicon.isEmpty())
+            favicon = m_favicons.value(a.domain.toLower());
+        m.insert(QStringLiteral("favicon"), favicon);
         out.append(m);
-        if (out.size() >= 6)
-            break;
     }
     return out;
 }
@@ -3688,19 +3750,35 @@ void ShellController::removeTopSite(const QString &host)
     if (!m_store || host.isEmpty())
         return;
     const QString target = host.toLower();
-    const QList<HistoryEntry> entries = m_store->history(10000);
+    auto matches = [&target](const QUrl &u) {
+        const QString h = u.host().toLower();
+        if (h.isEmpty())
+            return false;
+        if (h == target)
+            return true;
+        const QString domain = tb::parentSiteDomain(h);
+        const int port = u.port();
+        const bool defaultPort = port <= 0 || port == 80 || port == 443;
+        const QString authority = (domain + (defaultPort ? QString()
+                                                        : QStringLiteral(":") + QString::number(port))).toLower();
+        return authority == target || domain == target;
+    };
+    const QList<HistoryEntry> entries = m_store->history(100000);
     for (const HistoryEntry &h : entries) {
-        if (QUrl(h.url).host().toLower() == target)
+        if (matches(QUrl(h.url)))
             m_store->removeHistory(h.url);
     }
     emit historyStoreChanged();
-    showStatus(QStringLiteral("已从常用站点移除 ") + host);
+    showStatus(QStringLiteral("已从常用站点移除 ")
+               + tb::siteDisplayName(target.section(QLatin1Char(':'), 0, 0)));
 }
 
 void ShellController::clearHistory()
 {
-    if (m_store)
+    if (m_store) {
         m_store->clearHistory();
+        m_store->clearSearchHistory();
+    }
     emit historyStoreChanged();
 }
 
@@ -3998,9 +4076,15 @@ QVariantList ShellController::omniboxSuggestions(const QString &text)
             || u.contains(QLatin1String("duckduckgo.com/?"));
     };
     if (!q.isEmpty()) {
-        const QString target = tb::normalizeOmniboxInput(q, m_searchEngine);
+        QString keywordLabel;
+        const QString keywordUrl = tb::keywordSearchUrl(q, &keywordLabel, nullptr);
+        const QString target = !keywordUrl.isEmpty()
+            ? keywordUrl
+            : tb::normalizeOmniboxInput(q, m_searchEngine);
         add(QStringLiteral("search"), q, target,
-            isSearchTarget(target) ? QStringLiteral("搜索") : QStringLiteral("打开"));
+            !keywordUrl.isEmpty()
+                ? QStringLiteral("在 %1 搜索").arg(keywordLabel)
+                : (isSearchTarget(target) ? QStringLiteral("搜索") : QStringLiteral("打开")));
     }
     QSet<QString> seen;
     if (!q.isEmpty()) {
@@ -4044,6 +4128,28 @@ QVariantList ShellController::omniboxSuggestions(const QString &text)
         }
     }
     if (m_store) {
+        const int searchLimit = 3;
+        int addedSearches = 0;
+        const QString lowerQuery = q.toLower();
+        for (const SearchTerm &t : m_store->searchHistory(200)) {
+            if (addedSearches >= searchLimit)
+                break;
+            if (!q.isEmpty()) {
+                if (t.term.toLower() == lowerQuery)
+                    continue;
+                if (!t.term.toLower().contains(lowerQuery))
+                    continue;
+            }
+            const QString searchTarget = tb::searchUrl(t.term, m_searchEngine);
+            if (seen.contains(searchTarget))
+                continue;
+            seen.insert(searchTarget);
+            add(QStringLiteral("searchhistory"), t.term, searchTarget,
+                q.isEmpty() ? QStringLiteral("最近搜索") : QStringLiteral("搜索历史"));
+            ++addedSearches;
+        }
+    }
+    if (m_store) {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         struct Candidate {
             HistoryEntry entry;
@@ -4074,8 +4180,8 @@ QVariantList ShellController::omniboxSuggestions(const QString &text)
             ++added;
         }
     }
-    if (!q.isEmpty() && out.size() > 9)
-        out = out.mid(0, 9);
+    if (!q.isEmpty() && out.size() > 10)
+        out = out.mid(0, 10);
     return out;
 }
 
@@ -4093,7 +4199,7 @@ void ShellController::requestOmniboxSuggestions(const QString &text)
 }
 
 void ShellController::openSuggestion(const QString &kind, const QString &url, int tabIndex,
-                                     bool newTabRequested)
+                                     bool newTabRequested, const QString &title)
 {
     if (kind == QLatin1String("tab") && tabIndex >= 0 && tabIndex < m_tabs.size()) {
         selectTab(tabIndex);
@@ -4101,6 +4207,16 @@ void ShellController::openSuggestion(const QString &kind, const QString &url, in
     }
     if (url.isEmpty())
         return;
+    if (m_store) {
+        QString term;
+        if ((kind == QLatin1String("suggest") || kind == QLatin1String("searchhistory"))
+            && !title.isEmpty()) {
+            m_store->addSearchTerm(title);
+        } else if (kind == QLatin1String("search") && !title.isEmpty()
+                   && tb::searchQueryForInput(title, m_searchEngine, &term)) {
+            m_store->addSearchTerm(term);
+        }
+    }
     if (newTabRequested)
         newTab(url);
     else
@@ -4126,10 +4242,148 @@ QVariantList ShellController::accentPalette() const
 
 QVariantList ShellController::downloads() const
 {
+    QVector<QString> queue;
+    if (g_downloadManager)
+        queue = g_downloadManager->queuedKeys();
     QVariantList out;
-    for (const QVariantMap &m : m_downloads)
+    for (const QVariantMap &entry : m_downloads) {
+        QVariantMap m = entry;
+        m.insert(QStringLiteral("canMoveUp"), false);
+        m.insert(QStringLiteral("canMoveDown"), false);
+        m.insert(QStringLiteral("canPin"), false);
+        m.insert(QStringLiteral("queueIndex"), -1);
+        if (m.value(QStringLiteral("state")).toString() == QLatin1String("queued")) {
+            const int pos = queue.indexOf(m.value(QStringLiteral("key")).toString());
+            if (pos >= 0) {
+                m.insert(QStringLiteral("queueIndex"), pos);
+                m.insert(QStringLiteral("canMoveUp"), pos > 0);
+                m.insert(QStringLiteral("canMoveDown"), pos < queue.size() - 1);
+                m.insert(QStringLiteral("canPin"), pos > 0);
+            }
+        }
         out.append(m);
+    }
     return out;
+}
+
+int ShellController::activeDownloadCount() const
+{
+    int count = 0;
+    for (const QVariantMap &m : m_downloads) {
+        const QString s = m.value(QStringLiteral("state")).toString();
+        if (s == QLatin1String("active") || s == QLatin1String("queued")
+            || s == QLatin1String("probing"))
+            ++count;
+    }
+    return count;
+}
+
+void ShellController::setTransferPanelVisible(bool visible)
+{
+    if (m_transferPanelVisible == visible)
+        return;
+    m_transferPanelVisible = visible;
+    emit transferPanelChanged();
+}
+
+void ShellController::toggleTransferPanel()
+{
+    setTransferPanelVisible(!m_transferPanelVisible);
+}
+
+void ShellController::showTransferPanel()
+{
+    if (m_transferHideTimer)
+        m_transferHideTimer->stop();
+    setTransferPanelVisible(true);
+}
+
+void ShellController::hideTransferPanel()
+{
+    if (m_transferHideTimer)
+        m_transferHideTimer->stop();
+    setTransferPanelVisible(false);
+}
+
+void ShellController::scheduleTransferAutoHide()
+{
+    if (!m_transferHideTimer)
+        return;
+    bool inFlight = false;
+    for (const QVariantMap &m : m_downloads) {
+        const QString s = m.value(QStringLiteral("state")).toString();
+        if (s == QLatin1String("active") || s == QLatin1String("queued")
+            || s == QLatin1String("probing") || s == QLatin1String("paused")) {
+            inFlight = true;
+            break;
+        }
+    }
+    if (inFlight || !m_transferPanelVisible) {
+        m_transferHideTimer->stop();
+        return;
+    }
+    // All queued/active jobs finished: keep the completion result on screen
+    // briefly, then withdraw the floating panel automatically.
+    m_transferHideTimer->start(3500);
+}
+
+void ShellController::updateTaskbarProgress()
+{
+    if (!m_window)
+        return;
+    HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    if (!hwnd)
+        return;
+    static ITaskbarList3 *taskbar = nullptr;
+    if (!taskbar) {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&taskbar)))
+            && taskbar) {
+            if (FAILED(taskbar->HrInit())) {
+                taskbar->Release();
+                taskbar = nullptr;
+            }
+        }
+    }
+    if (!taskbar)
+        return;
+    qint64 received = 0;
+    qint64 total = 0;
+    bool anyActive = false;
+    bool anyPaused = false;
+    for (const QVariantMap &m : m_downloads) {
+        const QString s = m.value(QStringLiteral("state")).toString();
+        if (s == QLatin1String("active") || s == QLatin1String("queued")
+            || s == QLatin1String("probing")) {
+            anyActive = true;
+        } else if (s == QLatin1String("paused")) {
+            anyPaused = true;
+        } else {
+            continue;
+        }
+        received += m.value(QStringLiteral("received")).toLongLong();
+        total += m.value(QStringLiteral("total")).toLongLong();
+    }
+    if (anyActive) {
+        if (total > 0) {
+            taskbar->SetProgressState(hwnd, TBPF_NORMAL);
+            taskbar->SetProgressValue(hwnd, static_cast<ULONGLONG>(qMax<qint64>(0, received)),
+                                      static_cast<ULONGLONG>(total));
+        } else {
+            taskbar->SetProgressState(hwnd, TBPF_INDETERMINATE);
+        }
+    } else if (anyPaused) {
+        if (total > 0) {
+            taskbar->SetProgressState(hwnd, TBPF_PAUSED);
+            taskbar->SetProgressValue(hwnd, static_cast<ULONGLONG>(qMax<qint64>(0, received)),
+                                      static_cast<ULONGLONG>(total));
+        } else {
+            taskbar->SetProgressState(hwnd, TBPF_PAUSED);
+        }
+    } else {
+        taskbar->SetProgressState(hwnd, TBPF_NOPROGRESS);
+    }
 }
 
 int ShellController::updateDownloadEntry(const QString &key,
@@ -4180,6 +4434,10 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
     g_downloadEvents.append(ev);
     while (g_downloadEvents.size() > 400)
         g_downloadEvents.removeFirst();
+    if (kind == QLatin1String("download-queue")) {
+        emit downloadsChanged();
+        return;
+    }
     if (kind == QLatin1String("download-progress")) {
         const QString evState = ev.value(QStringLiteral("state")).toString();
         QVariantMap updated;
@@ -4207,6 +4465,8 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
         });
         if (!updated.isEmpty())
             persistDownloadEntry(updated, false);
+        updateTaskbarProgress();
+        scheduleTransferAutoHide();
         emit downloadsChanged();
         return;
     }
@@ -4225,6 +4485,8 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
                 updated = m;
             }) >= 0)
             persistDownloadEntry(updated, true);
+        updateTaskbarProgress();
+        scheduleTransferAutoHide();
         emit downloadsChanged();
         return;
     }
@@ -4246,6 +4508,10 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
         if (idx < 0)
             m_downloads.append(m);
         persistDownloadEntry(m, true);
+        if (!m_probeMode && !m_isChild)
+            showTransferPanel();
+        updateTaskbarProgress();
+        scheduleTransferAutoHide();
         emit downloadsChanged();
         return;
     }
@@ -4285,6 +4551,8 @@ void ShellController::onDownloadEvent(const QJsonObject &ev)
             updated = m;
         }
         persistDownloadEntry(updated, true);
+        updateTaskbarProgress();
+        scheduleTransferAutoHide();
         emit downloadsChanged();
         const QString toastPath = path.isEmpty() ? key : path;
         const QString name = QFileInfo(toastPath).fileName();
@@ -4344,8 +4612,10 @@ void ShellController::loadStoredDownloads()
         m.insert(QStringLiteral("speed"), qint64(0));
         m_downloads.append(m);
     }
-    if (!rows.isEmpty())
+    if (!rows.isEmpty()) {
+        updateTaskbarProgress();
         emit downloadsChanged();
+    }
 }
 
 void ShellController::applyDownloadSettingsToEngines()
@@ -4445,6 +4715,18 @@ void ShellController::pauseDownload(const QString &key)
 {
     if (g_downloadManager)
         g_downloadManager->pause(key);
+}
+
+void ShellController::moveDownload(const QString &key, int delta)
+{
+    if (g_downloadManager && g_downloadManager->moveQueued(key, delta))
+        emit downloadsChanged();
+}
+
+void ShellController::pinDownload(const QString &key)
+{
+    if (g_downloadManager && g_downloadManager->pinQueued(key))
+        emit downloadsChanged();
 }
 
 void ShellController::resumeDownload(const QString &key)
@@ -4940,6 +5222,12 @@ void ShellController::acceptPickerPath(const QString &path)
         if (chosen.isEmpty())
             chosen = dir;
         chosen = QDir::cleanPath(chosen);
+        // A path returned by an external picker is untrusted input: verify it
+        // still exists as a directory before handing it to the caller.
+        if (chosen.isEmpty() || !QFileInfo(chosen).isDir()) {
+            showStatus(QStringLiteral("请选择有效的文件夹"));
+            return;
+        }
         m_saveDialogVisible = false;
         m_pickerPending = false;
         emit saveDialogChanged();

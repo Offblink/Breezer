@@ -41,6 +41,12 @@ struct HistoryEntry {
     qint64 lastVisit = 0;
 };
 
+struct SearchTerm {
+    QString term;
+    int useCount = 0;
+    qint64 lastUsed = 0;
+};
+
 struct PermissionEntry {
     QString origin;
     int kind = 0;
@@ -101,6 +107,11 @@ public:
     void clearHistory();
     int historyCount() const;
     void trimHistory(int maxItems);
+
+    // Search history (L2): distinct omnibox search terms with recency/count.
+    QList<SearchTerm> searchHistory(int limit = 50) const;
+    void addSearchTerm(const QString &term);
+    void clearSearchHistory();
 
     // Download history (M4): one row per target path, upserted on state change.
     qint64 recordDownload(const QString &url, const QString &targetPath, qint64 total,

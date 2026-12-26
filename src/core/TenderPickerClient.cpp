@@ -33,17 +33,25 @@ void TenderPickerClient::setServerName(const QString &name)
 
 QByteArray TenderPickerClient::buildRequestJson(const Request &request, const QString &id)
 {
+    // Tender rejects over-long string fields outright; clamp to the v1 limits
+    // so an unusually long caller-provided title/path degrades to a usable
+    // picker instead of an error + fallback.
+    auto clamp = [](QString s, int max) {
+        if (s.size() > max)
+            s.truncate(max);
+        return s;
+    };
     QJsonObject obj;
     obj.insert(QStringLiteral("v"), 1);
-    obj.insert(QStringLiteral("id"), id);
+    obj.insert(QStringLiteral("id"), clamp(id, 128));
     obj.insert(QStringLiteral("mode"), request.mode);
-    obj.insert(QStringLiteral("title"), request.title);
-    obj.insert(QStringLiteral("filter"), request.filter);
-    obj.insert(QStringLiteral("startDir"), request.startDir);
-    obj.insert(QStringLiteral("suggestedName"), request.suggestedName);
-    obj.insert(QStringLiteral("defaultExt"), request.defaultExt);
+    obj.insert(QStringLiteral("title"), clamp(request.title, 200));
+    obj.insert(QStringLiteral("filter"), clamp(request.filter, 500));
+    obj.insert(QStringLiteral("startDir"), clamp(request.startDir, 1024));
+    obj.insert(QStringLiteral("suggestedName"), clamp(request.suggestedName, 260));
+    obj.insert(QStringLiteral("defaultExt"), clamp(request.defaultExt, 32));
     obj.insert(QStringLiteral("multi"), request.multi);
-    obj.insert(QStringLiteral("requester"), request.requester);
+    obj.insert(QStringLiteral("requester"), clamp(request.requester, 128));
     if (request.ownerHwnd != 0)
         obj.insert(QStringLiteral("ownerHwnd"), QString::number(request.ownerHwnd));
     if (request.ownerRect.isValid()) {

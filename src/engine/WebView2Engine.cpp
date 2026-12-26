@@ -59,6 +59,89 @@ QString takeCoString(LPWSTR text)
     return value;
 }
 
+// Captures the DOM element under a right-click so images that WebView2's
+// ContextMenuTarget does not report (CSS background-image covers such as the
+// Bilibili video covers, <picture>, <video poster>, or an image nested inside
+// a link) can still be offered to the image actions.
+const wchar_t *kContextMenuDomProbe = LR"JS(
+(function () {
+  if (window.__breezerCtxInstalled) return;
+  window.__breezerCtxInstalled = true;
+  function absUrl(u) {
+    if (!u) return '';
+    try { return new URL(u, location.href).href; } catch (e) { return u; }
+  }
+  function fromBg(el) {
+    var bg = '';
+    try { bg = getComputedStyle(el).backgroundImage || ''; } catch (e) {}
+    if (!bg || bg === 'none') return '';
+    var m = /url\(["']?(.*?)["']?\)/.exec(bg);
+    return m && m[1] ? absUrl(m[1]) : '';
+  }
+  function findImage(el, x, y) {
+    var n = el;
+    for (var depth = 0; n && depth < 14 && n.nodeType === 1; ++depth, n = n.parentElement) {
+      if (n.tagName === 'IMG') {
+        var src = n.currentSrc || n.src || n.getAttribute('data-src') || '';
+        if (src) return absUrl(src);
+      }
+      if (n.tagName === 'PICTURE') {
+        var inner = n.querySelector('img');
+        if (inner && (inner.currentSrc || inner.src)) return absUrl(inner.currentSrc || inner.src);
+      }
+      if (n.tagName === 'VIDEO') {
+        var poster = n.getAttribute('poster') || '';
+        if (poster) return absUrl(poster);
+      }
+      var bg = fromBg(n);
+      if (bg) return bg;
+    }
+    if (typeof x === 'number' && typeof y === 'number') {
+      var stack = [];
+      try { stack = document.elementsFromPoint(x, y) || []; } catch (e) {}
+      for (var i = 0; i < stack.length; ++i) {
+        var e2 = stack[i];
+        if (e2.tagName === 'IMG' && (e2.currentSrc || e2.src))
+          return absUrl(e2.currentSrc || e2.src);
+        var bg2 = fromBg(e2);
+        if (bg2) return bg2;
+      }
+    }
+    return '';
+  }
+  function record(e) {
+    try {
+      var t = e.target;
+      var at = null;
+      try { at = document.elementFromPoint(e.clientX, e.clientY); } catch (err) {}
+      var img = findImage(t, e.clientX, e.clientY);
+      if (!img && at && at !== t) img = findImage(at, e.clientX, e.clientY);
+      var link = '';
+      try {
+        var a = t && t.closest ? t.closest('a') : null;
+        if (a && a.href) link = a.href;
+      } catch (err) {}
+      window.__breezerCtxMenu = { x: e.clientX, y: e.clientY, imageUrl: img || '', linkUrl: link || '', t: Date.now() };
+    } catch (err) {}
+  }
+  function trackPointer(e) {
+    try { window.__breezerPointer = { x: e.clientX, y: e.clientY, t: Date.now() }; } catch (err) {}
+  }
+  window.__breezerFindImageAt = function (x, y) {
+    try {
+      var at = document.elementFromPoint(x, y);
+      var img = findImage(at, x, y);
+      if (!img && at && at.parentElement) img = findImage(at.parentElement, x, y);
+      return img || '';
+    } catch (err) { return ''; }
+  };
+  window.addEventListener('mousemove', trackPointer, true);
+  window.addEventListener('pointermove', trackPointer, true);
+  window.addEventListener('mousedown', function (e) { trackPointer(e); if (e.button === 2) record(e); }, true);
+  window.addEventListener('contextmenu', record, true);
+})();
+)JS";
+
 QString hresultToString(HRESULT hr)
 {
     return QStringLiteral("HRESULT 0x%1").arg(quint32(hr), 8, 16, QLatin1Char('0'));
@@ -565,6 +648,11 @@ void WebView2Engine::Impl::onControllerCreated(HRESULT hr, ICoreWebView2Controll
             }
         }
     }
+    webview->AddScriptToExecuteOnDocumentCreated(
+        kContextMenuDomProbe,
+        Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+            [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }).Get());
+
     wireEvents();
     applyBounds();
     controller->put_IsVisible(visible ? TRUE : FALSE);
@@ -832,7 +920,51 @@ void WebView2Engine::Impl::wireEvents()
                     info.insert(QStringLiteral("canGoBack"), canBack != FALSE);
                     info.insert(QStringLiteral("canGoForward"), canForward != FALSE);
                     args->put_Handled(TRUE);
-                    emit self->q->contextMenuRequested(info);
+                    if (!info.value(QStringLiteral("imageUri")).toString().isEmpty() || !self->webview) {
+                        emit self->q->contextMenuRequested(info);
+                        return S_OK;
+                    }
+                    // ContextMenuTarget misses images rendered via CSS
+                    // background-image / <picture> / nested in <a>; ask the
+                    // DOM probe injected on document creation for a candidate.
+                    self->webview->ExecuteScript(
+                        LR"JS((function(){
+  try {
+    var c = window.__breezerCtxMenu || null;
+    var img = '';
+    if (c && c.imageUrl && Date.now() - (c.t || 0) < 2000) img = c.imageUrl;
+    if (!img) {
+      var p = (window.__breezerPointer && Date.now() - (window.__breezerPointer.t || 0) < 3000)
+        ? window.__breezerPointer : c;
+      if (p && typeof p.x === 'number' && window.__breezerFindImageAt)
+        img = window.__breezerFindImageAt(p.x, p.y) || '';
+    }
+    return JSON.stringify({ imageUrl: img || '' });
+  } catch (e) { return ''; }
+})())JS",
+                        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                            [self, info](HRESULT, LPCWSTR raw) mutable -> HRESULT {
+                                if (self->closed || !self->q)
+                                    return S_OK;
+                                QString candidate;
+                                if (raw) {
+                                    // decodeExecuteScriptResult unwraps JSON.stringify(...)
+                                    // results straight into an object; fall back to parsing a
+                                    // plain string payload for older/other shapes.
+                                    const QJsonValue value = tb::decodeExecuteScriptResult(QString::fromWCharArray(raw));
+                                    if (value.isObject()) {
+                                        candidate = value.toObject().value(QStringLiteral("imageUrl")).toString();
+                                    } else if (value.isString()) {
+                                        const QJsonDocument doc = QJsonDocument::fromJson(value.toString().toUtf8());
+                                        if (doc.isObject())
+                                            candidate = doc.object().value(QStringLiteral("imageUrl")).toString();
+                                    }
+                                }
+                                if (!candidate.isEmpty())
+                                    info.insert(QStringLiteral("imageUri"), candidate);
+                                emit self->q->contextMenuRequested(info);
+                                return S_OK;
+                            }).Get());
                     return S_OK;
                 }).Get(),
             nullptr);

@@ -50,6 +50,13 @@ public:
     int activeCount() const { return m_active; }
     QVector<DownloadRequest> activeRequests() const;
 
+    // Tender-style queue controls for waiting jobs: move by one slot or pin to
+    // the front. Active jobs are unaffected; the queue order is what pump()
+    // drains as concurrency slots free up.
+    bool moveQueued(const QString &key, int delta);
+    bool pinQueued(const QString &key);
+    QVector<QString> queuedKeys() const;
+
 signals:
     void taskEvent(const QJsonObject &event);
 

@@ -7,6 +7,8 @@ Item {
     anchors.fill: parent
 
     readonly property var items: browser ? browser.downloads : []
+    readonly property int contentX: Math.max(24, Math.round((width - 880) / 2))
+    readonly property int contentW: Math.min(880, width - 48)
 
     Rectangle {
         anchors.fill: parent
@@ -15,9 +17,9 @@ Item {
 
     Item {
         id: header
-        x: 32
+        x: page.contentX
         y: 32
-        width: page.width - 64
+        width: page.contentW
         height: 64
 
         Column {
@@ -60,9 +62,9 @@ Item {
 
     InternalNav {
         id: nav
-        x: 32
+        x: page.contentX
         y: header.y + header.height + 4
-        width: page.width - 64
+        width: page.contentW
         current: "downloads"
     }
 
@@ -99,9 +101,9 @@ Item {
     ListView {
         id: dlList
         visible: page.items.length > 0
-        x: 32
+        x: page.contentX
         y: nav.y + nav.height + 10
-        width: page.width - 64
+        width: page.contentW
         height: page.height - y - 24
         clip: true
         spacing: 8

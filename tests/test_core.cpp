@@ -394,6 +394,39 @@ void TestCore::normalizesOmniboxInput()
     QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("rust"), QStringLiteral("baidu")),
              QStringLiteral("https://www.baidu.com/s?wd=rust"));
     QVERIFY(tb::normalizeOmniboxInput(QStringLiteral("")).isEmpty());
+
+    // L1 keyword search: "<keyword> <query>" targets the site's own search.
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("gh react")),
+             QStringLiteral("https://github.com/search?q=react"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("bili 原神")),
+             QStringLiteral("https://search.bilibili.com/all?keyword=%E5%8E%9F%E7%A5%9E"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("zh 深度学习")),
+             QStringLiteral("https://www.zhihu.com/search?q=%E6%B7%B1%E5%BA%A6%E5%AD%A6%E4%B9%A0"));
+    // Keyword without a query, or with a URL first token, stays a normal input.
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("gh")),
+             tb::searchUrl(QStringLiteral("gh"), QStringLiteral("bing")));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("example.com foo")),
+             tb::searchUrl(QStringLiteral("example.com foo"), QStringLiteral("bing")));
+
+    QString label;
+    QString query;
+    QCOMPARE(tb::keywordSearchUrl(QStringLiteral("gh react"), &label, &query),
+             QStringLiteral("https://github.com/search?q=react"));
+    QCOMPARE(label, QStringLiteral("GitHub"));
+    QCOMPARE(query, QStringLiteral("react"));
+    QVERIFY(tb::keywordSearchUrl(QStringLiteral("no-such-keyword foo")).isEmpty());
+
+    // Search-query classification (used to record L2 search history).
+    QString sq;
+    QVERIFY(tb::searchQueryForInput(QStringLiteral("hello world"), QStringLiteral("bing"), &sq));
+    QCOMPARE(sq, QStringLiteral("hello world"));
+    QVERIFY(tb::searchQueryForInput(QStringLiteral("?rust"), QStringLiteral("bing"), &sq));
+    QCOMPARE(sq, QStringLiteral("rust"));
+    QVERIFY(tb::searchQueryForInput(QStringLiteral("gh react"), QStringLiteral("bing"), &sq));
+    QCOMPARE(sq, QStringLiteral("react"));
+    QVERIFY(!tb::searchQueryForInput(QStringLiteral("https://example.com"), QStringLiteral("bing"), &sq));
+    QVERIFY(!tb::searchQueryForInput(QStringLiteral("example.com"), QStringLiteral("bing"), &sq));
+    QVERIFY(!tb::searchQueryForInput(QStringLiteral("breezer://settings"), QStringLiteral("bing"), &sq));
 }
 
 void TestCore::mapsInternalPages()
@@ -651,6 +684,20 @@ void TestCore::storesHistoryVisits()
     store.trimHistory(2);
     QCOMPARE(store.historyCount(), 2);
     rows = store.history(10);
+
+    // L2 search history: case-insensitive dedupe, use count increments, newest first.
+    store.addSearchTerm(QStringLiteral("Rust"));
+    QTest::qWait(3);
+    store.addSearchTerm(QStringLiteral("qt"));
+    QTest::qWait(3);
+    store.addSearchTerm(QStringLiteral("rust"));
+    auto terms = store.searchHistory(10);
+    QCOMPARE(terms.size(), 2);
+    QCOMPARE(terms[0].term, QStringLiteral("rust"));
+    QCOMPARE(terms[0].useCount, 2);
+    QCOMPARE(terms[1].term, QStringLiteral("qt"));
+    store.clearSearchHistory();
+    QVERIFY(store.searchHistory(10).isEmpty());
     QCOMPARE(rows[0].url, QStringLiteral("https://example.com/d"));
     QCOMPARE(rows[1].url, QStringLiteral("https://example.com/c"));
 
@@ -718,6 +765,21 @@ void TestCore::omniboxSuggestionHelpers()
     QVERIFY(!tb::omniboxTextMatches(QStringLiteral("rust"), QStringLiteral("Python"),
                                     QStringLiteral("https://python.org")));
     QVERIFY(tb::omniboxTextMatches(QString(), QStringLiteral("anything"), QStringLiteral("any")));
+
+    // New-tab top sites group by registrable parent site.
+    QCOMPARE(tb::parentSiteDomain(QStringLiteral("space.bilibili.com")),
+             QStringLiteral("bilibili.com"));
+    QCOMPARE(tb::parentSiteDomain(QStringLiteral("www.bilibili.com")),
+             QStringLiteral("bilibili.com"));
+    QCOMPARE(tb::parentSiteDomain(QStringLiteral("news.sina.com.cn")),
+             QStringLiteral("sina.com.cn"));
+    QCOMPARE(tb::parentSiteDomain(QStringLiteral("github.com")), QStringLiteral("github.com"));
+    QCOMPARE(tb::parentSiteDomain(QStringLiteral("127.0.0.1")), QStringLiteral("127.0.0.1"));
+    QCOMPARE(tb::parentSiteDomain(QStringLiteral("localhost")), QStringLiteral("localhost"));
+    QCOMPARE(tb::parentSiteDomain(QString()), QString());
+    QCOMPARE(tb::siteDisplayName(QStringLiteral("bilibili.com")), QStringLiteral("B站"));
+    QCOMPARE(tb::siteDisplayName(QStringLiteral("github.com")), QStringLiteral("GitHub"));
+    QCOMPARE(tb::siteDisplayName(QStringLiteral("example.org")), QStringLiteral("example.org"));
 }
 
 void TestCore::routesMatchAndValidate()
@@ -2082,6 +2144,70 @@ void TestCore::downloadManagerQueueAndStates()
     QVERIFY(waitUntil([&]() { return manager.stateOf(rd.key) == QLatin1String("canceled"); }, 15000));
     QVERIFY(!QFileInfo::exists(rd.key));
     QVERIFY(QDir(dir.path()).entryList(QStringList{QStringLiteral("*.part")}, QDir::Files).isEmpty());
+
+    // Queue ordering: waiting jobs can be moved or pinned, and the pinned job
+    // becomes the next one pumped when the active slot frees up.
+    {
+        tb::DownloadManager qm;
+        qm.setConcurrency(1);
+        FakeHttpServer qs(payload);
+        qs.flowChunk = 16384;
+        qs.flowDelayMs = 4;
+        QVERIFY(qs.start());
+        QVector<QJsonObject> qevents;
+        QObject::connect(&qm, &tb::DownloadManager::taskEvent,
+                         [&](const QJsonObject &ev) { qevents.append(ev); });
+        auto qreq = [&](const QString &name) {
+            tb::DownloadRequest r;
+            r.key = QDir(dir.path()).filePath(name);
+            r.url = qs.url();
+            r.targetPath = r.key;
+            r.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+            return r;
+        };
+        const tb::DownloadRequest qa = qreq(QStringLiteral("q1.bin"));
+        const tb::DownloadRequest qb = qreq(QStringLiteral("q2.bin"));
+        const tb::DownloadRequest qc = qreq(QStringLiteral("q3.bin"));
+        qm.enqueue(qa, 2);
+        qm.enqueue(qb, 2);
+        qm.enqueue(qc, 2);
+        QCOMPARE(qm.queuedKeys(), QVector<QString>({qb.key, qc.key}));
+        QVERIFY(qm.moveQueued(qc.key, -1));
+        QCOMPARE(qm.queuedKeys(), QVector<QString>({qc.key, qb.key}));
+        QVERIFY(!qm.moveQueued(qc.key, -1)); // already first -> rejected
+        QVERIFY(qm.moveQueued(qc.key, 1));
+        QCOMPARE(qm.queuedKeys(), QVector<QString>({qb.key, qc.key}));
+        QVERIFY(qm.pinQueued(qc.key));
+        QCOMPARE(qm.queuedKeys(), QVector<QString>({qc.key, qb.key}));
+        QVERIFY(!qm.pinQueued(qc.key));
+        QVERIFY(waitUntil([&]() {
+            bool doneB = false, doneC = false;
+            for (const QJsonObject &e : qevents) {
+                if (e.value(QStringLiteral("kind")).toString() != QLatin1String("done"))
+                    continue;
+                if (e.value(QStringLiteral("key")).toString() == qb.key)
+                    doneB = true;
+                if (e.value(QStringLiteral("key")).toString() == qc.key)
+                    doneC = true;
+            }
+            return doneB && doneC;
+        }, 30000));
+        int firstActiveC = -1;
+        int firstActiveB = -1;
+        for (int i = 0; i < qevents.size(); ++i) {
+            const QJsonObject &e = qevents.at(i);
+            if (e.value(QStringLiteral("kind")).toString() != QLatin1String("download-progress")
+                || e.value(QStringLiteral("state")).toString() != QLatin1String("active"))
+                continue;
+            const QString key = e.value(QStringLiteral("key")).toString();
+            if (key == qc.key && firstActiveC < 0)
+                firstActiveC = i;
+            if (key == qb.key && firstActiveB < 0)
+                firstActiveB = i;
+        }
+        QVERIFY(firstActiveC >= 0 && firstActiveB >= 0);
+        QVERIFY2(firstActiveC < firstActiveB, "pinned job must start before the other queued job");
+    }
 }
 
 void TestCore::storeDownloadRecords()
@@ -2631,12 +2757,27 @@ void TestCore::tenderPickerClientProtocol()
                     return;
                 receivedLine = buf.left(nl);
                 const QJsonObject request = QJsonDocument::fromJson(receivedLine).object();
+                const QString reqTitle = request.value(QStringLiteral("title")).toString();
+                QString respResult = QStringLiteral("ok");
+                QString respId = request.value(QStringLiteral("id")).toString();
+                QString respError;
+                QJsonArray respPaths({QStringLiteral("C:/tmp/out.csv")});
+                if (reqTitle == QLatin1String("cancel-case")) {
+                    respResult = QStringLiteral("cancelled");
+                    respPaths = QJsonArray();
+                } else if (reqTitle == QLatin1String("busy-case")) {
+                    respResult = QStringLiteral("busy");
+                    respPaths = QJsonArray();
+                    respError = QStringLiteral("picker busy");
+                } else if (reqTitle == QLatin1String("mismatch-case")) {
+                    respId = QStringLiteral("someone-else");
+                }
                 const QByteArray response = QJsonDocument(QJsonObject{
                     {QStringLiteral("v"), 1},
-                    {QStringLiteral("id"), request.value(QStringLiteral("id"))},
-                    {QStringLiteral("result"), QStringLiteral("ok")},
-                    {QStringLiteral("paths"), QJsonArray({QStringLiteral("C:/tmp/out.csv")})},
-                    {QStringLiteral("error"), QString()}
+                    {QStringLiteral("id"), respId},
+                    {QStringLiteral("result"), respResult},
+                    {QStringLiteral("paths"), respPaths},
+                    {QStringLiteral("error"), respError}
                 }).toJson(QJsonDocument::Compact) + "\n";
                 sock->write(response);
                 sock->flush();
@@ -2663,6 +2804,39 @@ void TestCore::tenderPickerClientProtocol()
     QCOMPARE(received.value(QStringLiteral("mode")).toString(), QStringLiteral("open"));
     QCOMPARE(received.value(QStringLiteral("title")).toString(), QStringLiteral("导入密码 CSV"));
     QCOMPARE(received.value(QStringLiteral("filter")).toString(), QStringLiteral("*.csv"));
+
+    // cancelled is reported as cancelled (caller must not fall back).
+    TenderPickerClient::Request cancelReq = openReq;
+    cancelReq.title = QStringLiteral("cancel-case");
+    client.pick(cancelReq);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 2, 3000);
+    QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("cancelled"));
+
+    // busy is surfaced so the caller can fall back to its local picker.
+    TenderPickerClient::Request busyReq = openReq;
+    busyReq.title = QStringLiteral("busy-case");
+    client.pick(busyReq);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 3, 3000);
+    QCOMPARE(spy.at(2).at(0).toString(), QStringLiteral("busy"));
+
+    // Response id must match the request id.
+    TenderPickerClient::Request mismatchReq = openReq;
+    mismatchReq.title = QStringLiteral("mismatch-case");
+    client.pick(mismatchReq);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 4, 3000);
+    QCOMPARE(spy.at(3).at(0).toString(), QStringLiteral("error"));
+    QVERIFY(spy.at(3).at(2).toString().contains(QStringLiteral("id mismatch")));
+
+    // Over-long request strings are clamped to the v1 field limits.
+    TenderPickerClient::Request longReq = openReq;
+    longReq.title = QString(300, QLatin1Char('x'));
+    longReq.filter = QString(600, QLatin1Char('y'));
+    longReq.requester = QString(200, QLatin1Char('z'));
+    const QJsonObject longObj = QJsonDocument::fromJson(
+        TenderPickerClient::buildRequestJson(longReq, QStringLiteral("id-long")).trimmed()).object();
+    QCOMPARE(longObj.value(QStringLiteral("title")).toString().size(), 200);
+    QCOMPARE(longObj.value(QStringLiteral("filter")).toString().size(), 500);
+    QCOMPARE(longObj.value(QStringLiteral("requester")).toString().size(), 128);
 
     // No Tender listening: the client must fail fast so the caller can fall
     // back to the local dialog.

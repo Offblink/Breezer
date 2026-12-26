@@ -108,6 +108,8 @@ class ShellController : public QObject
     Q_PROPERTY(int downloadStreams READ downloadStreams NOTIFY settingsChanged)
     Q_PROPERTY(int downloadConcurrency READ downloadConcurrency NOTIFY settingsChanged)
     Q_PROPERTY(bool downloadSegmented READ downloadSegmented NOTIFY settingsChanged)
+    Q_PROPERTY(bool transferPanelVisible READ transferPanelVisible NOTIFY transferPanelChanged)
+    Q_PROPERTY(int activeDownloadCount READ activeDownloadCount NOTIFY downloadsChanged)
     // M5: data & diagnostics.
     Q_PROPERTY(QString accentName READ accentName NOTIFY settingsChanged)
     Q_PROPERTY(QString searchEngine READ searchEngine NOTIFY settingsChanged)
@@ -228,6 +230,8 @@ public:
     QString appVersion() const;
     QString webView2Version() const;
     QVariantList downloads() const;
+    bool transferPanelVisible() const { return m_transferPanelVisible; }
+    int activeDownloadCount() const;
     int downloadStreams() const { return m_downloadStreams; }
     int downloadConcurrency() const { return m_downloadConcurrency; }
     bool downloadSegmented() const { return m_downloadSegmented; }
@@ -395,6 +399,11 @@ public:
     Q_INVOKABLE void resumeDownload(const QString &key);
     Q_INVOKABLE void cancelDownload(const QString &key);
     Q_INVOKABLE void retryDownload(const QString &key);
+    Q_INVOKABLE void moveDownload(const QString &key, int delta);
+    Q_INVOKABLE void pinDownload(const QString &key);
+    Q_INVOKABLE void toggleTransferPanel();
+    Q_INVOKABLE void showTransferPanel();
+    Q_INVOKABLE void hideTransferPanel();
     // ---- settings ----
     Q_INVOKABLE void setThemeMode(const QString &mode);
     Q_INVOKABLE void setAccent(const QString &name);
@@ -415,7 +424,8 @@ public:
     Q_INVOKABLE void clearHistory();
     Q_INVOKABLE QVariantList omniboxSuggestions(const QString &text);
     Q_INVOKABLE void requestOmniboxSuggestions(const QString &text);
-    Q_INVOKABLE void openSuggestion(const QString &kind, const QString &url, int tabIndex, bool newTab);
+    Q_INVOKABLE void openSuggestion(const QString &kind, const QString &url, int tabIndex,
+                                    bool newTab, const QString &title = QString());
     Q_INVOKABLE void runDiagnostics();
     Q_INVOKABLE void copyDiagnosticsReport();
     Q_INVOKABLE void clearBrowsingData(bool history, bool cache, bool cookies, bool downloads);
@@ -496,6 +506,7 @@ signals:
     void settingsChanged();
     void webView2VersionChanged();
     void downloadsChanged();
+    void transferPanelChanged();
     void bookmarkDialogChanged();
     void contextMenuChanged();
     void focusOmniboxRequested();
@@ -580,6 +591,9 @@ private:
     void applyZoomPercent(int percent);
     void applySavedZoom(Tab &tab);
     void onDownloadEvent(const QJsonObject &event);
+    void updateTaskbarProgress();
+    void scheduleTransferAutoHide();
+    void setTransferPanelVisible(bool visible);
     int updateDownloadEntry(const QString &key, const std::function<void(QVariantMap &)> &mutate);
     void startSegmentedJob(const QJsonObject &job);
     void persistDownloadEntry(const QVariantMap &entry, bool force = false);
@@ -793,6 +807,8 @@ private:
 
     // Downloads (UI list; key = target path)
     QVector<QVariantMap> m_downloads;
+    bool m_transferPanelVisible = false;
+    QTimer *m_transferHideTimer = nullptr;
     int m_downloadStreams = 4;
     int m_downloadConcurrency = 3;
     bool m_downloadSegmented = true;

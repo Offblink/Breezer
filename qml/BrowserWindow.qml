@@ -39,21 +39,16 @@ WindowShell {
     readonly property bool barAvailable: showChrome && browser && browser.bookmarksBarVisible
     readonly property bool barVisible: barAvailable && bookmarksBarRevealed
     onBarAvailableChanged: if (!barAvailable) bookmarksBarRevealed = false
+    onActiveChanged: if (!active) bookmarksBarRevealed = false
     // Grips live in the 6px chrome-coloured frame around the WebView2 child
     // HWND (which is above QML); maximized/snapped/fullscreen windows drop it.
     readonly property int frameInset: (win.squareCorners || win.fullScreenMode) ? 0 : 6
     readonly property bool findBarVisible: showChrome && browser && browser.findVisible
-    // Smooth reveal/collapse progress for the layout-in find bar and the
-    // hover-revealed bookmarks bar (no instant jumps).
+    // Smooth reveal progress for the layout-in find bar (no instant jumps).
     property real findRevealProgress: 0
-    property real barRevealProgress: 0
     onFindBarVisibleChanged: {
         findRevealAnim.to = findBarVisible ? 1 : 0
         findRevealAnim.restart()
-    }
-    onBarVisibleChanged: {
-        barRevealAnim.to = barVisible ? 1 : 0
-        barRevealAnim.restart()
     }
     NumberAnimation {
         id: findRevealAnim
@@ -62,16 +57,8 @@ WindowShell {
         duration: reduced ? 1 : 150
         easing.type: Easing.OutCubic
     }
-    NumberAnimation {
-        id: barRevealAnim
-        target: win
-        property: "barRevealProgress"
-        duration: reduced ? 1 : 160
-        easing.type: Easing.OutCubic
-    }
     readonly property int chromeHeight: showChrome
         ? tabStripHeight + toolbarHeight + Math.round(findBarHeight * findRevealProgress)
-          + Math.round(bookmarkBarHeight * barRevealProgress)
         : 0
     readonly property string internalPage: browser ? browser.internalPage : ""
     readonly property bool reduced: browser ? browser.reducedMotion : false
@@ -203,6 +190,10 @@ WindowShell {
         anchors.right: parent.right
         anchors.top: parent.top
         height: win.chromeHeight
+        // Chrome stays above the content internal pages so the hover-revealed
+        // bookmarks bar (which overflows this item downward) floats over the
+        // WebView2/QML content without changing its layout height.
+        z: 500
 
         Rectangle {
             anchors.fill: parent
@@ -819,8 +810,9 @@ WindowShell {
 
                 NavButton {
                     glyph: "\uE896"
-                    tooltip: "下载"
-                    onClicked: browser.openInternal("downloads")
+                    tooltip: "传输"
+                    badge: browser ? browser.activeDownloadCount : 0
+                    onClicked: browser.toggleTransferPanel()
                 }
                 NavButton {
                     id: menuButton
@@ -976,17 +968,68 @@ WindowShell {
             }
         }
 
-        // ---- bookmarks bar (32, revealed on approach) ----
-        Rectangle {
-            id: bookmarkBar
-            objectName: "bookmarkBar"
+        // Hover strip at the bottom edge of the chrome: approaching the top of
+        // the content area reveals the bookmarks bar; leaving collapses it
+        // after a short delay. HoverHandler is passive so clicks still reach
+        // the toolbar buttons underneath.
+        Item {
+            id: barRevealTrigger
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: toolbar.bottom
-            anchors.topMargin: Math.round(win.findBarHeight * win.findRevealProgress)
-            height: win.bookmarkBarHeight
-            visible: win.barRevealProgress > 0.001
-            opacity: win.barRevealProgress
+            anchors.bottom: parent.bottom
+            height: 14
+            enabled: win.barAvailable
+            z: 700
+
+            HoverHandler {
+                id: barTriggerHover
+                onHoveredChanged: {
+                    if (hovered) {
+                        win.bookmarksBarRevealed = true
+                        hideBarTimer.stop()
+                    } else if (win.barVisible) {
+                        hideBarTimer.restart()
+                    }
+                }
+            }
+        }
+        Timer {
+            id: hideBarTimer
+            interval: 380
+            repeat: false
+            onTriggered: {
+                if (!barTriggerHover.hovered && !barHover.hovered && !folderMenu.visible)
+                    win.bookmarksBarRevealed = false
+            }
+        }
+    }
+
+    // ---- bookmarks bar (floating tool window above the WebView2 content) ----
+    Window {
+        id: bookmarkBarWindow
+        objectName: "bookmarkBar"
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint
+        transientParent: win
+        color: "transparent"
+        width: Math.max(0, win.width - win.frameInset * 2)
+        height: win.bookmarkBarHeight
+        x: Math.round(win.x + win.frameInset)
+        y: Math.round(win.y + (win.showChrome ? win.chromeHeight : 0))
+        visible: win.barVisible && win.showChrome
+                 && win.visibility !== Window.Minimized
+        onVisibleChanged: if (visible) barPop.start()
+        PopFade {
+            id: barPop
+            target: barCard
+            reduced: win.reduced
+            duration: 160
+            fromScale: 0.98
+        }
+
+        Rectangle {
+            id: barCard
+            anchors.fill: parent
+            radius: win.squareCorners ? 0 : 2
             color: Expressive.surfaceContainer
 
             HoverHandler {
@@ -1063,7 +1106,7 @@ WindowShell {
                                     var p = barItem.mapToGlobal(0, barItem.height + 2)
                                     folderMenu.openFor(modelData.id, p.x, p.y)
                                 } else {
-                                    browser.openUrl(modelData.url)
+                                    browser.newTab(modelData.url)
                                 }
                             }
                         }
@@ -1077,41 +1120,6 @@ WindowShell {
                 anchors.bottom: parent.bottom
                 height: 1
                 color: Expressive.outlineVariant
-            }
-        }
-
-        // Hover strip at the bottom edge of the chrome: approaching the top of
-        // the content area reveals the bookmarks bar; leaving collapses it
-        // after a short delay. HoverHandler is passive so clicks still reach
-        // the toolbar buttons underneath.
-        Item {
-            id: barRevealTrigger
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 14
-            enabled: win.barAvailable
-            z: 700
-
-            HoverHandler {
-                id: barTriggerHover
-                onHoveredChanged: {
-                    if (hovered) {
-                        win.bookmarksBarRevealed = true
-                        hideBarTimer.stop()
-                    } else if (win.barVisible) {
-                        hideBarTimer.restart()
-                    }
-                }
-            }
-        }
-        Timer {
-            id: hideBarTimer
-            interval: 380
-            repeat: false
-            onTriggered: {
-                if (!barTriggerHover.hovered && !barHover.hovered && !folderMenu.visible)
-                    win.bookmarksBarRevealed = false
             }
         }
     }
@@ -1260,7 +1268,7 @@ WindowShell {
             if (kind === "tab" && !newTab)
                 browser.selectTab(ti)
             else
-                browser.openSuggestion(kind, url, ti, newTab)
+                browser.openSuggestion(kind, url, ti, newTab, row["title"] || "")
             close(true)
         }
         function close(blur) {
@@ -1305,7 +1313,7 @@ WindowShell {
                         anchors.verticalCenter: parent.verticalCenter
                         text: {
                             var k = modelData["kind"]
-                            if (k === "search" || k === "suggest")
+                            if (k === "search" || k === "suggest" || k === "searchhistory")
                                 return "\uE721"
                             if (k === "bookmark")
                                 return "\uE734"
@@ -1676,7 +1684,7 @@ WindowShell {
             } else {
                 visible = false
                 if (item.url)
-                    browser.openUrl(item.url)
+                    browser.newTab(item.url)
             }
         }
 
@@ -2777,6 +2785,325 @@ WindowShell {
         }
     }
 
+    // ---- floating transfer panel (Tender-style download queue) ----
+    Window {
+        id: transferPanel
+        objectName: "transferPanel"
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint
+        transientParent: win
+        color: "transparent"
+        width: 460
+        height: Math.min(440, 64 + Math.max(1, transferList.count) * 68)
+        visible: browser ? browser.transferPanelVisible : false
+        x: win.x + win.width - width - 16
+        y: win.y + win.height - height - ((browser && browser.toastVisible) ? 88 : 16)
+        onVisibleChanged: if (visible) transferPop.start()
+        PopFade {
+            id: transferPop
+            target: transferCard
+            reduced: win.reduced
+            duration: 160
+            fromScale: 0.96
+        }
+        function formatBytes(n) {
+            if (!n || n <= 0)
+                return "0 B"
+            var units = ["B", "KB", "MB", "GB", "TB"]
+            var i = 0
+            var v = n
+            while (v >= 1024 && i < units.length - 1) {
+                v /= 1024
+                ++i
+            }
+            var text = i === 0 ? String(Math.round(v)) : v.toFixed(v >= 100 ? 0 : (v >= 10 ? 1 : 2))
+            return text + " " + units[i]
+        }
+        function stateLine(item) {
+            var total = item.total || 0
+            var recv = item.received || 0
+            if (item.state === "done")
+                return "已完成 · " + formatBytes(recv)
+            if (item.state === "failed")
+                return "失败" + (item.error && item.error.length > 0 ? " · " + item.error : "")
+            if (item.state === "canceled")
+                return "已取消"
+            if (item.state === "paused")
+                return "已暂停 · " + formatBytes(recv)
+            if (item.state === "queued")
+                return "排队中" + (item.queueIndex >= 0 ? " · 第 " + (item.queueIndex + 1) + " 位" : "")
+            var line = "下载中 · " + formatBytes(recv)
+                + (total > 0 ? " / " + formatBytes(total) : "")
+            if (item.speed > 0)
+                line += " · " + formatBytes(item.speed) + "/s"
+            if (item.streams > 0)
+                line += " · " + item.streams + " 流"
+            return line
+        }
+
+        Rectangle {
+            id: transferCard
+            anchors.fill: parent
+            radius: Expressive.shapeXl
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            Item {
+                id: transferHeader
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 52
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 18
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "传输"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 64
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: browser && browser.activeDownloadCount > 0
+                        ? browser.activeDownloadCount + " 个任务进行中" : "空闲"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                }
+                Row {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+
+                    Rectangle {
+                        width: downloadPageLabel.implicitWidth + 20
+                        height: 30
+                        radius: Expressive.shapeFull
+                        color: dlPageMouse.containsMouse ? Expressive.surfaceContainerHighest
+                                                         : Expressive.secondaryContainer
+                        Text {
+                            id: downloadPageLabel
+                            anchors.centerIn: parent
+                            text: "全部下载"
+                            color: Expressive.contentSecondaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                        }
+                        MouseArea {
+                            id: dlPageMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: {
+                                browser.hideTransferPanel()
+                                browser.openInternal("downloads")
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 28
+                        height: 28
+                        radius: Expressive.shapeFull
+                        color: tCloseMouse.containsMouse ? Expressive.hover : "transparent"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\uE8BB"
+                            color: Expressive.contentVariant
+                            font.family: "Segoe MDL2 Assets"
+                            font.pixelSize: 10
+                        }
+                        MouseArea {
+                            id: tCloseMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: browser.hideTransferPanel()
+                        }
+                    }
+                }
+            }
+
+            ListView {
+                id: transferList
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: transferHeader.bottom
+                anchors.bottom: parent.bottom
+                anchors.margins: 10
+                anchors.topMargin: 2
+                clip: true
+                spacing: 6
+                model: browser ? browser.downloads : []
+
+                delegate: Rectangle {
+                    width: transferList.width
+                    height: 62
+                    radius: Expressive.shapeLgInc
+                    color: Expressive.surfaceContainerLow
+                    border.width: 1
+                    border.color: Expressive.outlineVariant
+
+                    Column {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 12
+                        anchors.right: rowActions.left
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 4
+
+                        Text {
+                            width: parent.width
+                            text: modelData.name && modelData.name.length > 0 ? modelData.name : "下载文件"
+                            color: Expressive.content
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            elide: Text.ElideMiddle
+                        }
+                        Text {
+                            width: parent.width
+                            text: transferPanel.stateLine(modelData)
+                            color: modelData.state === "failed" ? Expressive.error : Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
+                        Rectangle {
+                            visible: modelData.state === "active" || modelData.state === "queued"
+                                || modelData.state === "paused"
+                            width: parent.width
+                            height: 3
+                            radius: Expressive.shapeFull
+                            color: Expressive.surfaceContainerHighest
+                            Rectangle {
+                                height: parent.height
+                                radius: parent.radius
+                                width: {
+                                    var total = modelData.total || 0
+                                    var recv = modelData.received || 0
+                                    if (total <= 0)
+                                        return modelData.state === "active" ? parent.width * 0.3 : 0
+                                    return parent.width * Math.max(0, Math.min(1, recv / total))
+                                }
+                                color: modelData.state === "paused" ? Expressive.outline : Expressive.primary
+                            }
+                        }
+                    }
+
+                    Row {
+                        id: rowActions
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+
+                        // Queue ordering (only for waiting jobs): up / down / pin.
+                        Row {
+                            visible: modelData.state === "queued"
+                            spacing: 2
+                            PanelIconBtn {
+                                glyph: "\uE74A"
+                                tip: "上移"
+                                btnEnabled: modelData.canMoveUp === true
+                                onClicked: browser.moveDownload(modelData.key, -1)
+                            }
+                            PanelIconBtn {
+                                glyph: "\uE74B"
+                                tip: "下移"
+                                btnEnabled: modelData.canMoveDown === true
+                                onClicked: browser.moveDownload(modelData.key, 1)
+                            }
+                            PanelIconBtn {
+                                glyph: "\uE718"
+                                tip: "置顶"
+                                btnEnabled: modelData.canPin === true
+                                onClicked: browser.pinDownload(modelData.key)
+                            }
+                        }
+                        PanelIconBtn {
+                            visible: modelData.state === "active" || modelData.state === "queued"
+                            glyph: "\uE769"
+                            tip: "暂停"
+                            onClicked: browser.pauseDownload(modelData.key)
+                        }
+                        PanelIconBtn {
+                            visible: modelData.state === "paused"
+                            glyph: "\uE768"
+                            tip: "继续"
+                            onClicked: browser.resumeDownload(modelData.key)
+                        }
+                        PanelIconBtn {
+                            visible: modelData.state === "failed" || modelData.state === "canceled"
+                            glyph: "\uE72C"
+                            tip: "重试"
+                            onClicked: browser.retryDownload(modelData.key)
+                        }
+                        PanelIconBtn {
+                            visible: modelData.state === "active" || modelData.state === "queued"
+                                || modelData.state === "paused" || modelData.state === "failed"
+                                || modelData.state === "canceled"
+                            glyph: "\uE711"
+                            tip: "取消"
+                            onClicked: browser.cancelDownload(modelData.key)
+                        }
+                        PanelIconBtn {
+                            visible: modelData.state === "done"
+                            glyph: "\uE838"
+                            tip: "打开所在文件夹"
+                            onClicked: browser.openDownloadFolder(modelData.path || modelData.key)
+                        }
+                        PanelIconBtn {
+                            visible: modelData.state !== "active" && modelData.state !== "queued"
+                            glyph: "\uE74D"
+                            tip: "移除记录"
+                            onClicked: browser.removeDownloadRecord(modelData.key)
+                        }
+                    }
+                }
+            }
+
+            Text {
+                visible: transferList.count === 0
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: 20
+                text: "没有传输任务"
+                color: Expressive.contentVariant
+                font.family: Expressive.fontFamily
+                font.pixelSize: 13
+            }
+        }
+    }
+
+    component PanelIconBtn: Rectangle {
+        property string glyph: ""
+        property string tip: ""
+        property bool btnEnabled: true
+        signal clicked()
+        width: 26
+        height: 28
+        radius: Expressive.shapeFull
+        color: pibMouse.containsMouse && btnEnabled ? Expressive.hover : "transparent"
+        opacity: btnEnabled ? 1.0 : 0.32
+        Text {
+            anchors.centerIn: parent
+            text: parent.glyph
+            color: Expressive.contentVariant
+            font.family: "Segoe MDL2 Assets"
+            font.pixelSize: 11
+        }
+        MouseArea {
+            id: pibMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: parent.btnEnabled
+            onClicked: parent.clicked()
+        }
+    }
+
     // ---- close confirmation (separate dialog window) ----
     Window {
         id: closeConfirmDialog
@@ -2975,6 +3302,7 @@ WindowShell {
         property int glyphSize: 16
         property bool active: true
         property string tooltip: ""
+        property int badge: 0
         signal clicked()
         width: 34
         height: 34
@@ -2988,6 +3316,26 @@ WindowShell {
             color: Expressive.content
             font.family: "Segoe MDL2 Assets"
             font.pixelSize: parent.glyphSize
+        }
+        Rectangle {
+            visible: parent.badge > 0
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.rightMargin: 2
+            anchors.topMargin: 2
+            width: badgeText.implicitWidth + 10
+            height: 16
+            radius: Expressive.shapeFull
+            color: Expressive.primary
+            Text {
+                id: badgeText
+                anchors.centerIn: parent
+                text: parent.parent.badge > 99 ? "99+" : String(parent.parent.badge)
+                color: Expressive.contentPrimaryContainer
+                font.family: Expressive.fontFamily
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+            }
         }
         MouseArea {
             id: navMouse

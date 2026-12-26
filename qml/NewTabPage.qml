@@ -114,17 +114,28 @@ Item {
             font.weight: Font.Medium
         }
 
-        Grid {
+        Flickable {
+            id: topSitesFlick
             visible: page.sites.length > 0
             anchors.horizontalCenter: parent.horizontalCenter
-            columns: Math.min(3, page.sites.length)
-            spacing: 8
+            width: parent.width
+            height: 84
+            contentWidth: topSitesRow.implicitWidth
+            contentHeight: height
+            interactive: contentWidth > width
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+
+            Row {
+                id: topSitesRow
+                spacing: 8
+                x: Math.max(0, (topSitesFlick.width - implicitWidth) / 2)
 
             Repeater {
                 model: page.sites
                 delegate: Rectangle {
                     id: topSiteTile
-                    width: 120
+                    width: 104
                     height: 84
                     radius: Expressive.shapeLgInc
                     color: tileHover.hovered ? Expressive.surfaceContainerHighest
@@ -198,6 +209,7 @@ Item {
                         HoverHandler { id: delHover }
                     }
                 }
+            }
             }
         }
 
