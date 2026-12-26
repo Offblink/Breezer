@@ -57,7 +57,7 @@
 - 让其他应用借浏览器上网的**系统级代理服务器**（Block 的 8888/CONNECT 方案不迁移；本地路由只服务本浏览器）。
 - IE 模式与 ActiveX / U 盾站点（提供“用 Edge 打开”）。
 - DRM（Widevine/PlayReady）兼容性承诺（实测为准，失败回退 Edge）。
-- PDF / 邮件 / 图片等默认文件关联（除可选的 `.html/.htm`）。
+- PDF 的静默默认接管（Windows 11 UCPD 保护；v1 注册 `Breezer.pdf` 处理程序，默认程序由用户在系统设置确认）、邮件 / 图片等其他默认文件关联（除可选的 `.html/.htm`）。
 - 标签固定（pinned tabs）、标签分组、垂直标签栏、分屏、侧边栏、阅读列表、翻译、AI 侧栏。
 - 在 Tender 内嵌浏览器（不走 `PageWindow` / QML 内联 WebView）。
 
@@ -566,7 +566,10 @@ CREATE TABLE IF NOT EXISTS permissions(
 | `...\Breezer.URL\shell\open\command` | `"<exe>" --open-url "%1"` |
 | `HKCU\Software\Classes\Breezer.html` | 可选，`.html/.htm` 的 ProgID |
 | `...\Breezer.html\shell\open\command` | `"<exe>" --open "%1"` |
-| `HKCU\Software\Breezer\Capabilities` | `ApplicationName=Breezer`、`ApplicationDescription=…`、`ApplicationIcon=<exe>,0`；`URLAssociations` 下 `http`=`Breezer.URL`、`https`=`Breezer.URL`；`FileAssociations`（仅当 `assoc.takeoverHtml`）`.html`/`.htm`=`Breezer.html` |
+| `HKCU\Software\Classes\Breezer.pdf` | `Breezer PDF 文档`、`DefaultIcon=(exe,0)` |
+| `...\Breezer.pdf\shell\open\command` | `"<exe>" --open "%1"` |
+| `HKCU\Software\Breezer\Capabilities` | `ApplicationName=Breezer`、`ApplicationDescription=…`、`ApplicationIcon=<exe>,0`；`URLAssociations` 下 `http`=`Breezer.URL`、`https`=`Breezer.URL`；`FileAssociations`：`.pdf`=`Breezer.pdf`（恒声明），`.html`/`.htm`=`Breezer.html`（仅当 `assoc.takeoverHtml`） |
+| `HKCU\Software\Classes\.pdf\OpenWithProgids` | `Breezer.pdf`（恒声明，用于「打开方式」与系统设置选择） |
 | `HKCU\Software\RegisteredApplications` | `Breezer = Software\Breezer\Capabilities` |
 
 - 每次启动幂等确保能力键存在（仅首次或版本升级写；不覆盖用户选择的默认）。
@@ -575,10 +578,10 @@ CREATE TABLE IF NOT EXISTS permissions(
 
 ### 10.2 设为默认流程
 
-1. 设置页“默认浏览器”卡片：显示当前是否默认（`IApplicationAssociationRegistration::QueryCurrentDefault(L"https", AT_URLPROTOCOL, AL_EFFECTIVE)`，失败回退读注册表 `Shell\Associations\UrlAssociations\https\UserChoice` / `UserChoiceLatest` 的 ProgId），按钮「设为默认浏览器」→ `ShellExecute` 打开 `ms-settings:defaultapps?registeredAppUser=Breezer`（不支持则退回 `ms-settings:defaultapps`），并附图示说明“在列表中找到 Breezer → 设为默认”。
+1. 设置页“默认浏览器”卡片：显示当前是否默认（`IApplicationAssociationRegistration::QueryCurrentDefault(L"https", AT_URLPROTOCOL, AL_EFFECTIVE)`，失败回退读注册表 `Shell\Associations\UrlAssociations\https\UserChoice` / `UserChoiceLatest` 的 ProgId），按钮「设为默认浏览器」→ `ShellExecute` 打开 `ms-settings:defaultapps?registeredAppUser=Breezer`（不支持则退回 `ms-settings:defaultapps`），并附图示说明“在列表中找到 Breezer → 设为默认”。同一卡片另列 `.pdf` 状态与「设为默认 PDF…」按钮（同样走系统设置）。**实测（2026-12-26，build 26300）**：`UCPD.sys`（User Choice Protection Driver）运行中，普通进程对 `.pdf` 的 `UserChoice` / `UserChoiceLatest` 执行 `RegSetValueEx` 返回 `ERROR_ACCESS_DENIED`；`IApplicationAssociationRegistration::SetAppAsDefault("Breezer", ".pdf", AT_FILEEXTENSION)` 虽返回 `S_OK` 但不改变有效默认（仍 `MSEdgePDF`）；删除 `UserChoice*` 后 Shell/系统会按缓存自动修复回 `MSEdgePDF`，HKCU `.pdf` 类默认不生效。因此 `.pdf` 不做静默接管，只注册处理程序，由用户在 Windows 默认应用设置中确认。
 2. **可选加速路径（M6 spike，不阻塞主路径）**：复用 Tender `third_party/UserChoiceLatestHash` 计算并写 `UserChoice/UserChoiceLatest`（仅用户点击“一键设为默认”时）。注意 Tender 现有实现针对 `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\`（扩展名），而协议在 `HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http|https\`；必须先写 `--assoc-probe` 在本机 build 26300 上验证哈希算法与键位，再决定是否启用。失败/被系统忽略则只保留步骤 1，并在 UI 不提示“一键成功”。**M6 实测（2026-12-25）**：对本机现有 `https`/`http` UserChoiceLatest 哈希（`8t+J6ILY8Eg=` / `usmNk9P7bTs=`）尝试 assoc=`https`/`http` 与三种 salt 排列均不匹配 → **不启用 UserChoiceLatest 写入**，仅保留 Settings 深链。
 3. 启动时检查默认状态（不弹窗）；设置页卡片显示“当前不是默认浏览器”并给按钮；系统更新重置后同样只做非打扰提示。
-4. `--assoc-probe <file>`：输出能力键存在性、当前默认 http/https ProgId、命令字符串、`.html` 状态；只读（不写 UserChoice）。
+4. `--assoc-probe <file>`：输出能力键存在性、当前默认 http/https ProgId、命令字符串、`.html` 状态、`.pdf` 处理程序声明与当前默认 PDF ProgId（`pdfProgIdExists` / `pdfAssociationDeclared` / `pdfUserChoice` / `pdfUserChoiceLatest` / `pdfDefaultProgId` / `pdfDefault`）；只读（不写 UserChoice）。
 
 ### 10.3 命令行与单实例
 

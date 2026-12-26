@@ -170,6 +170,11 @@ QString DefaultBrowser::htmlProgId()
     return QStringLiteral("Breezer.html");
 }
 
+QString DefaultBrowser::pdfProgId()
+{
+    return QStringLiteral("Breezer.pdf");
+}
+
 QString DefaultBrowser::urlCommand(const QString &exePath)
 {
     if (exePath.trimmed().isEmpty())
@@ -184,6 +189,11 @@ QString DefaultBrowser::htmlCommand(const QString &exePath)
         return {};
     return QLatin1Char('"') + QDir::toNativeSeparators(exePath)
         + QStringLiteral("\" --open \"%1\"");
+}
+
+QString DefaultBrowser::pdfCommand(const QString &exePath)
+{
+    return htmlCommand(exePath);
 }
 
 QString DefaultBrowser::capabilitiesKey()
@@ -230,6 +240,15 @@ bool DefaultBrowser::registerCapabilities(const QString &exePath, bool takeoverH
     ok = m_registry->writeString(htmlKey + QStringLiteral("\\shell\\open\\command"), QString(),
                                  htmlCommand(nativeExe)) && ok;
 
+    // Breezer.pdf (declared in Open With even when PDF default takeover is off).
+    const QString pdfKey = QStringLiteral("Software\\Classes\\") + pdfProgId();
+    ok = m_registry->writeString(pdfKey, QString(), QStringLiteral("Breezer PDF 文档")) && ok;
+    ok = m_registry->writeString(pdfKey, QStringLiteral("FriendlyTypeName"),
+                                 QStringLiteral("Breezer PDF 文档")) && ok;
+    ok = m_registry->writeString(pdfKey, QStringLiteral("DefaultIcon"), icon) && ok;
+    ok = m_registry->writeString(pdfKey + QStringLiteral("\\shell\\open\\command"), QString(),
+                                 pdfCommand(nativeExe)) && ok;
+
     // Capabilities
     const QString cap = capabilitiesKey();
     ok = m_registry->writeString(cap, QStringLiteral("ApplicationName"),
@@ -241,6 +260,10 @@ bool DefaultBrowser::registerCapabilities(const QString &exePath, bool takeoverH
                                  QStringLiteral("http"), urlProgId()) && ok;
     ok = m_registry->writeString(cap + QStringLiteral("\\URLAssociations"),
                                  QStringLiteral("https"), urlProgId()) && ok;
+    ok = m_registry->writeString(cap + QStringLiteral("\\FileAssociations"),
+                                 QStringLiteral(".pdf"), pdfProgId()) && ok;
+    ok = m_registry->writeString(QStringLiteral("Software\\Classes\\.pdf\\OpenWithProgids"),
+                                 pdfProgId(), QString()) && ok;
     ok = m_registry->writeString(QStringLiteral("Software\\RegisteredApplications"),
                                  registeredAppName(),
                                  QStringLiteral("Software\\Breezer\\Capabilities")) && ok;
@@ -279,6 +302,11 @@ bool DefaultBrowser::unregisterAll(QString *error)
     bool ok = true;
     ok = m_registry->deleteTree(QStringLiteral("Software\\Classes\\") + urlProgId()) && ok;
     ok = m_registry->deleteTree(QStringLiteral("Software\\Classes\\") + htmlProgId()) && ok;
+    ok = m_registry->deleteTree(QStringLiteral("Software\\Classes\\") + pdfProgId()) && ok;
+    ok = m_registry->deleteValue(capabilitiesKey() + QStringLiteral("\\FileAssociations"),
+                                 QStringLiteral(".pdf")) && ok;
+    ok = m_registry->deleteValue(QStringLiteral("Software\\Classes\\.pdf\\OpenWithProgids"),
+                                 pdfProgId()) && ok;
     ok = m_registry->deleteTree(QStringLiteral("Software\\Breezer")) && ok;
     ok = m_registry->deleteValue(QStringLiteral("Software\\RegisteredApplications"),
                                  registeredAppName()) && ok;
@@ -316,6 +344,15 @@ DefaultBrowserProbe DefaultBrowser::probe(const QString &exePath, bool takeoverH
     }();
     p.htmlCommandMatches = sameCommand(p.htmlCommand, htmlCommand(p.exePath));
 
+    const QString pdfKey = QStringLiteral("Software\\Classes\\") + pdfProgId();
+    p.pdfProgIdExists = m_registry->keyExists(pdfKey);
+    p.pdfCommand = [&]() {
+        QString v;
+        m_registry->readString(pdfKey + QStringLiteral("\\shell\\open\\command"), QString(), &v);
+        return v;
+    }();
+    p.pdfCommandMatches = sameCommand(p.pdfCommand, pdfCommand(p.exePath));
+
     p.capabilitiesExists = m_registry->keyExists(capabilitiesKey());
     {
         QString declared;
@@ -323,6 +360,18 @@ DefaultBrowserProbe DefaultBrowser::probe(const QString &exePath, bool takeoverH
             m_registry->readString(capabilitiesKey() + QStringLiteral("\\FileAssociations"),
                                     QStringLiteral(".html"), &declared)
             && declared == htmlProgId();
+    }
+    {
+        QString declared;
+        const bool capDeclared =
+            m_registry->readString(capabilitiesKey() + QStringLiteral("\\FileAssociations"),
+                                    QStringLiteral(".pdf"), &declared)
+            && declared == pdfProgId();
+        QString openWith;
+        const bool openWithDeclared =
+            m_registry->readString(QStringLiteral("Software\\Classes\\.pdf\\OpenWithProgids"),
+                                   pdfProgId(), &openWith);
+        p.pdfAssociationDeclared = capDeclared && openWithDeclared;
     }
     p.registeredAppExists = m_registry->readString(
         QStringLiteral("Software\\RegisteredApplications"), registeredAppName(),
@@ -343,6 +392,25 @@ DefaultBrowserProbe DefaultBrowser::probe(const QString &exePath, bool takeoverH
     };
     p.htmlUserChoice = fileChoice(QStringLiteral(".html"));
     p.htmUserChoice = fileChoice(QStringLiteral(".htm"));
+
+    p.pdfUserChoice = fileChoice(QStringLiteral(".pdf"));
+    QString latest;
+    m_registry->readString(
+        QStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\")
+            + QStringLiteral(".pdf\\UserChoiceLatest\\ProgId"),
+        QStringLiteral("ProgId"), &latest);
+    p.pdfUserChoiceLatest = latest;
+    if (!p.pdfUserChoiceLatest.isEmpty()) {
+        p.pdfDefaultProgId = p.pdfUserChoiceLatest;
+    } else if (!p.pdfUserChoice.isEmpty()) {
+        p.pdfDefaultProgId = p.pdfUserChoice;
+    } else {
+        QString classDefault;
+        m_registry->readString(QStringLiteral("Software\\Classes\\.pdf"), QString(),
+                               &classDefault);
+        p.pdfDefaultProgId = classDefault;
+    }
+    p.pdfDefault = p.pdfDefaultProgId.compare(pdfProgId(), Qt::CaseInsensitive) == 0;
     return p;
 }
 
@@ -380,8 +448,13 @@ QJsonObject DefaultBrowserProbe::toJson() const
     o.insert(QStringLiteral("htmlProgIdExists"), htmlProgIdExists);
     o.insert(QStringLiteral("htmlCommand"), htmlCommand);
     o.insert(QStringLiteral("htmlCommandMatches"), htmlCommandMatches);
+    o.insert(QStringLiteral("pdfProgId"), DefaultBrowser::pdfProgId());
+    o.insert(QStringLiteral("pdfProgIdExists"), pdfProgIdExists);
+    o.insert(QStringLiteral("pdfCommand"), pdfCommand);
+    o.insert(QStringLiteral("pdfCommandMatches"), pdfCommandMatches);
     o.insert(QStringLiteral("capabilitiesExists"), capabilitiesExists);
     o.insert(QStringLiteral("htmlAssociationDeclared"), htmlAssociationDeclared);
+    o.insert(QStringLiteral("pdfAssociationDeclared"), pdfAssociationDeclared);
     o.insert(QStringLiteral("registeredAppExists"), registeredAppExists);
     o.insert(QStringLiteral("registeredAppValue"), registeredAppValue);
     o.insert(QStringLiteral("defaultHttpProgId"), defaultHttpProgId);
@@ -390,6 +463,10 @@ QJsonObject DefaultBrowserProbe::toJson() const
     o.insert(QStringLiteral("defaultHttps"), defaultHttps);
     o.insert(QStringLiteral("htmlUserChoice"), htmlUserChoice);
     o.insert(QStringLiteral("htmUserChoice"), htmUserChoice);
+    o.insert(QStringLiteral("pdfUserChoice"), pdfUserChoice);
+    o.insert(QStringLiteral("pdfUserChoiceLatest"), pdfUserChoiceLatest);
+    o.insert(QStringLiteral("pdfDefaultProgId"), pdfDefaultProgId);
+    o.insert(QStringLiteral("pdfDefault"), pdfDefault);
     o.insert(QStringLiteral("takeoverHtml"), takeoverHtml);
     o.insert(QStringLiteral("isDefault"), isDefault());
     return o;

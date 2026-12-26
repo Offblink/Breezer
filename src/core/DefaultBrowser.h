@@ -37,8 +37,12 @@ struct DefaultBrowserProbe {
     bool htmlProgIdExists = false;
     bool htmlCommandMatches = false;
     QString htmlCommand;
+    bool pdfProgIdExists = false;
+    bool pdfCommandMatches = false;
+    QString pdfCommand;
     bool capabilitiesExists = false;
     bool htmlAssociationDeclared = false;
+    bool pdfAssociationDeclared = false;
     bool registeredAppExists = false;
     QString registeredAppValue;
     QString defaultHttpProgId;
@@ -47,6 +51,10 @@ struct DefaultBrowserProbe {
     bool defaultHttps = false;
     QString htmlUserChoice;
     QString htmUserChoice;
+    QString pdfUserChoice;
+    QString pdfUserChoiceLatest;
+    QString pdfDefaultProgId;
+    bool pdfDefault = false;
     bool takeoverHtml = false;
     bool isDefault() const { return defaultHttp && defaultHttps; }
     QJsonObject toJson() const;
@@ -68,8 +76,10 @@ public:
     static QString exePath();
     static QString urlProgId();
     static QString htmlProgId();
+    static QString pdfProgId();
     static QString urlCommand(const QString &exePath);
     static QString htmlCommand(const QString &exePath);
+    static QString pdfCommand(const QString &exePath);
     static QString capabilitiesKey();
     static QString registeredAppName();
     static QString urlAssocKey(const QString &protocol);

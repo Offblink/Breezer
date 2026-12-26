@@ -2300,10 +2300,16 @@ void TestCore::defaultBrowserRegistrationAndProbe()
              QStringLiteral("\"C:\\Apps\\Breezer\\Breezer.exe\" --open-url \"%1\""));
     QVERIFY(after.htmlProgIdExists);
     QVERIFY(after.htmlCommandMatches);
+    QVERIFY(after.pdfProgIdExists);
+    QVERIFY(after.pdfCommandMatches);
+    QCOMPARE(after.pdfCommand,
+             QStringLiteral("\"C:\\Apps\\Breezer\\Breezer.exe\" --open \"%1\""));
     QVERIFY(after.capabilitiesExists);
+    QVERIFY(after.pdfAssociationDeclared);
     QVERIFY(after.registeredAppExists);
     QVERIFY(!after.htmlAssociationDeclared);
     QVERIFY(!after.isDefault());
+    QVERIFY(!after.pdfDefault);
 
     // Capabilities declare both protocols.
     QString assoc;
@@ -2320,6 +2326,20 @@ void TestCore::defaultBrowserRegistrationAndProbe()
     QVERIFY(db.setTakeoverHtml(false, exe, &err));
     QVERIFY(!db.probe(exe, false).htmlAssociationDeclared);
 
+    // PDF default status comes from UserChoiceLatest (when present) or legacy
+    // UserChoice; the handler declaration itself never changes the default.
+    reg.writeString(QStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
+                                   "FileExts\\.pdf\\UserChoiceLatest\\ProgId"),
+                    QStringLiteral("ProgId"), QStringLiteral("MSEdgePDF"));
+    QVERIFY(!db.probe(exe, false).pdfDefault);
+    QCOMPARE(db.probe(exe, false).pdfDefaultProgId, QStringLiteral("MSEdgePDF"));
+    reg.writeString(QStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
+                                   "FileExts\\.pdf\\UserChoiceLatest\\ProgId"),
+                    QStringLiteral("ProgId"), QStringLiteral("Breezer.pdf"));
+    QVERIFY(db.probe(exe, false).pdfDefault);
+    reg.deleteTree(QStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
+                                  "FileExts\\.pdf"));
+
     // Simulate the user choosing Breezer as default.
     reg.writeString(QStringLiteral("Software\\Microsoft\\Windows\\Shell\\Associations\\"
                                    "UrlAssociations\\http\\UserChoice"),
@@ -2334,11 +2354,14 @@ void TestCore::defaultBrowserRegistrationAndProbe()
     tb::DefaultBrowserProbe cleaned = db.probe(exe, false);
     QVERIFY(!cleaned.urlProgIdExists);
     QVERIFY(!cleaned.htmlProgIdExists);
+    QVERIFY(!cleaned.pdfProgIdExists);
+    QVERIFY(!cleaned.pdfAssociationDeclared);
     QVERIFY(!cleaned.capabilitiesExists);
     QVERIFY(!cleaned.registeredAppExists);
     QCOMPARE(cleaned.defaultHttpsProgId, QStringLiteral("Breezer.URL"));
     QVERIFY(!reg.keys.contains(QStringLiteral("Software\\Breezer")));
     QVERIFY(!reg.keys.contains(QStringLiteral("Software\\Classes\\Breezer.URL")));
+    QVERIFY(!reg.keys.contains(QStringLiteral("Software\\Classes\\Breezer.pdf")));
 }
 
 void TestCore::secondInstanceMessages()

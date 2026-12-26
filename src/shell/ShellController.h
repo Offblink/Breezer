@@ -133,6 +133,7 @@ class ShellController : public QObject
     // M6: default browser / close confirm / history limit.
     Q_PROPERTY(bool defaultBrowser READ isDefaultBrowser NOTIFY defaultBrowserChanged)
     Q_PROPERTY(bool takeoverHtml READ takeoverHtml NOTIFY settingsChanged)
+    Q_PROPERTY(bool pdfDefault READ pdfDefault NOTIFY defaultBrowserChanged)
     Q_PROPERTY(bool confirmCloseWithDownloads READ confirmCloseWithDownloads NOTIFY settingsChanged)
     Q_PROPERTY(int historyMaxItems READ historyMaxItems NOTIFY settingsChanged)
     Q_PROPERTY(bool closeConfirmVisible READ closeConfirmVisible NOTIFY closeConfirmChanged)
@@ -257,6 +258,7 @@ public:
     int toastQueued() const { return m_toastQueue.size(); }
     bool isDefaultBrowser() const { return m_defaultBrowser; }
     bool takeoverHtml() const { return m_takeoverHtml; }
+    bool pdfDefault() const { return m_pdfDefault; }
     bool confirmCloseWithDownloads() const { return m_confirmCloseWithDownloads; }
     int historyMaxItems() const { return m_historyMaxItems; }
     bool closeConfirmVisible() const { return m_closeConfirmVisible; }
@@ -440,6 +442,7 @@ public:
     Q_INVOKABLE void setToastHover(bool hovered);
     // ---- M6: default browser / single instance / close confirm ----
     Q_INVOKABLE void openDefaultAppsSettings();
+    Q_INVOKABLE void openPdfDefaultSettings();
     Q_INVOKABLE void refreshDefaultBrowser();
     Q_INVOKABLE void setTakeoverHtml(bool on);
     Q_INVOKABLE void setConfirmCloseWithDownloads(bool on);
@@ -750,6 +753,7 @@ private:
     // M6
     bool m_defaultBrowser = false;
     bool m_takeoverHtml = false;
+    bool m_pdfDefault = false;
     bool m_confirmCloseWithDownloads = false;
     bool m_closeConfirmVisible = false;
     bool m_closeConfirmed = false;

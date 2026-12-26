@@ -960,8 +960,10 @@ bool ShellController::start()
         const tb::DefaultBrowserProbe pr =
             db.probe(tb::DefaultBrowser::exePath(), m_takeoverHtml);
         const bool needs = !pr.urlProgIdExists || !pr.urlCommandMatches || !pr.htmlProgIdExists
-            || !pr.htmlCommandMatches || !pr.capabilitiesExists || !pr.registeredAppExists
-            || pr.htmlAssociationDeclared != m_takeoverHtml;
+            || !pr.htmlCommandMatches || !pr.pdfProgIdExists || !pr.pdfCommandMatches
+            || !pr.capabilitiesExists || !pr.registeredAppExists
+            || pr.htmlAssociationDeclared != m_takeoverHtml
+            || !pr.pdfAssociationDeclared;
         if (needs) {
             QString err;
             if (!db.registerCapabilities(tb::DefaultBrowser::exePath(), m_takeoverHtml, &err))
@@ -1120,6 +1122,10 @@ bool ShellController::start()
     connect(m_window, &QQuickWindow::screenChanged, this, [this](QScreen *) {
         applyBounds();
         applyWindowRegion();
+    });
+    connect(m_window, &QWindow::activeChanged, this, [this]() {
+        if (m_window && m_window->isActive())
+            refreshDefaultBrowser();
     });
     connect(m_window, &QQuickWindow::widthChanged, this, [this](int) {
         if (m_window && !(m_window->windowStates()
@@ -5764,7 +5770,10 @@ QWindow *ShellController::mainWindow() const
 void ShellController::refreshDefaultBrowser()
 {
     tb::DefaultBrowser db;
-    m_defaultBrowser = db.probe(tb::DefaultBrowser::exePath(), m_takeoverHtml).isDefault();
+    const tb::DefaultBrowserProbe pr =
+        db.probe(tb::DefaultBrowser::exePath(), m_takeoverHtml);
+    m_defaultBrowser = pr.isDefault();
+    m_pdfDefault = pr.pdfDefault;
     emit defaultBrowserChanged();
 }
 
@@ -5772,6 +5781,15 @@ void ShellController::openDefaultAppsSettings()
 {
     if (tb::DefaultBrowser::openDefaultAppsSettings())
         showStatus(QStringLiteral("已打开 Windows 默认应用设置：找到 Breezer 并设为默认"));
+    else
+        showStatus(QStringLiteral("无法打开 Windows 默认应用设置"));
+    refreshDefaultBrowser();
+}
+
+void ShellController::openPdfDefaultSettings()
+{
+    if (tb::DefaultBrowser::openDefaultAppsSettings())
+        showStatus(QStringLiteral("已打开 Windows 默认应用设置：把 .pdf 的默认程序设为 Breezer"));
     else
         showStatus(QStringLiteral("无法打开 Windows 默认应用设置"));
     refreshDefaultBrowser();

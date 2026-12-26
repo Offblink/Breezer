@@ -446,7 +446,7 @@ int main(int argc, char **argv)
                                         QStringLiteral("Streams parameter (skeleton records it; default 4)"),
                                         QStringLiteral("n"));
     const QCommandLineOption openOpt(QStringLiteral("open"),
-                                     QStringLiteral("Open a local HTML file or directory via the local static server"),
+                                     QStringLiteral("Open a local file (HTML/PDF/etc.) or directory via the local static server"),
                                      QStringLiteral("path"));
     const QCommandLineOption routeTestOpt(QStringLiteral("route-test"),
                                           QStringLiteral("Test routing rules for a URL, print JSON and exit"),

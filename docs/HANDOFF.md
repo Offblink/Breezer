@@ -1118,3 +1118,36 @@ Tender:
 - 本地测试页（真实 OS 点击全屏按钮）：修复前 `hwndFocus` 为 `Qt683QWindowIcon`、`keydown=0`；修复后 `hwndFocus` 为 `msedgewebview2.exe Chrome_WidgetWin_1`，发 `A` 后页面 `keydown=1`。
 - B 站真实视频（`BV1mSUez2Epe`，真实 OS 点击全屏按钮）：全屏后 `foreground=Breezer`、`hwndFocus=msedgewebview2.exe`、`document.fullscreenElement=DIV.bpx-player-container`、`hasFocus=true`；立即发 Space 后视频 `paused=false→true`；发 Esc 退出全屏后窗口恢复 `[159,54,2079,1284]`（150% DPI，逻辑 1280×820），焦点仍在 WebView2，`fs=null`。
 - `tools/package.ps1` 重新打包 `dist/Breezer.exe`，SHA256 `599fe9eb61310a9eb3567c3d63c75a6a23724d8db726ef1c439e33b58a99592b`。
+
+---
+
+## 22. 2026-12-26：PDF 处理程序注册（默认打开受 UCPD 限制）
+
+### 22.1 需求与实测结论
+
+- 需求：让 Breezer 能打开 `.pdf` 并接管默认打开。
+- 实现过程中实测（本机 build 26300，`UCPD` 服务 / `system32\drivers\UCPD.sys` 运行中）：
+  - 普通进程对 `.pdf` 的 `UserChoice` / `UserChoiceLatest` 执行 `RegSetValueEx` 返回 `ERROR_ACCESS_DENIED`（5）；`UserChoiceLatest\ProgId` 同样被拒（其它扩展名如 `.png` 可写）。
+  - `IApplicationAssociationRegistration::SetAppAsDefault("Breezer", ".pdf", AT_FILEEXTENSION)` 返回 `S_OK`，但有效默认仍为 `MSEdgePDF`，无实际变化。
+  - 删除 `UserChoice*` 并写 `HKCU\Software\Classes\.pdf` 默认 ProgID 后，Shell 打开 `.pdf` 仍走 Edge，且系统自动修复 `UserChoiceLatest` 回 `MSEdgePDF`。
+  - 结论：Windows 11 的 User Choice Protection Driver 阻止程序静默接管 `.pdf` 默认；只能注册处理程序并引导用户在系统设置中确认。不关闭 UCPD、不绕过系统保护。
+- 曾短暂落地 `PdfAssociation`（移植 Tender `UserChoiceLatestHash`）尝试直接写哈希，因上述原因在本机不可用且触发回滚失败风险，已移除；不要恢复该路径。
+
+### 22.2 最终实现
+
+- `src/core/DefaultBrowser.{h,cpp}`：
+  - 新增 `Breezer.pdf` ProgID 注册：`Software\Classes\Breezer.pdf`、`FriendlyTypeName=Breezer PDF 文档`、图标与 `shell\open\command`；
+  - `Capabilities\FileAssociations\.pdf = Breezer.pdf`、`Software\Classes\.pdf\OpenWithProgids\Breezer.pdf`（恒声明，进入「打开方式」与系统设置候选项）；
+  - `--register-assoc` / 启动幂等注册包含 `.pdf`；`unregisterAll` 清理自建的 PDF ProgID/声明（不碰用户 `UserChoice`）；
+  - `probe` 增加 `pdfProgIdExists` / `pdfCommandMatches` / `pdfCommand` / `pdfAssociationDeclared` / `pdfUserChoice` / `pdfUserChoiceLatest` / `pdfDefaultProgId` / `pdfDefault`（当前默认优先读 `UserChoiceLatest\ProgId\ProgId`，再读 legacy `UserChoice`，最后读 HKCU `.pdf` 类默认）。
+- `ShellController`：`pdfDefault` 属性（随 `refreshDefaultBrowser()` 更新；窗口重新激活时刷新）与 `openPdfDefaultSettings()`；不写 UserChoice。
+- `qml/SettingsPage.qml`：「默认浏览器」卡片新增「当前默认 PDF：Breezer / 当前默认 PDF 不是 Breezer」与「设为默认 PDF…」按钮（打开 `ms-settings:defaultapps?registeredAppUser=Breezer`）。
+- `src/main.cpp`：`--register-assoc` / `--assoc-probe` 覆盖 PDF；`--open` 帮助文案说明支持本地 PDF。
+
+### 22.3 验证
+
+- 单测：`BreezerTests.exe -platform offscreen` → **51 passed, 0 failed**（`defaultBrowserRegistrationAndProbe` 覆盖 `Breezer.pdf` 注册、OpenWith、PDF 默认状态探测）。
+- `dist/Breezer.exe --register-assoc` → `registered=true`，`pdfProgIdExists=true`、`pdfCommandMatches=true`、`pdfCommand="...\dist\Breezer.exe" --open "%1"`、`pdfAssociationDeclared=true`；当前 `pdfDefaultProgId=MSEdgePDF`、`pdfDefault=false`。
+- `dist/Breezer.exe --open C:\tmp\...\test.pdf --eval-file ...` → `contentType=application/pdf`、`readyState=complete`，经 `LocalStaticServer` 由 WebView2 内置 PDF 查看器打开。
+- 清理：实验期间改动的 `.pdf` 注册表已恢复为 `MSEdgePDF`（`UserChoiceLatest\ProgId=MSEdgePDF`，有效 hash 由系统生成）；`HKCU\Software\Classes\.pdf` 仅保留 `OpenWithProgids\Breezer.pdf`；无 `pdf-association.json` 残留。
+- `tools/package.ps1` 重新打包 `dist/Breezer.exe`，SHA256 `60685306b999ab603e85edbb287d6b7e04a1727e7dcc4ec66e3ae449c11ca22a`。

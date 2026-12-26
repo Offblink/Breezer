@@ -253,11 +253,20 @@ Item {
                         onToggled: (value) => browser.setTakeoverHtml(value)
                     }
                 }
+                SettingRow {
+                    width: parent.width
+                    label: browser.pdfDefault ? "当前默认 PDF：Breezer" : "当前默认 PDF 不是 Breezer"
+                    desc: "Breezer 已注册到「打开方式」；Windows 11 保护 .pdf 默认关联，需在系统设置中确认"
+                    DialogButton {
+                        text: "设为默认 PDF…"
+                        onClicked: browser.openPdfDefaultSettings()
+                    }
+                }
                 Text {
                     width: parent.width
                     leftPadding: 4
                     bottomPadding: 8
-                    text: "点击「设为默认…」会打开系统设置页面：找到 Breezer 并设为默认。"
+                    text: "点击「设为默认…／设为默认 PDF…」会打开系统设置页面：按提示把 Breezer 设为对应默认程序。"
                     color: Expressive.contentVariant
                     font.family: Expressive.fontFamily
                     font.pixelSize: 12
