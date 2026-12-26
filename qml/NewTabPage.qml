@@ -366,7 +366,7 @@ Item {
             visible: page.sites.length > 0
             anchors.horizontalCenter: parent.horizontalCenter
             width: parent.width
-            height: 84
+            height: 76
             contentWidth: topSitesRow.implicitWidth
             contentHeight: height
             interactive: contentWidth > width
@@ -382,9 +382,9 @@ Item {
                 model: page.sites
                 delegate: Rectangle {
                     id: topSiteTile
-                    width: 104
-                    height: 84
-                    radius: Expressive.shapeLgInc
+                    width: 88
+                    height: 76
+                    radius: Expressive.shapeLg
                     color: tileHover.hovered ? Expressive.surfaceContainerHighest
                                              : Expressive.surfaceContainerLow
 
@@ -395,8 +395,8 @@ Item {
                     FaviconBadge {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.top: parent.top
-                        anchors.topMargin: 14
-                        size: 32
+                        anchors.topMargin: 10
+                        size: 28
                         source: modelData.favicon || ""
                         label: modelData.host && modelData.host.length > 0
                             ? modelData.host.charAt(0) : "·"
@@ -404,15 +404,15 @@ Item {
                     Text {
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        anchors.leftMargin: 6
-                        anchors.rightMargin: 6
+                        anchors.leftMargin: 5
+                        anchors.rightMargin: 5
                         anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 10
+                        anchors.bottomMargin: 8
                         horizontalAlignment: Text.AlignHCenter
                         text: modelData.title || modelData.host || ""
                         color: Expressive.content
                         font.family: Expressive.fontFamily
-                        font.pixelSize: 12
+                        font.pixelSize: 11
                         elide: Text.ElideRight
                     }
                     MouseArea {
@@ -424,13 +424,13 @@ Item {
                     // click entirely (no event passthrough to the tile).
                     Rectangle {
                         id: tileDeleteBtn
-                        width: 22
-                        height: 22
+                        width: 18
+                        height: 18
                         radius: Expressive.shapeFull
                         anchors.right: parent.right
-                        anchors.rightMargin: 4
+                        anchors.rightMargin: 3
                         anchors.top: parent.top
-                        anchors.topMargin: 4
+                        anchors.topMargin: 3
                         z: 10
                         visible: tileHover.hovered || delHover.hovered
                         color: delHover.hovered ? Expressive.error : Expressive.surfaceContainerHigh
@@ -440,7 +440,7 @@ Item {
                             text: "\uE8BB"
                             color: delHover.hovered ? Expressive.contentError : Expressive.contentVariant
                             font.family: "Segoe MDL2 Assets"
-                            font.pixelSize: 9
+                            font.pixelSize: 8
                         }
                         MouseArea {
                             id: tileDeleteMouse

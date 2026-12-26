@@ -3724,7 +3724,7 @@ QVariantList ShellController::topSites() const
         const QString key = authority.toLower();
         int idx = siteIndex.value(key, -1);
         if (idx < 0) {
-            if (sites.size() >= 6)
+            if (sites.size() >= 7)
                 continue;
             SiteAgg a;
             a.key = authority;

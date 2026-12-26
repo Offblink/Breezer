@@ -842,3 +842,8 @@ docs/shots: m9-newtab-suggest.png m9-omnibox-popup.png m9-bookmark-rail.png m9-b
 - 左缘 hover 桥只上报 `clientX <= 10` CSS px；若页面缩放到 >100% 触发带略变窄（逻辑像素统一），可接受。
 - `bookmarksBar()` 仍只返回根文件夹 + `folder_id=0` 书签；左侧栏点击文件夹走既有 `folderMenu`（多列树），位置在条目右侧。
 - 验证用复制的 WebView2 配置目录位于 `C:/tmp/scratch/breezer-m9/wv-user`（收尾已清理）；用户真实配置未改。
+
+### 17.5 追加（2026-12-26）：常用站点一行 7 个
+
+- `ShellController::topSites()` 上限 6 → **7**；`qml/NewTabPage.qml` tile 尺寸 104×84 → **88×76**（圆角 `shapeLg`、favicon 28、文字 11px、删除按钮 18×18），间距仍 8 → 7×88+6×8=664 ≤ 680（列宽），一行可完整显示 7 个（窄窗口仍横向滚动）。
+- 真机截图（7 个站点：DeepSeek/知乎/B站/Gitee/GitHub/微博/淘宝）：`docs/shots/m9-newtab-7sites.png`。
