@@ -855,6 +855,23 @@ public:
             }
             return false;
         }
+        if (msg->message == WM_SYSCOMMAND
+            && (UINT(msg->wParam) & 0xFFF0u) == SC_MINIMIZE) {
+            // Route every native minimize entry point (Win+Down, taskbar
+            // click, shell verbs) through the QML fade instead of minimizing
+            // instantly.
+            for (const QPointer<ShellController> &w : g_windows) {
+                if (!w || !w->mainWindow())
+                    continue;
+                if (reinterpret_cast<HWND>(w->mainWindow()->winId()) != msg->hwnd)
+                    continue;
+                QMetaObject::invokeMethod(w->mainWindow(), "minimizeWindow");
+                if (result)
+                    *result = 0;
+                return true;
+            }
+            return false;
+        }
         if (msg->message != WM_CLOSE)
             return false;
         for (const QPointer<ShellController> &w : g_windows) {

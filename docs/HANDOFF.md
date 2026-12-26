@@ -564,7 +564,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 | 12.8 书签文件夹嵌套 + 横向树 | ✅ | `bookmark_folders.parent_id`（幂等 ALTER）；`addFolder(name,parentId)`/`renameFolder`/`moveFolder`（防环+深度≤5）/`removeFolder`（子树递归删）/`folderPath`；书签栏弹窗改为**点击逐层展开**的多列横向树（不做 hover 自动展开）；书签对话框缩进显示层级、新文件夹建在选中文件夹下；书签页「管理文件夹…」覆盖层支持新建/重命名/移动/两步确认删除 |
 | 12.9 绿色树叶+微风图标 | ✅ | `assets/breezer.ico` 重绘：绿色渐变圆角方块 + 两片白/薄荷树叶（带叶脉）+ 三道微风弧线，9 档 16–256 DIB+AND；生成脚本在 `C:/Users/37549/Tools/breezer_icon_gen.py`；256 预览 `docs/shots/m7-icon-256.png` |
 | 12.10 右键搜索选中 + 菜单边界 | ✅ | 右键菜单新增「搜索选中内容」（`ContextMenuTarget::get_SelectionText` 已有 selectedText；调用 `tb::searchUrl` 与 omnibox 同源）和「填充已保存的密码」；菜单按 `screenAvailableGeometry` clamp x/y、最大高度限制 + Flickable 滚动、↑↓/Enter/Esc 键盘选择；`imageLinkCandidate` 增加「另存到…」 |
-| 12.11 窗壳沉淀 | ✅ | 开/关/最小化淡入淡出、原生 snap 样式、`PopFade` 弹层动画均在 Breezer 侧沉淀（Tender 仓未改） |
+| 12.11 窗壳沉淀 | ✅ | 开/关/最小化淡入淡出、原生 snap 样式、`PopFade` 弹层动画均在 Breezer 侧沉淀（Tender 仓未改）。2026-12-26 补齐：`WindowShell.minimizeWindow()` 现在对最大化/贴靠窗口同样淡出（原条件 `visibility !== Window.Windowed` 会跳过最大化窗口）；`WindowShell.snapWindow("down")` 改走 `minimizeWindow()`；恢复淡入同时覆盖 `Windowed`/`Maximized`/`FullScreen`；`ShellController` 的 native filter 拦截 `WM_SYSCOMMAND SC_MINIMIZE`（Win+Down / 任务栏点击 / shell 谓词）并转调 `minimizeWindow()`，所有入口统一 160ms 淡出后再 `showMinimized()` |
 | 追加：标签加载动态图标 | ✅ | 加载中 favicon 位替换为旋转圆弧 Canvas（`RotationAnimator`，reduced motion 静态），底部进度条保留；`/slow` 实测 |
 | 追加：链接拖到标签栏开新 tab | ✅ | 主窗注册 OLE `IDropTarget`（`LinkDropTarget`），解析 `UniformResourceLocatorW`/`CF_UNICODETEXT`/`text/uri-list`/`text/html` href；仅在标签条区域（顶部 40 逻辑 px，物理按 DPR 换算）接受，拖过时 QML 显示「松开以在新标签页打开链接」；实测从页面拖 Page Two Link 到标签栏 → session 出现第二个 tab |
 | 追加：图片链接「另存到」 | ✅ | 右键「另存到…」→ Tender 风格选择器（文件名+后缀，保存目录/唯一化）→ `DownloadManager` 分段引擎下载（带 Cookie/Referer/UA/代理），即时写入下载列表与完成 Toast；实测保存 `saveout/pic.png` |
@@ -1063,3 +1063,35 @@ Tender:
 - 页面用脚本在无用户手势时 `input.click()` 时 `navigator.userActivation.isActive=false`，探针不拦截（保留原生/浏览器默认行为）。
 - 站点若校验 `event.isTrusted` 或依赖原生 click 路径，可能不认 synthetic change；拖拽上传不在范围。
 - Tender 多选上限 100 个（API 结果超出报 `too many files`）；Ctrl+A 仅当前目录通过 filter 的文件。
+
+---
+
+## 20. 2026-12-26 第七轮：最小化动效修复 + 窗壳沉淀 + 公开仓库
+
+### 20.1 最小化动画（WindowShell 沉淀类）
+
+- 问题：用户报告最小化无动效，补上后又出现「最小化闪一下」。
+- 根因：
+  1. `WindowShell.minimizeWindow()` 原条件 `shell.visibility !== Window.Windowed` 会直接跳过**最大化/全屏**窗口（最大化时 visibility 是 `Window.Maximized`），没有淡出。
+  2. Win+Down / 任务栏点击 / shell 谓词走原生 `WM_SYSCOMMAND SC_MINIMIZE`，不经过 QML `minimizeWindow()`；`snapWindow("down")` 也直接 `showMinimized()`。
+  3. `minimizeOpacityAnim.onFinished` 先 `shell.opacity = 1` 再 `showMinimized()`，导致淡到 0 后先画一帧不透明窗口再最小化 → 用户看到的「闪一下」。Tender 的 `FileWindow.qml` / `FeelWindow.qml` 的做法是：`surface.opacity/scale` 淡出，最小化态保持 0，不在 `showMinimized()` 前恢复 1；恢复时 `playOpen(true)` 从 0 淡入。
+- 修法（全部落在沉淀类 `qml/WindowShell.qml` 及宿主统一 native filter）：
+  - `minimizeWindow()` 仅排除 `visibility === Window.Minimized`（最大化/贴靠窗口同样淡出）；不满足条件时显式 `opacity = 1` 后 `showMinimized()`。
+  - `minimizeOpacityAnim` 160ms InCubic 淡出至 0，`onFinished` 只 `showMinimized()`，**不再把 opacity 重置为 1**。
+  - `onVisibilityChanged`：进入 Minimized 时若 opacity > 0（原生最小化/无动画路径）停止所有淡入淡出并设为 0；恢复到 `Windowed` / `Maximized` / `FullScreen` 时统一 `playOpenAnimation()` 从 0 淡入 180ms。
+  - `snapWindow("down")` 改调 `minimizeWindow()`。
+  - `ShellController.cpp` 的 `CloseEventFilter` 拦截主窗 `WM_SYSCOMMAND SC_MINIMIZE`（`wParam & 0xFFF0 == SC_MINIMIZE`），转调 QML `minimizeWindow()` 并消费消息，Win+Down / 任务栏点击 / 系统谓词全部走同一淡出。
+  - `WindowShell.qml` 头部注释写清宿主约定：原生最小化入口必须转调 `minimizeWindow()`。
+- 实测（scratch dist 副本 + 新 exe，150% DPI，窗口 alpha 采样，`docs/shots/m10-minimize-animation.json`）：
+  - 普通窗口原生 `SC_MINIMIZE`：IsIconic 168.1ms，alpha 255→…→49→0，dip 后最高 49（无回弹 255）：无闪。
+  - 最大化窗口点 QML 最小化按钮：IsIconic 127.1ms，alpha 到 0 后保持，dip 后最高 49。
+  - 普通窗口点 QML 按钮：162.7ms，无回弹。
+  - 恢复（Windowed / Maximized）：alpha 0→62→116→…→255，约 160–190ms 淡入。
+- 单测：`BreezerTests -platform offscreen` 51 passed。
+
+### 20.2 公开仓库与文档
+
+- 新增 `README.md`（中文为主 + 简介、功能、构建、与 Tender 关系、文档链接、MIT）与 `LICENSE`（MIT, Copyright (c) 2026 Blinvo）。
+- 路径改名：本机项目目录由 `useful\TenderBrowser` 改为 `useful\Breezer`；CMake 缓存 `build/release` 因旧路径失效已重建；`tools/package.ps1` 以源码根为基准无需改。
+- 推送目标：`https://github.com/Offblink/Breezer`（空仓 / `main`，MIT metadata）。
+- Tender README 的「友情项目」表新增 Breezer 条目。

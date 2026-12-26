@@ -8,6 +8,10 @@ import Breezer
 //   * transparent rounded surface + square-corner state (maximized/snapped)
 //   * 8 resize grips (4 edges + 4 corners) calling startSystemResize
 //   * smooth 120ms maximize/restore/snap geometry animation
+//   * platform-level open/close/minimize/restore fade (Window.opacity, so it
+//     also covers native child HWNDs such as WebView2). Hosts must route
+//     native minimize entry points (WM_SYSCOMMAND SC_MINIMIZE from Win+Down
+//     or the taskbar) to minimizeWindow() so every path shares this fade.
 //   * edge-snap drag contract used by WindowSnapDrag (preview + half/quarter
 //     targets + top-edge maximize)
 //   * normal/snapped/maximized geometry bookkeeping
@@ -114,10 +118,12 @@ Window {
     function minimizeWindow() {
         if (shell.minimizeAnimating || shell.closeAnimating)
             return
-        if (!animationsAllowed() || shell.visibility !== Window.Windowed) {
+        if (!animationsAllowed() || shell.visibility === Window.Minimized) {
+            shell.opacity = 1
             shell.showMinimized()
             return
         }
+        shell.hideSnapPreview()
         shell.minimizeAnimating = true
         minimizeOpacityAnim.from = shell.opacity
         minimizeOpacityAnim.to = 0
@@ -267,7 +273,7 @@ Window {
                 shell.snapped = false
                 shell.animateGeometryTo(restore, "restore")
             } else {
-                shell.showMinimized()
+                shell.minimizeWindow()
             }
         }
         return ""
@@ -373,11 +379,14 @@ Window {
         id: minimizeOpacityAnim
         target: shell
         property: "opacity"
-        duration: shell.reducedMotion ? 1 : 140
+        duration: shell.reducedMotion ? 1 : 160
         easing.type: Easing.InCubic
         onFinished: {
             shell.minimizeAnimating = false
-            shell.opacity = 1
+            // Keep the window fully transparent while minimized: resetting
+            // opacity to 1 here would paint one opaque frame before
+            // showMinimized() and look like a flash. The restore path fades
+            // from this 0 via playOpenAnimation().
             shell.showMinimized()
         }
     }
@@ -408,7 +417,18 @@ Window {
         if (shell.visibility === Window.Minimized) {
             shell.wasMinimized = true
             shell.hideSnapPreview()
-        } else if (shell.wasMinimized && shell.visibility === Window.Windowed) {
+            if (shell.opacity > 0.001) {
+                openOpacityAnim.stop()
+                closeOpacityAnim.stop()
+                minimizeOpacityAnim.stop()
+                shell.openAnimating = false
+                shell.minimizeAnimating = false
+                shell.opacity = 0
+            }
+        } else if (shell.wasMinimized
+                   && (shell.visibility === Window.Windowed
+                       || shell.visibility === Window.Maximized
+                       || shell.visibility === Window.FullScreen)) {
             shell.wasMinimized = false
             shell.playOpenAnimation()
         }
