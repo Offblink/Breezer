@@ -135,8 +135,23 @@ const wchar_t *kContextMenuDomProbe = LR"JS(
       return img || '';
     } catch (err) { return ''; }
   };
+  function postEdge(near) {
+    try {
+      if (window.__breezerEdgeNear === near) return;
+      window.__breezerEdgeNear = near;
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage)
+        window.chrome.webview.postMessage(JSON.stringify({ type: 'edgeHover', near: !!near }));
+    } catch (err) {}
+  }
+  function trackEdge(e) {
+    if (e && typeof e.clientX === 'number') postEdge(e.clientX <= 10);
+  }
   window.addEventListener('mousemove', trackPointer, true);
   window.addEventListener('pointermove', trackPointer, true);
+  window.addEventListener('mousemove', trackEdge, true);
+  window.addEventListener('pointermove', trackEdge, true);
+  window.addEventListener('mouseout', function (e) { if (!e.relatedTarget) postEdge(false); }, true);
+  window.addEventListener('blur', function () { postEdge(false); });
   window.addEventListener('mousedown', function (e) { trackPointer(e); if (e.button === 2) record(e); }, true);
   window.addEventListener('contextmenu', record, true);
 })();
@@ -700,6 +715,26 @@ void WebView2Engine::Impl::wireEvents()
 {
     auto self = shared_from_this();
 
+    webview->add_WebMessageReceived(
+        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+                if (self->closed || !self->q || !args)
+                    return S_OK;
+                LPWSTR text = nullptr;
+                if (SUCCEEDED(args->TryGetWebMessageAsString(&text)) && text) {
+                    const QString msg = takeCoString(text);
+                    const QJsonDocument doc = QJsonDocument::fromJson(msg.toUtf8());
+                    if (doc.isObject()
+                        && doc.object().value(QStringLiteral("type")).toString()
+                            == QLatin1String("edgeHover")) {
+                        emit self->q->contentLeftEdgeHoverChanged(
+                            doc.object().value(QStringLiteral("near")).toBool());
+                    }
+                }
+                return S_OK;
+            }).Get(),
+        nullptr);
+
     webview->add_SourceChanged(
         Callback<ICoreWebView2SourceChangedEventHandler>(
             [self](ICoreWebView2 *sender, ICoreWebView2SourceChangedEventArgs *) -> HRESULT {
@@ -839,7 +874,10 @@ void WebView2Engine::Impl::wireEvents()
                     prefersWindow = hasPos != FALSE || hasSize != FALSE;
                 }
                 args->put_Handled(TRUE);
-                if (!url.isEmpty())
+                // Blank/script popups (e.g. Document Picture-in-Picture
+                // requests that WebView2 surfaces as about:blank) must not
+                // turn into empty tabs.
+                if (!tb::isIgnorablePopupUrl(url))
                     emit self->q->newWindowRequested(url, userInitiated != FALSE, prefersWindow);
                 return S_OK;
             }).Get(),

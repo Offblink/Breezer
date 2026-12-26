@@ -31,4 +31,10 @@ QString permissionOrigin(const QString &uri);
 QString externalSchemeName(const QString &scheme);
 bool isSafeExternalUrl(const QString &url);
 
+// New-window requests with no navigable target (empty URI, about:blank,
+// javascript:) must not become blank tabs. Covers sites that poke
+// window.open()/Document Picture-in-Picture APIs the engine cannot host
+// (Bilibili's watch-later PIP request arrives as about:blank).
+bool isIgnorablePopupUrl(const QString &url);
+
 } // namespace tb

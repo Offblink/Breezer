@@ -114,6 +114,9 @@ class ShellController : public QObject
     Q_PROPERTY(QString accentName READ accentName NOTIFY settingsChanged)
     Q_PROPERTY(QString searchEngine READ searchEngine NOTIFY settingsChanged)
     Q_PROPERTY(bool searchSuggestions READ searchSuggestions NOTIFY settingsChanged)
+    // Pointer is hovering the left edge of the web content (reported by the
+    // page probe) — drives the hover-revealed left bookmarks bar.
+    Q_PROPERTY(bool contentEdgeHover READ contentEdgeHover NOTIFY contentEdgeHoverChanged)
     Q_PROPERTY(QVariantList accentPalette READ accentPalette CONSTANT)
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyStoreChanged)
@@ -238,6 +241,7 @@ public:
     QString accentName() const { return m_accent; }
     QString searchEngine() const { return m_searchEngine; }
     bool searchSuggestions() const { return m_searchSuggestions; }
+    bool contentEdgeHover() const { return m_contentEdgeHover; }
     QVariantList accentPalette() const;
     QString qtVersion() const { return QString::fromLatin1(qVersion()); }
     QVariantList history() const;
@@ -511,6 +515,7 @@ signals:
     void contextMenuChanged();
     void focusOmniboxRequested();
     void omniboxSuggestionsUpdated(const QString &query, const QVariantList &rows);
+    void contentEdgeHoverChanged();
     void chromeDismissRequested();
     void findChanged();
     void focusFindRequested();
@@ -586,6 +591,7 @@ private:
     int appendTab(Tab tab, bool activate);
     void applyBounds();
     void applyWindowRegion();
+    void updateContentEdgeHover(bool nearLeft);
     void updateVisibility();
     void syncActive(bool all);
     void applyZoomPercent(int percent);
@@ -700,6 +706,7 @@ private:
     QString m_downloadDir;
     QString m_searchEngine = QStringLiteral("bing");
     bool m_searchSuggestions = true;
+    bool m_contentEdgeHover = false;
     tb::SuggestProvider *m_suggestProvider = nullptr;
     QString m_accent = QStringLiteral("cobalt");
     int m_historyMaxItems = 5000;

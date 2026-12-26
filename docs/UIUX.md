@@ -220,13 +220,11 @@
 - 键盘：↑↓ 循环；Enter 打开当前（默认首行）；Alt+Enter 新标签；Tab 把当前建议填入地址栏并保持焦点；Esc 关闭并把焦点还给页面（不改变导航）。
 - 输入 150ms 防抖刷新建议；关闭条件：失焦、Esc、Enter、点击外部。
 
-### 4.4 书签栏（`BookmarkBar`）
+### 4.4 书签栏 / 左侧收藏夹栏（`BookmarkBar`）
 
-- 高 34；底 `surfaceContainer`；左右 padding 8；下沿 1px `outlineVariant`（与内容区分隔）；可设置隐藏。
-- 书签项：高 28，`shapeSm`（8）；padding 左右 8；图标 16（favicon，失败用 `E7C3` 页面图标）+ 文字 `caption`（`content`，最大宽 140，elide）；hover 10% content；点击当前标签导航，中键/右键“新标签打开”；右键菜单：新标签打开 / 编辑 / 删除。
-- 溢出：右侧 32×28 按钮 `E70D`（chevron），点击弹独立菜单列出剩余书签。
-- 空状态：不显示（书签数为 0 时整条隐藏）。
-- 书签栏末尾固定 + 按钮（28×28）打开“添加当前页到书签栏”；编辑用对话框（标题 + URL + “显示在书签栏”）。
+- 现行实现（2026-12-26 第二轮后）：**靠左的独立浮层 Tool 窗口**（不占布局高度/宽度），默认隐藏；鼠标靠近窗口左边缘（QML 左缘热区或 WebView2 页面左缘探针上报的 `contentEdgeHover`，最大化时也能触发）滑出，宽 220、圆角 `shapeLg`、底 `surfaceContainerHigh`、1px `glassBorder`；移开后 380ms 收起（`folderMenu` 打开期间保持）。
+- 书签项：竖排、高 32、`shapeMd`；左 10 图标（文件夹 `E8B7` / 书签 `E7C3`，favicon 留后续）+ 8 间距 + 文字 13px `content` elide；hover `hover` 底；点击文件夹在其右侧弹出多列收藏夹树（点击逐层展开）；点击书签 `newTab(url)` 新标签页打开。
+- 空状态：不显示（书签/文件夹数为 0 时整条隐藏）；设置页「显示收藏夹栏」开关控制是否可用。
 
 ### 4.5 查找条（`FindBar`）
 

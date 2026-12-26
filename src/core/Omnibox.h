@@ -41,4 +41,9 @@ bool searchQueryForInput(const QString &text, const QString &searchEngine,
 QString parentSiteDomain(const QString &host);
 QString siteDisplayName(const QString &siteDomain);
 
+// Search-engine hosts (bing.com, baidu.com, duckduckgo.com, google.* and their
+// subdomains). Top sites skip these so search pages never fill the new-tab
+// shortlist; history itself is left untouched.
+bool isSearchEngineDomain(const QString &host);
+
 } // namespace tb

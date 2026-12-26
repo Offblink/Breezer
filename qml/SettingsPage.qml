@@ -141,8 +141,8 @@ Item {
                 }
                 SettingRow {
                     width: parent.width
-                    label: "显示书签栏"
-                    desc: "有收藏夹时在工具栏下方显示"
+                    label: "显示收藏夹栏"
+                    desc: "鼠标靠近窗口左边缘时滑出收藏夹栏"
                     ToggleSwitch {
                         checked: browser.showBookmarksBar
                         onToggled: (value) => browser.setShowBookmarksBar(value)

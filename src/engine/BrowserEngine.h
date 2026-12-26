@@ -86,4 +86,9 @@ signals:
     // The native WebView2 content received focus (e.g. the user clicked the
     // page). QML chrome must drop its own focus/popups.
     void contentFocused();
+
+    // The page pointer entered/left the left edge strip of the web content
+    // (reported by the injected DOM probe) so the shell can reveal the
+    // bookmarks bar even while the WebView2 child HWND covers the content.
+    void contentLeftEdgeHoverChanged(bool nearLeft);
 };

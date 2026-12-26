@@ -373,6 +373,8 @@ private slots:
     void storeDownloadRecords();
     void tenderPickerClientProtocol();
     void suggestProviderParsesAndRequests();
+    void filtersSearchEngineDomains();
+    void ignoresBlankPopupUrls();
 };
 
 void TestCore::normalizesOmniboxInput()
@@ -2851,6 +2853,36 @@ void TestCore::tenderPickerClientProtocol()
             || offlineResult == QLatin1String("error"));
 
     server.close();
+}
+
+void TestCore::filtersSearchEngineDomains()
+{
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("www.bing.com")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("cn.bing.com")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("BING.COM")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("www.baidu.com")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("m.baidu.com")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("duckduckgo.com")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("google.com")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("www.google.com.hk")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("google.co.jp")));
+    QVERIFY(tb::isSearchEngineDomain(QStringLiteral("google.de")));
+    QVERIFY(!tb::isSearchEngineDomain(QStringLiteral("bilibili.com")));
+    QVERIFY(!tb::isSearchEngineDomain(QStringLiteral("mybing.com")));
+    QVERIFY(!tb::isSearchEngineDomain(QStringLiteral("google.evil.com")));
+    QVERIFY(!tb::isSearchEngineDomain(QStringLiteral("127.0.0.1")));
+    QVERIFY(!tb::isSearchEngineDomain(QString()));
+}
+
+void TestCore::ignoresBlankPopupUrls()
+{
+    QVERIFY(tb::isIgnorablePopupUrl(QString()));
+    QVERIFY(tb::isIgnorablePopupUrl(QStringLiteral("   ")));
+    QVERIFY(tb::isIgnorablePopupUrl(QStringLiteral("about:blank")));
+    QVERIFY(tb::isIgnorablePopupUrl(QStringLiteral(" ABOUT:BLANK ")));
+    QVERIFY(tb::isIgnorablePopupUrl(QStringLiteral("javascript:;")));
+    QVERIFY(!tb::isIgnorablePopupUrl(QStringLiteral("https://www.bilibili.com/video/BV1")));
+    QVERIFY(!tb::isIgnorablePopupUrl(QStringLiteral("about:srcdoc")));
 }
 
 QTEST_MAIN(TestCore)

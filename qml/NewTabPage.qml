@@ -7,6 +7,98 @@ Item {
     anchors.fill: parent
 
     readonly property var sites: browser ? browser.topSites : []
+    readonly property bool reduced: browser ? browser.reducedMotion : false
+
+    // L3 search suggestions for the home search box (same provider as the
+    // toolbar omnibox: local rows first, remote suggest rows appended).
+    property var suggestRows: []
+    property int suggestSelected: 0
+    property bool suggestOpen: false
+    property string suggestLastQuery: ""
+    property string suggestLastInput: ""
+
+    function refreshSuggest(query) {
+        if (!browser)
+            return
+        var raw = query || ""
+        var trimmed = raw.trim()
+        suggestLastInput = trimmed
+        suggestLastQuery = trimmed.indexOf("?") === 0 ? trimmed.substring(1).trim() : trimmed
+        if (trimmed.length === 0) {
+            suggestRows = []
+            suggestOpen = false
+            browser.requestOmniboxSuggestions("")
+            return
+        }
+        suggestRows = browser.omniboxSuggestions(raw)
+        suggestSelected = 0
+        suggestOpen = suggestRows.length > 0 && newTabInput.activeFocus
+        browser.requestOmniboxSuggestions(raw)
+    }
+    function closeSuggest() {
+        suggestOpen = false
+        suggestRows = []
+        suggestSelected = 0
+        if (browser)
+            browser.requestOmniboxSuggestions("")
+    }
+    function applyRemote(query, remoteRows) {
+        if (!remoteRows || remoteRows.length === 0)
+            return
+        if (query !== suggestLastQuery)
+            return
+        if ((newTabInput.text || "").trim() !== suggestLastInput)
+            return
+        var base = []
+        var seen = {}
+        for (var i = 0; i < suggestRows.length; ++i) {
+            var r = suggestRows[i]
+            if ((r["kind"] || "") === "suggest")
+                continue
+            base.push(r)
+            if (r["url"])
+                seen[r["url"]] = true
+        }
+        var extra = []
+        for (var j = 0; j < remoteRows.length; ++j) {
+            var s = remoteRows[j]
+            if (!s || !s["url"] || seen[s["url"]])
+                continue
+            seen[s["url"]] = true
+            extra.push(s)
+        }
+        var room = 11 - base.length
+        if (extra.length === 0 || room <= 0)
+            return
+        if (extra.length > room)
+            extra = extra.slice(0, room)
+        suggestRows = base.concat(extra)
+        if (suggestSelected >= suggestRows.length)
+            suggestSelected = suggestRows.length - 1
+    }
+    function moveSuggest(delta) {
+        if (suggestRows.length === 0)
+            return
+        suggestSelected = (suggestSelected + delta + suggestRows.length) % suggestRows.length
+        suggestList.positionViewAtIndex(suggestSelected, ListView.Contain)
+    }
+    function currentSuggest() {
+        return (suggestSelected >= 0 && suggestSelected < suggestRows.length)
+            ? suggestRows[suggestSelected] : null
+    }
+    function activateSuggest() {
+        var row = currentSuggest()
+        if (!row)
+            return
+        var kind = row["kind"] || ""
+        var url = row["url"] || ""
+        var ti = row["tabIndex"]
+        newTabInput.text = ""
+        newTabInput.focus = false
+        closeSuggest()
+        browser.dismissChrome()
+        browser.openSuggestion(kind, url, ti, false, row["title"] || "")
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -49,6 +141,8 @@ Item {
         Item { width: 1; height: 10 }
 
         Rectangle {
+            id: searchBox
+            z: 5
             width: parent.width
             height: 56
             radius: Expressive.shapeLgInc
@@ -80,15 +174,59 @@ Item {
                 font.pixelSize: 16
                 clip: true
                 onAccepted: {
+                    if (page.suggestOpen && page.currentSuggest()) {
+                        page.activateSuggest()
+                        return
+                    }
                     var t = text
                     text = ""
                     focus = false
+                    page.closeSuggest()
                     browser.dismissChrome()
                     browser.navigateRequested(t)
                 }
-                Keys.onEscapePressed: {
-                    text = ""
-                    focus = false
+                onActiveFocusChanged: {
+                    if (activeFocus) {
+                        if (text.trim().length > 0)
+                            page.refreshSuggest(text)
+                    } else if (page.suggestOpen || page.suggestRows.length > 0) {
+                        page.closeSuggest()
+                    }
+                }
+                onTextEdited: newTabDebounce.restart()
+                Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_Down) {
+                        if (page.suggestOpen) {
+                            page.moveSuggest(1)
+                            event.accepted = true
+                        }
+                    } else if (event.key === Qt.Key_Up) {
+                        if (page.suggestOpen) {
+                            page.moveSuggest(-1)
+                            event.accepted = true
+                        }
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (page.suggestOpen && page.currentSuggest()) {
+                            page.activateSuggest()
+                            event.accepted = true
+                        }
+                    } else if (event.key === Qt.Key_Tab) {
+                        var row = page.currentSuggest()
+                        if (page.suggestOpen && row) {
+                            newTabInput.text = row["url"] || newTabInput.text
+                            newTabInput.selectAll()
+                            page.refreshSuggest(newTabInput.text)
+                            event.accepted = true
+                        }
+                    } else if (event.key === Qt.Key_Escape) {
+                        if (page.suggestOpen) {
+                            page.closeSuggest()
+                        } else {
+                            text = ""
+                            focus = false
+                        }
+                        event.accepted = true
+                    }
                 }
             }
             Text {
@@ -99,6 +237,115 @@ Item {
                 color: Expressive.contentVariant
                 font.family: Expressive.fontFamily
                 font.pixelSize: 16
+            }
+
+            Rectangle {
+                id: suggestPanel
+                objectName: "newTabSuggestPanel"
+                visible: page.suggestOpen
+                z: 50
+                x: 0
+                y: searchBox.height + 8
+                width: searchBox.width
+                height: Math.min(suggestList.contentHeight, 320) + 8
+                radius: Expressive.shapeLg
+                color: Expressive.surfaceContainer
+                border.width: 1
+                border.color: Expressive.glassBorder
+                clip: true
+                onVisibleChanged: if (visible) suggestPop.start()
+                PopFade {
+                    id: suggestPop
+                    target: suggestPanel
+                    reduced: page.reduced
+                    duration: 150
+                }
+
+                ListView {
+                    id: suggestList
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: contentHeight > height
+                    model: page.suggestRows
+
+                    delegate: Rectangle {
+                        width: suggestList.width
+                        height: 40
+                        radius: Expressive.shapeMd
+                        color: index === page.suggestSelected
+                            ? Expressive.primaryContainer
+                            : (suggestMouse.containsMouse ? Expressive.hover : "transparent")
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: {
+                                var k = modelData["kind"]
+                                if (k === "search" || k === "suggest" || k === "searchhistory")
+                                    return "\uE721"
+                                if (k === "bookmark")
+                                    return "\uE734"
+                                if (k === "history")
+                                    return "\uE81C"
+                                if (k === "closed")
+                                    return "\uE7A7"
+                                return "\uE7C3"
+                            }
+                            color: index === page.suggestSelected
+                                ? Expressive.contentPrimaryContainer : Expressive.contentVariant
+                            font.family: "Segoe MDL2 Assets"
+                            font.pixelSize: 14
+                        }
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 36
+                            anchors.right: sugSub.left
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData["title"] || modelData["url"] || ""
+                            color: index === page.suggestSelected
+                                ? Expressive.contentPrimaryContainer : Expressive.content
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 14
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            id: sugSub
+                            anchors.right: parent.right
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData["subtitle"] || ""
+                            color: index === page.suggestSelected
+                                ? Expressive.contentPrimaryContainer : Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                        }
+                        MouseArea {
+                            id: suggestMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: {
+                                page.suggestSelected = index
+                                page.activateSuggest()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Timer {
+            id: newTabDebounce
+            interval: 150
+            repeat: false
+            onTriggered: page.refreshSuggest(newTabInput.text)
+        }
+        Connections {
+            target: browser
+            function onOmniboxSuggestionsUpdated(query, rows) {
+                page.applyRemote(query, rows)
             }
         }
 

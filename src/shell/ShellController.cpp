@@ -1511,6 +1511,13 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                 m_contextMenuVisible = true;
                 emit contextMenuChanged();
             });
+    connect(engine, &BrowserEngine::contentLeftEdgeHoverChanged, this,
+            [this, tabId](bool nearLeft) {
+                Tab *t = tabById(tabId);
+                if (!t || t != activeTab())
+                    return;
+                updateContentEdgeHover(nearLeft);
+            });
     connect(engine, &BrowserEngine::newWindowRequested, this,
             [this](const QString &newUrl, bool userInitiated, bool prefersWindow) {
                 if (newUrl.isEmpty())
@@ -1642,6 +1649,14 @@ void ShellController::applyBounds()
     }
 }
 
+void ShellController::updateContentEdgeHover(bool nearLeft)
+{
+    if (m_contentEdgeHover == nearLeft)
+        return;
+    m_contentEdgeHover = nearLeft;
+    emit contentEdgeHoverChanged();
+}
+
 void ShellController::applyWindowRegion()
 {
     if (!m_window)
@@ -1725,6 +1740,7 @@ void ShellController::syncActive(bool all)
 
 void ShellController::activateTab(Tab &tab)
 {
+    updateContentEdgeHover(false);
     if (tab.internal.isEmpty() && !tab.url.isEmpty() && tab.url != QLatin1String("about:blank")) {
         if (!tab.engine) {
             WebView2Engine *engine = ensureEngine(tab);
@@ -1988,6 +2004,7 @@ void ShellController::openUrl(const QString &url)
         openInternal(page);
         return;
     }
+    updateContentEdgeHover(false);
     t->internal.clear();
     t->errorTitle.clear();
     t->errorDetail.clear();
@@ -2026,6 +2043,7 @@ void ShellController::openInternal(const QString &page)
     Tab *t = activeTab();
     if (!t)
         return;
+    updateContentEdgeHover(false);
     t->internal = p;
     t->errorCrashed = false;
     t->url = p == QLatin1String("newtab") ? QString() : tb::internalUrlForPage(p);
@@ -3693,6 +3711,8 @@ QVariantList ShellController::topSites() const
         const QString scheme = u.scheme().toLower();
         if (host.isEmpty()
             || (scheme != QLatin1String("http") && scheme != QLatin1String("https")))
+            continue;
+        if (tb::isSearchEngineDomain(host))
             continue;
         const QString domain = tb::parentSiteDomain(host);
         if (domain.isEmpty())

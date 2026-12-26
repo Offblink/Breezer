@@ -31,15 +31,27 @@ WindowShell {
     readonly property int tabStripHeight: 40
     readonly property int toolbarHeight: 44
     readonly property int findBarHeight: 40
-    readonly property int bookmarkBarHeight: 32
-    // Bookmark bar no longer occupies layout height by default: it reveals
-    // when the pointer approaches the bottom edge of the chrome / top of the
-    // content area and collapses shortly after leaving.
+    // Left bookmarks rail: occupies no layout space; it slides out when the
+    // pointer approaches the left edge of the window (either the QML frame
+    // strip around the WebView2 child HWND, or the page's left-edge probe
+    // reported through ShellController::contentEdgeHover) and collapses after
+    // the pointer leaves.
     property bool bookmarksBarRevealed: false
     readonly property bool barAvailable: showChrome && browser && browser.bookmarksBarVisible
     readonly property bool barVisible: barAvailable && bookmarksBarRevealed
+    readonly property int barY: showChrome ? chromeHeight : 0
+    readonly property bool edgeHover: browser ? browser.contentEdgeHover : false
     onBarAvailableChanged: if (!barAvailable) bookmarksBarRevealed = false
     onActiveChanged: if (!active) bookmarksBarRevealed = false
+    onEdgeHoverChanged: {
+        if (edgeHover) {
+            bookmarksBarRevealed = true
+            hideBarTimer.stop()
+        } else if (barVisible && !barTriggerHover.hovered && !barHover.hovered
+                   && !folderMenu.visible) {
+            hideBarTimer.restart()
+        }
+    }
     // Grips live in the 6px chrome-coloured frame around the WebView2 child
     // HWND (which is above QML); maximized/snapped/fullscreen windows drop it.
     readonly property int frameInset: (win.squareCorners || win.fullScreenMode) ? 0 : 6
@@ -98,6 +110,7 @@ WindowShell {
                 mainMenu.close()
             if (folderMenu.visible)
                 folderMenu.close()
+            bookmarksBarRevealed = false
         }
         if (browser && browser.contextMenuVisible)
             browser.closeContextMenu()
@@ -968,53 +981,58 @@ WindowShell {
             }
         }
 
-        // Hover strip at the bottom edge of the chrome: approaching the top of
-        // the content area reveals the bookmarks bar; leaving collapses it
-        // after a short delay. HoverHandler is passive so clicks still reach
-        // the toolbar buttons underneath.
-        Item {
-            id: barRevealTrigger
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 14
-            enabled: win.barAvailable
-            z: 700
+    }
 
-            HoverHandler {
-                id: barTriggerHover
-                onHoveredChanged: {
-                    if (hovered) {
-                        win.bookmarksBarRevealed = true
-                        hideBarTimer.stop()
-                    } else if (win.barVisible) {
-                        hideBarTimer.restart()
-                    }
+    // ---- left bookmarks rail (hover-revealed tool window) ------------------
+    // Hover strip over the QML frame inset along the left edge. Over the
+    // WebView2 child HWND the injected page probe reports the same proximity
+    // through ShellController::contentEdgeHover (maximized windows have no
+    // frame inset, so that bridge is what makes the rail reachable there).
+    Item {
+        id: barRevealTrigger
+        x: 0
+        y: win.barY
+        width: 8
+        height: Math.max(0, win.height - win.barY - win.frameInset)
+        enabled: win.barAvailable
+        // Above the WindowShell resize grips (z 850): HoverHandler is passive
+        // so edge resizing underneath keeps receiving the press/drag.
+        z: 900
+
+        HoverHandler {
+            id: barTriggerHover
+            onHoveredChanged: {
+                if (hovered) {
+                    win.bookmarksBarRevealed = true
+                    hideBarTimer.stop()
+                } else if (win.barVisible) {
+                    hideBarTimer.restart()
                 }
             }
         }
-        Timer {
-            id: hideBarTimer
-            interval: 380
-            repeat: false
-            onTriggered: {
-                if (!barTriggerHover.hovered && !barHover.hovered && !folderMenu.visible)
-                    win.bookmarksBarRevealed = false
-            }
+    }
+    Timer {
+        id: hideBarTimer
+        interval: 380
+        repeat: false
+        onTriggered: {
+            if (!barTriggerHover.hovered && !barHover.hovered && !win.edgeHover
+                    && !folderMenu.visible)
+                win.bookmarksBarRevealed = false
         }
     }
 
-    // ---- bookmarks bar (floating tool window above the WebView2 content) ----
     Window {
         id: bookmarkBarWindow
         objectName: "bookmarkBar"
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint
         transientParent: win
         color: "transparent"
-        width: Math.max(0, win.width - win.frameInset * 2)
-        height: win.bookmarkBarHeight
+        width: 220
+        height: Math.max(44, Math.min(Math.max(80, win.height - win.barY - win.frameInset - 20),
+                                      barCol.implicitHeight + 12))
         x: Math.round(win.x + win.frameInset)
-        y: Math.round(win.y + (win.showChrome ? win.chromeHeight : 0))
+        y: Math.round(win.y + win.barY + 6)
         visible: win.barVisible && win.showChrome
                  && win.visibility !== Window.Minimized
         onVisibleChanged: if (visible) barPop.start()
@@ -1023,14 +1041,17 @@ WindowShell {
             target: barCard
             reduced: win.reduced
             duration: 160
-            fromScale: 0.98
+            fromScale: 0.96
         }
 
         Rectangle {
             id: barCard
             anchors.fill: parent
-            radius: win.squareCorners ? 0 : 2
-            color: Expressive.surfaceContainer
+            radius: Expressive.shapeLg
+            color: Expressive.surfaceContainerHigh
+            border.width: 1
+            border.color: Expressive.glassBorder
+            clip: true
 
             HoverHandler {
                 id: barHover
@@ -1044,34 +1065,34 @@ WindowShell {
                 }
             }
 
-            MouseArea {
+            Flickable {
+                id: barFlick
                 anchors.fill: parent
-                acceptedButtons: Qt.AllButtons
-                onPressed: win.blurChromeInputs()
-            }
-
-            Row {
-                anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
-                spacing: 2
+                anchors.margins: 5
+                contentWidth: width
+                contentHeight: barCol.implicitHeight
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
                 clip: true
 
-                Repeater {
-                    model: browser ? browser.bookmarksBar : []
-                    delegate: Rectangle {
-                        id: barItem
-                        height: 28
-                        width: barContent.implicitWidth + 16
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: Expressive.shapeSm
-                        color: barMouse.containsMouse ? Expressive.hover : "transparent"
+                Column {
+                    id: barCol
+                    width: barFlick.width
+                    spacing: 2
 
-                        Row {
-                            id: barContent
-                            anchors.centerIn: parent
-                            spacing: 6
+                    Repeater {
+                        model: browser ? browser.bookmarksBar : []
+                        delegate: Rectangle {
+                            id: barItem
+                            width: barCol.width
+                            height: 32
+                            radius: Expressive.shapeMd
+                            color: barMouse.containsMouse ? Expressive.hover : "transparent"
+
                             Text {
+                                id: barIcon
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: modelData.type === "folder" ? "\uE8B7" : "\uE7C3"
                                 color: Expressive.contentVariant
@@ -1079,47 +1100,43 @@ WindowShell {
                                 font.pixelSize: 14
                             }
                             Text {
+                                anchors.left: barIcon.right
+                                anchors.leftMargin: 8
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: modelData.title
                                 color: Expressive.content
                                 font.family: Expressive.fontFamily
-                                font.pixelSize: 12
+                                font.pixelSize: 13
                                 elide: Text.ElideRight
                             }
-                        }
-                        MouseArea {
-                            id: barMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: {
-                                win.blurChromeInputs(false)
-                                if (modelData.type === "folder") {
-                                    if (folderMenu.visible && folderMenu.folderId === modelData.id) {
-                                        folderMenu.visible = false
-                                        return
+                            MouseArea {
+                                id: barMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: {
+                                    win.blurChromeInputs(false)
+                                    if (modelData.type === "folder") {
+                                        if (folderMenu.visible && folderMenu.folderId === modelData.id) {
+                                            folderMenu.visible = false
+                                            return
+                                        }
+                                        if (Date.now() - folderMenu.lastClosedAt < 300
+                                                && folderMenu.folderId === modelData.id) {
+                                            folderMenu.lastClosedAt = 0
+                                            return
+                                        }
+                                        var p = barItem.mapToGlobal(barItem.width + 6, 0)
+                                        folderMenu.openFor(modelData.id, p.x, p.y)
+                                    } else {
+                                        browser.newTab(modelData.url)
                                     }
-                                    if (Date.now() - folderMenu.lastClosedAt < 300
-                                            && folderMenu.folderId === modelData.id) {
-                                        folderMenu.lastClosedAt = 0
-                                        return
-                                    }
-                                    var p = barItem.mapToGlobal(0, barItem.height + 2)
-                                    folderMenu.openFor(modelData.id, p.x, p.y)
-                                } else {
-                                    browser.newTab(modelData.url)
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: 1
-                color: Expressive.outlineVariant
             }
         }
     }
@@ -1292,6 +1309,8 @@ WindowShell {
                 id: popupList
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
                 anchors.top: parent.top
                 anchors.topMargin: 6
                 height: Math.min(contentHeight, 420)
@@ -1303,6 +1322,7 @@ WindowShell {
                 delegate: Rectangle {
                     width: popupList.width
                     height: 40
+                    radius: Expressive.shapeMd
                     color: index === omniboxPopup.selected
                         ? Expressive.primaryContainer
                         : (rowMouse.containsMouse ? Expressive.hover : "transparent")
@@ -1368,7 +1388,11 @@ WindowShell {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: 34
+                anchors.leftMargin: 1
+                anchors.rightMargin: 1
+                anchors.bottomMargin: 1
+                height: 33
+                radius: Expressive.shapeLg - 1
                 color: Expressive.surfaceContainer
 
                 Rectangle {
@@ -1636,6 +1660,11 @@ WindowShell {
             } else {
                 lastClosedAt = Date.now()
                 columns = []
+                // Closing the folder popup no longer counts as "hovering";
+                // let the left rail collapse if the pointer is elsewhere.
+                if (win.barVisible && !barHover.hovered && !barTriggerHover.hovered
+                        && !win.edgeHover)
+                    hideBarTimer.restart()
             }
         }
         PopFade {
@@ -1683,6 +1712,7 @@ WindowShell {
                 openColumn(colIndex, item.id)
             } else {
                 visible = false
+                win.bookmarksBarRevealed = false
                 if (item.url)
                     browser.newTab(item.url)
             }

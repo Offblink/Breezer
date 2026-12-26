@@ -274,6 +274,27 @@ QString parentSiteDomain(const QString &host)
     return parts.mid(parts.size() - 2).join(QLatin1Char('.'));
 }
 
+bool isSearchEngineDomain(const QString &host)
+{
+    QString h = host.trimmed().toLower();
+    while (h.endsWith(QLatin1Char('.')))
+        h.chop(1);
+    if (h.isEmpty())
+        return false;
+    const auto under = [&h](const QString &domain) {
+        return h == domain || h.endsWith(QLatin1Char('.') + domain);
+    };
+    if (under(QStringLiteral("bing.com")) || under(QStringLiteral("baidu.com"))
+        || under(QStringLiteral("duckduckgo.com")))
+        return true;
+    // Google serves region-specific domains (google.com.hk, google.co.jp,
+    // google.de, google.com.br, ...); match google.<tld> / google.co.<cc> /
+    // google.com.<cc> only, never lookalikes such as google.evil.com.
+    static const QRegularExpression googleRe(
+        QStringLiteral("(^|\\.)google\\.(com\\.[a-z]{2}|co\\.[a-z]{2}|[a-z]{2,3})$"));
+    return googleRe.match(h).hasMatch();
+}
+
 QString siteDisplayName(const QString &siteDomain)
 {
     const QString d = siteDomain.trimmed().toLower();

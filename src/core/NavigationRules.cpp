@@ -199,4 +199,12 @@ bool isSafeExternalUrl(const QString &url)
     return !blocked.contains(s);
 }
 
+bool isIgnorablePopupUrl(const QString &url)
+{
+    const QString s = url.trimmed().toLower();
+    if (s.isEmpty() || s == QLatin1String("about:blank"))
+        return true;
+    return s.startsWith(QLatin1String("javascript:"));
+}
+
 } // namespace tb

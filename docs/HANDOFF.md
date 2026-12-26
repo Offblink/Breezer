@@ -795,3 +795,50 @@ docs/shots: m8-topsites-single-row.png m8-bookmark-bar-overlay.png m8-context-im
 ### 16.6 本轮之外注意
 
 - 用户对本轮 L1/L2：不 revert，保留现状；后续需求优先级以 §16.1（新标签页 L3）、§16.2（弹窗方角）、§16.3（排除搜索引擎）、§16.4（左侧收藏夹栏）、§16.5（B 站稍后再看）为准。
+
+---
+
+## 17. 2026-12-26 第五轮：§16 全部完成并验证
+
+### 17.1 范围与结论
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| §16.1 新标签页 L3 搜索建议 | ✅ | `qml/NewTabPage.qml` 搜索框接入同一 `SuggestProvider` 通道：输入 150ms 防抖 → `browser.omniboxSuggestions(text)` 本地行 + `requestOmniboxSuggestions(text)` 远程行（`omniboxSuggestionsUpdated` 按 query+输入文本校验后追加，上限 11）；建议面板独立浮层（圆角 `shapeLg`、PopFade、行 `shapeMd`）；↑↓/Enter/Tab/Esc/点击，选择走 `browser.openSuggestion`（记录搜索历史）。开关关闭时零请求。 |
+| §16.2 弹窗方角 | ✅ | 根因：`omniCard` 圆角 16 无圆角裁剪，满宽 ListView 首行选中底色与底部 footer 矩形以方角盖住卡片圆角弧线。修法：ListView 左右/上 margin 6 + 行 `radius: shapeMd`；footer 内缩 1px、高 33、`radius: shapeLg - 1`。像素级验证：弹窗四角对角线前 7px 均为页面背景，第 7-9px 依次是边框/卡片色（与圆角一致），无方角漏出。 |
+| §16.3 常用站点排除搜索引擎 | ✅ | `Omnibox::isSearchEngineDomain(host)`（bing.com/baidu.com/duckduckgo.com 及其子域；`google.*` 仅 `google.com.<cc>` / `google.co.<cc>` / `google.<tld>`，拒绝 `google.evil.com`/`mybing.com`）；`ShellController::topSites()` 跳过这些 host，不删历史。 |
+| §16.4 左侧收藏夹栏 | ✅ | `bookmarkBarWindow` 改为左侧独立浮层 Tool 窗（宽 220、左缘 `frameInset`、顶部 `chromeHeight + 6`、竖向 Flickable 列表）；左缘热区 `barRevealTrigger` 放 z 900（高于 WindowShell resize grip 850，HoverHandler 被动不抢拖动）；WebView2 覆盖内容区时由注入 DOM 探针 `mousemove clientX<=10` → `window.chrome.webview.postMessage({type:'edgeHover',near})` → `WebMessageReceived` → `contentLeftEdgeHoverChanged` → `ShellController::contentEdgeHover`（新 Q_PROPERTY）触发（最大化 frameInset=0 时依然可触发）；移开 380ms 收起，folderMenu 关闭时若指针不在栏上重新起计时；点击页面/工具栏（`blurChromeInputs`）或从文件夹菜单打开书签时自动收起（解决 popup 抓鼠标导致 `barHover` 停留旧的 true）；文件夹弹层改为在条目右侧打开；设置页文案改为「显示收藏夹栏」。 |
+| §16.5 B 站稍后再看空跳转 | ✅ | 根因（借用用户登录态 + 复制 `%APPDATA%\Breezer\WebView2` 到 scratch 复现）：B 站首页卡片「添加至稍后再看」成功（API code=0）后触发 `WatchlaterPip`（`!HAVE_USED_WL_PIP` 时调用 `d.open()`）→ `documentPictureInPicture.requestWindow()`；WebView2 把 Document PiP 请求报成 `NewWindowRequested(uri="about:blank", userInitiated=1)` → Breezer 开了空白新标签。修法：`WebView2Engine` 的 `NewWindowRequested` 对 `tb::isIgnorablePopupUrl(url)`（空/`about:blank`/`javascript:`）直接 `put_Handled(TRUE)` 且不发 `newWindowRequested`。实测：点击后 URL 仍在哔哩哔哩首页、toview/add code=0，不再出现空白标签。 |
+
+### 17.2 新增 / 改动文件
+
+```
+改动: src/core/Omnibox.{h,cpp}            isSearchEngineDomain
+改动: src/core/NavigationRules.{h,cpp}    isIgnorablePopupUrl
+改动: src/engine/BrowserEngine.h          contentLeftEdgeHoverChanged 信号
+改动: src/engine/WebView2Engine.cpp       空白 popup 忽略；DOM 探针 postMessage 左缘 hover；WebMessageReceived 解析
+改动: src/shell/ShellController.{h,cpp}   contentEdgeHover 属性/更新、topSites 排除搜索域、标签切换/导航时复位
+改动: qml/BrowserWindow.qml               omnibox 弹窗圆角修复；左侧收藏夹栏 + 热区 + 悬停收起；folderMenu 关闭重起计时
+改动: qml/NewTabPage.qml                  新标签页搜索 L3 建议（本地+远程、键盘/点击）
+改动: qml/SettingsPage.qml                「显示收藏夹栏」文案
+改动: docs/UIUX.md §4.4                   更新为左侧收藏夹栏
+改动: tests/test_core.cpp                 +filtersSearchEngineDomains、ignoresBlankPopupUrls（50 tests）
+docs/shots: m9-newtab-suggest.png m9-omnibox-popup.png m9-bookmark-rail.png m9-bookmark-rail-folder.png m9-maximized-rail.png
+```
+
+### 17.3 验证（2026-12-26）
+
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8` 通过。
+- 单测：`BreezerTests.exe -platform offscreen` → **50 passed, 0 failed**（+2）。
+- §16.1 真机（隔离配置 + 复制用户 WebView2 配置 + 本地假 suggest 服务器 `--suggest-base`，150% DPI）：点击新标签搜索框输入 `hello` → 本地 `hello 搜索` 行 + 3 条「百度 建议」远程行；`↓` 选中「hello 建议一」，Enter → 导航到 `www.baidu.com/s?wd=hello%20建议一`；服务器日志记录 `/sugrec?prod=pc&wd=hello`。
+- §16.2 像素核验：`B-omnibox.png` 弹窗（640×200 逻辑）四角对角线均为「背景 7px → 边框 → 卡片色」，首行选中态圆角内缩不再盖角。
+- §16.4 真机：非最大化悬停窗口左缘 → 左侧浮层（娱乐/学习/平时）出现、移入保持、点文件夹右侧弹出三书签列、移开后收起；最大化 B 站页面（frameInset=0）悬停屏幕左缘 → JS 探针桥接触发左侧浮层出现、移开后消失。`qml-*.err` 无 QML 报错。
+- §16.5 真机（复制用户登录态）：首页 watch-later 点击前后 top URL 保持 `https://www.bilibili.com/`，API `toview/add` code=0；测试中添加的 2 条视频已通过 `toview/del` 从用户稍后再看移除（复检列表已不在）。
+- §16.3 真机：新标签页常用站点显示 B站/知乎/Gitee/GitHub/DeepSeek，搜索引擎域名不再出现（复制的真实历史里含 baidu/bing）。
+
+### 17.4 注意 / 遗留
+
+- 新标签页 L3 的本地行复用 `omniboxSuggestions`（含搜索/关键词/标签/书签/历史/搜索历史），远程行追加在尾部；空输入不弹面板。
+- 左缘 hover 桥只上报 `clientX <= 10` CSS px；若页面缩放到 >100% 触发带略变窄（逻辑像素统一），可接受。
+- `bookmarksBar()` 仍只返回根文件夹 + `folder_id=0` 书签；左侧栏点击文件夹走既有 `folderMenu`（多列树），位置在条目右侧。
+- 验证用复制的 WebView2 配置目录位于 `C:/tmp/scratch/breezer-m9/wv-user`（收尾已清理）；用户真实配置未改。
