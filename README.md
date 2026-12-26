@@ -58,6 +58,13 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1
 - 视觉与交互：[docs/UIUX.md](docs/UIUX.md)
 - 里程碑实现与验证记录：[docs/HANDOFF.md](docs/HANDOFF.md)
 
+## 参考项目
+
+| 项目 | 用途 |
+|---|---|
+| [Block](https://github.com/Offblink/Block) | 本地 HTTP/HTTPS 代理与网站屏蔽工具：路由 `block` 动作、屏蔽提示页与代理解析的参考；Breezer 只做浏览器内路由，不迁移系统级代理 |
+| [Flower](https://github.com/Offblink/Flower) | 多流分段续传下载器：`probe` / `landing` / `engine` 语义、`.part` 条子与断点续传；Breezer 下载引擎为其 C++ 移植 |
+
 ## 许可
 
 [MIT](LICENSE)
