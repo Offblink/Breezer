@@ -30,6 +30,8 @@ set(APP_SOURCES
     src/core/Crypto.cpp
     src/core/EdgeImport.h
     src/core/EdgeImport.cpp
+    src/core/FileAccept.h
+    src/core/FileAccept.cpp
     src/core/DefaultBrowser.h
     src/core/DefaultBrowser.cpp
     src/core/route/RouteProbeHelpers.h
@@ -127,6 +129,7 @@ if(BUILD_TESTING)
         src/core/BrowserStore.h src/core/BrowserStore.cpp
         src/core/Crypto.h src/core/Crypto.cpp
         src/core/EdgeImport.h src/core/EdgeImport.cpp
+        src/core/FileAccept.h src/core/FileAccept.cpp
         src/core/DefaultBrowser.h src/core/DefaultBrowser.cpp
         src/core/route/RouteProbeHelpers.h src/core/route/RouteProbeHelpers.cpp
         src/core/route/RouteRules.h src/core/route/RouteRules.cpp

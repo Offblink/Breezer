@@ -485,10 +485,15 @@ public:
     Q_INVOKABLE void pickPathAsync(bool directory, const QString &initial);
     Q_INVOKABLE void pickerConfirm(const QString &path);
     Q_INVOKABLE void pickerCancel();
-    void onTenderPickerFinished(const QString &result, const QString &path,
+    void onTenderPickerFinished(const QString &result, const QStringList &paths,
                                 const QString &error);
     void acceptPickerPath(const QString &path);
     void showFallbackSaveDialog();
+    void onFileInputRequested(int tabId, WebView2Engine *engine, const QString &inputId,
+                              bool multiple, const QString &accept);
+    void processNextWebFileRequest();
+    void cancelPendingWebFile();
+    void deliverWebFiles(const QStringList &paths);
     Q_INVOKABLE QString localFilePath(const QString &url) const;
     // ---- geometry ----
     Q_INVOKABLE void updateContentGeometry(qreal x, qreal y, qreal w, qreal h);
@@ -581,6 +586,12 @@ private:
         QString url;
         QString scheme;
     };
+    struct PendingWebFileRequest {
+        QPointer<WebView2Engine> engine;
+        QString inputId;
+        bool multiple = false;
+        QString accept;
+    };
 
     Tab *activeTab();
     const Tab *activeTab() const;
@@ -623,7 +634,7 @@ private:
     void openPicker(const QString &mode, const QString &title, const QString &filter,
                     const QString &initialDir, const QString &initialName,
                     const QString &initialExt, const QString &purpose,
-                    const QString &url = QString());
+                    const QString &url = QString(), bool multi = false);
     void importPasswordsPath(const QString &path);
     void importCookiesPath(const QString &path);
     void setErrorForTab(Tab &tab, int status);
@@ -759,6 +770,9 @@ private:
     QString m_pickerPurpose;
     TenderPickerClient *m_tenderPicker = nullptr;
     bool m_pickerPending = false;
+    bool m_pickerMulti = false;
+    QVector<PendingWebFileRequest> m_webFileQueue;
+    PendingWebFileRequest m_pendingWebFile;
 
     // Routing / proxy (M3)
     bool m_routingEnabled = true;

@@ -5,6 +5,7 @@
 #include "core/Crypto.h"
 #include "core/DefaultBrowser.h"
 #include "core/EdgeImport.h"
+#include "core/FileAccept.h"
 #include "core/NavigationRules.h"
 #include "core/download/DownloadManager.h"
 #include "core/Omnibox.h"
@@ -1277,6 +1278,12 @@ void ShellController::shutdown()
         if (m_tenderPicker)
             m_tenderPicker->cancel();
     }
+    cancelPendingWebFile();
+    for (const PendingWebFileRequest &req : m_webFileQueue) {
+        if (req.engine && !req.inputId.isEmpty())
+            req.engine->cancelFileInput(req.inputId);
+    }
+    m_webFileQueue.clear();
     if (m_dropTarget) {
         if (m_window)
             RevokeDragDrop(reinterpret_cast<HWND>(m_window->winId()));
@@ -1517,6 +1524,11 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                 if (!t || t != activeTab())
                     return;
                 updateContentEdgeHover(nearLeft);
+            });
+    connect(engine, &BrowserEngine::fileInputRequested, this,
+            [this, tabId, engine](const QString &inputId, bool multiple,
+                                  const QString &accept) {
+                onFileInputRequested(tabId, engine, inputId, multiple, accept);
             });
     connect(engine, &BrowserEngine::newWindowRequested, this,
             [this](const QString &newUrl, bool userInitiated, bool prefersWindow) {
@@ -2900,17 +2912,23 @@ void ShellController::dropLinks(const QStringList &urls, int screenX, int screen
 void ShellController::openPicker(const QString &mode, const QString &title,
                                  const QString &filter, const QString &initialDir,
                                  const QString &initialName, const QString &initialExt,
-                                 const QString &purpose, const QString &url)
+                                 const QString &purpose, const QString &url, bool multi)
 {
     if (m_pickerPending) {
+        const QString previousPurpose = m_pickerPurpose;
         m_pickerPending = false;
         if (m_tenderPicker)
             m_tenderPicker->cancel();
+        if (previousPurpose == QLatin1String("webFile")) {
+            cancelPendingWebFile();
+            QTimer::singleShot(0, this, [this]() { processNextWebFileRequest(); });
+        }
     }
     m_saveDialogMode = mode;
     m_saveDialogTitle = title;
     m_saveDialogFilter = filter;
     m_pickerPurpose = purpose;
+    m_pickerMulti = multi && mode == QLatin1String("open");
     m_saveDialogUrl = url;
     m_saveDialogName = initialName;
     m_saveDialogExt = initialExt;
@@ -2943,6 +2961,7 @@ void ShellController::openPicker(const QString &mode, const QString &title,
     req.title = m_saveDialogTitle;
     req.startDir = m_saveDialogDir;
     req.requester = QStringLiteral("breezer");
+    req.multi = m_pickerMulti;
     if (m_saveDialogMode == QLatin1String("save")) {
         QString ext = m_saveDialogExt.trimmed().toLower();
         while (ext.startsWith(QLatin1Char('.')))
@@ -2975,29 +2994,38 @@ void ShellController::showFallbackSaveDialog()
     m_pickerPending = false;
     if (m_saveDialogVisible)
         return;
+    if (m_pickerPurpose == QLatin1String("webFile") && m_pickerMulti)
+        showStatus(QStringLiteral("Tender 选择器不可用，本地选择器仅支持单选"));
     m_saveDialogVisible = true;
     emit saveDialogChanged();
 }
 
-void ShellController::onTenderPickerFinished(const QString &result, const QString &path,
+void ShellController::onTenderPickerFinished(const QString &result, const QStringList &paths,
                                              const QString &error)
 {
     Q_UNUSED(error);
     if (!m_pickerPending)
         return;
     const QString mode = m_saveDialogMode;
+    const QString purpose = m_pickerPurpose;
     if (result == QLatin1String("cancelled")) {
         m_pickerPending = false;
         m_saveDialogVisible = false;
         m_pickerPurpose.clear();
         m_saveDialogUrl.clear();
+        m_pickerMulti = false;
         emit saveDialogChanged();
+        if (purpose == QLatin1String("webFile")) {
+            cancelPendingWebFile();
+            QTimer::singleShot(0, this, [this]() { processNextWebFileRequest(); });
+        }
         return;
     }
-    if (result == QLatin1String("ok") && !path.isEmpty()) {
+    if (result == QLatin1String("ok") && !paths.isEmpty()) {
         m_pickerPending = false;
         if (mode == QLatin1String("save")) {
-            const QFileInfo fi(path);
+            m_pickerMulti = false;
+            const QFileInfo fi(paths.first());
             const QString full = fi.fileName();
             const int dot = full.lastIndexOf(QLatin1Char('.'));
             const QString base = dot > 0 ? full.left(dot) : full;
@@ -3006,12 +3034,124 @@ void ShellController::onTenderPickerFinished(const QString &result, const QStrin
             m_pickerPurpose.clear();
             return;
         }
-        acceptPickerPath(path);
+        if (purpose == QLatin1String("webFile")) {
+            m_saveDialogVisible = false;
+            m_pickerMulti = false;
+            m_pickerPurpose.clear();
+            emit saveDialogChanged();
+            deliverWebFiles(paths);
+            QTimer::singleShot(0, this, [this]() { processNextWebFileRequest(); });
+            return;
+        }
+        acceptPickerPath(paths.value(0));
         return;
     }
     // error / busy / locked / unavailable: keep Breezer usable with the
-    // temporary local dialog.
+    // temporary local dialog (webFile requests degrade to single-select).
     showFallbackSaveDialog();
+}
+
+void ShellController::onFileInputRequested(int tabId, WebView2Engine *engine,
+                                           const QString &inputId, bool multiple,
+                                           const QString &accept)
+{
+    Tab *t = tabById(tabId);
+    if (!t || t != activeTab() || !engine || inputId.isEmpty())
+        return;
+    if (m_webFileQueue.size() >= 8) {
+        engine->cancelFileInput(inputId);
+        showStatus(QStringLiteral("文件选择请求过多"));
+        return;
+    }
+    PendingWebFileRequest req;
+    req.engine = engine;
+    req.inputId = inputId;
+    req.multiple = multiple;
+    req.accept = accept.left(500);
+    m_webFileQueue.append(req);
+    processNextWebFileRequest();
+}
+
+void ShellController::processNextWebFileRequest()
+{
+    while (!m_webFileQueue.isEmpty()) {
+        if (m_pickerPending || m_saveDialogVisible)
+            return;
+        PendingWebFileRequest req = m_webFileQueue.takeFirst();
+        if (!req.engine)
+            continue;
+        m_pendingWebFile = req;
+        const QString filter = tb::acceptToFilter(req.accept);
+        const QString title = req.multiple ? QStringLiteral("选择文件（可多选）")
+                                           : QStringLiteral("选择文件");
+        openPicker(QStringLiteral("open"), title, filter, QString(), QString(), QString(),
+                   QStringLiteral("webFile"), QString(), req.multiple);
+        return;
+    }
+}
+
+void ShellController::cancelPendingWebFile()
+{
+    if (m_pendingWebFile.engine && !m_pendingWebFile.inputId.isEmpty())
+        m_pendingWebFile.engine->cancelFileInput(m_pendingWebFile.inputId);
+    m_pendingWebFile = PendingWebFileRequest();
+}
+
+void ShellController::deliverWebFiles(const QStringList &paths)
+{
+    const PendingWebFileRequest req = m_pendingWebFile;
+    m_pendingWebFile = PendingWebFileRequest();
+    if (!req.engine || req.inputId.isEmpty())
+        return;
+    QStringList selected = paths;
+    if (!req.multiple && selected.size() > 1)
+        selected = selected.mid(0, 1);
+    if (selected.isEmpty()) {
+        req.engine->cancelFileInput(req.inputId);
+        return;
+    }
+    constexpr int kMaxFiles = 20;
+    constexpr qint64 kMaxFileBytes = 64LL * 1024 * 1024;
+    constexpr qint64 kMaxTotalBytes = 128LL * 1024 * 1024;
+    auto fail = [&req, this](const QString &message) {
+        showStatus(message);
+        req.engine->cancelFileInput(req.inputId);
+    };
+    if (selected.size() > kMaxFiles) {
+        fail(QStringLiteral("文件数量超过上限（最多 20 个），已取消上传"));
+        return;
+    }
+    QJsonArray files;
+    qint64 total = 0;
+    for (const QString &raw : selected) {
+        const QFileInfo fi(raw);
+        if (!fi.exists() || !fi.isFile()) {
+            fail(QStringLiteral("所选文件不可用，已取消上传"));
+            return;
+        }
+        if (fi.size() > kMaxFileBytes || total + fi.size() > kMaxTotalBytes) {
+            fail(QStringLiteral("文件过大，已取消上传"));
+            return;
+        }
+        QFile f(fi.absoluteFilePath());
+        if (!f.open(QIODevice::ReadOnly)) {
+            fail(QStringLiteral("无法读取所选文件，已取消上传"));
+            return;
+        }
+        const QByteArray data = f.readAll();
+        f.close();
+        total += data.size();
+        if (total > kMaxTotalBytes) {
+            fail(QStringLiteral("文件过大，已取消上传"));
+            return;
+        }
+        QJsonObject entry;
+        entry.insert(QStringLiteral("name"), fi.fileName());
+        entry.insert(QStringLiteral("mime"), tb::mimeForFileName(fi.fileName()));
+        entry.insert(QStringLiteral("b64"), QString::fromLatin1(data.toBase64()));
+        files.append(entry);
+    }
+    req.engine->deliverFiles(req.inputId, files);
 }
 
 void ShellController::openImageSaveDialog()
@@ -3047,13 +3187,20 @@ void ShellController::openImageSaveDialog()
 void ShellController::closeSaveDialog()
 {
     const bool hadPending = m_pickerPending;
+    const QString purpose = m_pickerPurpose;
     m_pickerPending = false;
+    m_pickerMulti = false;
     if (hadPending && m_tenderPicker)
         m_tenderPicker->cancel();
     if (!m_saveDialogVisible && !hadPending)
         return;
     m_saveDialogVisible = false;
     emit saveDialogChanged();
+    if (purpose == QLatin1String("webFile")) {
+        m_pickerPurpose.clear();
+        cancelPendingWebFile();
+        QTimer::singleShot(0, this, [this]() { processNextWebFileRequest(); });
+    }
 }
 
 void ShellController::saveDialogSetDir(const QString &dir)
@@ -5270,9 +5417,16 @@ void ShellController::acceptPickerPath(const QString &path)
     }
     m_saveDialogVisible = false;
     m_pickerPending = false;
+    m_pickerMulti = false;
     emit saveDialogChanged();
     if (mode == QLatin1String("save"))
         return;
+    if (purpose == QLatin1String("webFile")) {
+        m_pickerPurpose.clear();
+        deliverWebFiles(QStringList{filePath});
+        QTimer::singleShot(0, this, [this]() { processNextWebFileRequest(); });
+        return;
+    }
     if (purpose == QLatin1String("importPasswords"))
         importPasswordsPath(filePath);
     else if (purpose == QLatin1String("importCookies"))

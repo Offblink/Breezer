@@ -44,10 +44,11 @@ public:
 
 signals:
     /// result: ok | cancelled | busy | locked | error | unavailable
-    void finished(const QString &result, const QString &path, const QString &error);
+    /// paths: one entry for single-select, 1..N for multi-select open requests.
+    void finished(const QString &result, const QStringList &paths, const QString &error);
 
 private:
-    void finishOnce(const QString &result, const QString &path, const QString &error);
+    void finishOnce(const QString &result, const QStringList &paths, const QString &error);
     void cleanupSocket();
 
     QLocalSocket *m_socket = nullptr;

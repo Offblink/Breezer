@@ -23,6 +23,7 @@
 #include <QList>
 #include <QMetaObject>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QThreadPool>
 #include <QTimer>
@@ -154,6 +155,69 @@ const wchar_t *kContextMenuDomProbe = LR"JS(
   window.addEventListener('blur', function () { postEdge(false); });
   window.addEventListener('mousedown', function (e) { trackPointer(e); if (e.button === 2) record(e); }, true);
   window.addEventListener('contextmenu', record, true);
+
+  // <input type=file>: intercept the click (including input.click() from a
+  // user-gesture handler and <label for>/nested label clicks) and ask the
+  // host to show Tender's picker. The selected files are delivered back via
+  // __breezerDeliverFiles() as File objects on a DataTransfer.
+  window.__breezerFileInputs = {};
+  function fileInputFromTarget(t) {
+    if (!t || t.nodeType !== 1) return null;
+    if (t.tagName === 'INPUT' && (t.type || '').toLowerCase() === 'file') return t;
+    var label = t.closest ? t.closest('label') : null;
+    if (label) {
+      var ctl = label.control || (label.getAttribute('for')
+        ? document.getElementById(label.getAttribute('for'))
+        : label.querySelector('input[type=file]'));
+      if (ctl && ctl.tagName === 'INPUT' && (ctl.type || '').toLowerCase() === 'file')
+        return ctl;
+    }
+    return null;
+  }
+  window.addEventListener('click', function (e) {
+    try {
+      if (!e) return;
+      var input = fileInputFromTarget(e.target);
+      if (!input) return;
+      if (input.hasAttribute('webkitdirectory')) return;
+      var ua = navigator.userActivation;
+      if (ua && !ua.isActive) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      var id = 'bf' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+      window.__breezerFileInputs[id] = input;
+      var accept = input.getAttribute('accept') || '';
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage)
+        window.chrome.webview.postMessage(JSON.stringify({
+          type: 'filePickerRequest', id: id, multiple: !!input.multiple, accept: accept
+        }));
+    } catch (err) {}
+  }, true);
+  window.__breezerDeliverFiles = function (id, files) {
+    var input = window.__breezerFileInputs[id];
+    if (!input) return 'no-input';
+    try {
+      var list = [];
+      for (var i = 0; i < (files ? files.length : 0); ++i) {
+        var f = files[i] || {};
+        var bin = atob(f.b64 || '');
+        var bytes = new Uint8Array(bin.length);
+        for (var j = 0; j < bin.length; ++j) bytes[j] = bin.charCodeAt(j);
+        list.push(new File([bytes], f.name || ('file' + i), { type: f.mime || '' }));
+      }
+      var dt = new DataTransfer();
+      for (var k = 0; k < list.length; ++k) dt.items.add(list[k]);
+      input.files = dt.files;
+      delete window.__breezerFileInputs[id];
+      input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      return 'ok';
+    } catch (err) {
+      delete window.__breezerFileInputs[id];
+      return 'error:' + (err && err.message ? err.message : err);
+    }
+  };
+  window.__breezerCancelFileInput = function (id) { delete window.__breezerFileInputs[id]; };
 })();
 )JS";
 
@@ -724,11 +788,22 @@ void WebView2Engine::Impl::wireEvents()
                 if (SUCCEEDED(args->TryGetWebMessageAsString(&text)) && text) {
                     const QString msg = takeCoString(text);
                     const QJsonDocument doc = QJsonDocument::fromJson(msg.toUtf8());
-                    if (doc.isObject()
-                        && doc.object().value(QStringLiteral("type")).toString()
-                            == QLatin1String("edgeHover")) {
-                        emit self->q->contentLeftEdgeHoverChanged(
-                            doc.object().value(QStringLiteral("near")).toBool());
+                    if (doc.isObject()) {
+                        const QJsonObject obj = doc.object();
+                        const QString type = obj.value(QStringLiteral("type")).toString();
+                        if (type == QLatin1String("edgeHover")) {
+                            emit self->q->contentLeftEdgeHoverChanged(
+                                obj.value(QStringLiteral("near")).toBool());
+                        } else if (type == QLatin1String("filePickerRequest")) {
+                            const QString id = obj.value(QStringLiteral("id")).toString();
+                            const QString accept = obj.value(QStringLiteral("accept")).toString();
+                            static const QRegularExpression idRe(
+                                QStringLiteral("^bf[a-z0-9]{4,32}$"));
+                            if (idRe.match(id).hasMatch() && accept.size() <= 500) {
+                                emit self->q->fileInputRequested(
+                                    id, obj.value(QStringLiteral("multiple")).toBool(), accept);
+                            }
+                        }
                     }
                 }
                 return S_OK;
@@ -2154,6 +2229,40 @@ void WebView2Engine::executeScript(const QString &script,
                 }
                 return S_OK;
             }).Get());
+}
+
+void WebView2Engine::deliverFiles(const QString &inputId, const QJsonArray &files)
+{
+    QJsonObject payload;
+    payload.insert(QStringLiteral("id"), inputId);
+    payload.insert(QStringLiteral("files"), files);
+    const QString json = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    const QString script = QStringLiteral(
+        "(function(){try{var p=%1;"
+        "if(typeof window.__breezerDeliverFiles!=='function')return 'no-handler';"
+        "return window.__breezerDeliverFiles(p.id,p.files);}"
+        "catch(e){return 'err:'+(e&&e.message?e.message:e);}})()").arg(json);
+    executeScript(script, [](const QString &raw, bool ok) {
+        if (!ok) {
+            qWarning().noquote() << "Breezer: deliverFiles script failed";
+            return;
+        }
+        const QJsonValue v = tb::decodeExecuteScriptResult(raw);
+        if (v.isString() && v.toString() != QLatin1String("ok"))
+            qWarning().noquote() << "Breezer: deliverFiles page result:" << v.toString();
+    });
+}
+
+void WebView2Engine::cancelFileInput(const QString &inputId)
+{
+    QJsonObject payload;
+    payload.insert(QStringLiteral("id"), inputId);
+    const QString json = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    const QString script = QStringLiteral(
+        "(function(){try{var p=%1;"
+        "if(typeof window.__breezerCancelFileInput==='function')window.__breezerCancelFileInput(p.id);}"
+        "catch(e){}return 'ok';})()").arg(json);
+    executeScript(script, nullptr);
 }
 
 void WebView2Engine::clickAt(double x, double y, std::function<void(bool)> callback)

@@ -93,7 +93,7 @@ bool TenderPickerClient::parseResponse(const QByteArray &line, QString *id,
 void TenderPickerClient::pick(const Request &request)
 {
     if (m_socket) {
-        emit finished(QStringLiteral("busy"), QString(), QStringLiteral("picker request already active"));
+        emit finished(QStringLiteral("busy"), {}, QStringLiteral("picker request already active"));
         return;
     }
     m_done = false;
@@ -107,7 +107,7 @@ void TenderPickerClient::pick(const Request &request)
         m_connectTimer->setSingleShot(true);
         connect(m_connectTimer, &QTimer::timeout, this, [this]() {
             if (!m_done)
-                finishOnce(QStringLiteral("unavailable"), QString(),
+                finishOnce(QStringLiteral("unavailable"), {},
                            QStringLiteral("Tender picker IPC connect timeout"));
         });
     }
@@ -127,7 +127,7 @@ void TenderPickerClient::pick(const Request &request)
         const int nl = m_buffer.indexOf('\n');
         if (nl < 0) {
             if (m_buffer.size() > 65536)
-                finishOnce(QStringLiteral("error"), QString(),
+                finishOnce(QStringLiteral("error"), {},
                            QStringLiteral("Tender picker response too large"));
             return;
         }
@@ -138,28 +138,27 @@ void TenderPickerClient::pick(const Request &request)
         QStringList paths;
         QString error;
         if (!parseResponse(line, &id, &result, &paths, &error)) {
-            finishOnce(QStringLiteral("error"), QString(),
+            finishOnce(QStringLiteral("error"), {},
                        QStringLiteral("invalid Tender picker response"));
             return;
         }
         if (!id.isEmpty() && id != m_requestId) {
-            finishOnce(QStringLiteral("error"), QString(),
+            finishOnce(QStringLiteral("error"), {},
                        QStringLiteral("Tender picker response id mismatch"));
             return;
         }
-        const QString path = paths.isEmpty() ? QString() : paths.first();
-        finishOnce(result.isEmpty() ? QStringLiteral("error") : result, path, error);
+        finishOnce(result.isEmpty() ? QStringLiteral("error") : result, paths, error);
     });
     connect(socket, &QLocalSocket::errorOccurred, this,
             [this, socket](QLocalSocket::LocalSocketError) {
                 if (m_socket != socket || m_done)
                     return;
-                finishOnce(QStringLiteral("unavailable"), QString(), socket->errorString());
+                finishOnce(QStringLiteral("unavailable"), {}, socket->errorString());
             });
     connect(socket, &QLocalSocket::disconnected, this, [this, socket]() {
         if (m_socket != socket || m_done)
             return;
-        finishOnce(QStringLiteral("error"), QString(),
+        finishOnce(QStringLiteral("error"), {},
                    QStringLiteral("Tender picker connection closed"));
     });
 
@@ -171,10 +170,10 @@ void TenderPickerClient::cancel()
 {
     if (!m_socket || m_done)
         return;
-    finishOnce(QStringLiteral("cancelled"), QString(), QString());
+    finishOnce(QStringLiteral("cancelled"), {}, QString());
 }
 
-void TenderPickerClient::finishOnce(const QString &result, const QString &path,
+void TenderPickerClient::finishOnce(const QString &result, const QStringList &paths,
                                     const QString &error)
 {
     if (m_done)
@@ -183,7 +182,7 @@ void TenderPickerClient::finishOnce(const QString &result, const QString &path,
     if (m_connectTimer)
         m_connectTimer->stop();
     cleanupSocket();
-    emit finished(result, path, error);
+    emit finished(result, paths, error);
 }
 
 void TenderPickerClient::cleanupSocket()

@@ -1016,3 +1016,50 @@ Tender:
   docs/PICKER-API.md                   multi 语义、paths 多元素、错误表、兼容说明
   tests/test_core.cpp                  picker multi 用例 + 回归
 ```
+
+---
+
+## 19. 2026-12-26 第六轮：网页 `input[type=file]` 接入 Tender Picker（单/多选，两侧实现）
+
+### 19.1 实现
+
+- **Tender 侧**（保持 Picker API `v=1` 向后兼容）：
+  - `src/core/PickerIpcService.cpp`：`multi` 支持 bool（存在时必须为 bool，否则 `invalid field type`）；仅 `mode=open` 允许 `true`，`save`/`folder` 返回 `multi-select is only supported in open mode`；`req.multi` 透传；`PickerIpcService::MaxMultiPaths = 100`（Shell 处理结果时超过返回 `error: too many files`）。
+  - `src/core/FilePickerService.{h,cpp}`：新增 `multi` 属性（仅 open 类模式生效，save/pickFolder 忽略）、`m_anchorRow`、`selectedPathsOrdered()`（按当前列表顺序返回可选非目录文件）、`pickedMany(QStringList)` 信号；`selectRow(row, ctrl, shift)` 支持 Ctrl 切换 / Shift 从 anchor 范围选择 / 普通点击重设 anchor；`selectAll()` 全选当前目录通过 filter 的文件；`activateRow` 在多选且当前项已选时按当前选择接受；`primaryText` 多选 >1 时显示「打开 N 项」；`statusText` 追加「Ctrl/Shift 多选，Ctrl+A 全选」；`confirmPath` 多选返回首个路径（`confirmEnabled`/预览兼容）。`primaryText` 的 NOTIFY 改为 `selectionChanged`（open 时也 emit）。
+  - `src/shell/ShellController.{h,cpp}`：`openPickerInternal(..., bool multi = false)` 透传；`handlePickerIpcRequest` 传 `request.multi`；连接 `pickedMany` → `handlePickerResultMany(paths)`（API requester 时 `finish("ok", paths)`，超 100 报 `too many files`，同样 fadeOutHide + 归还前台）；`handlePickerResult` 清 `m_pickerMulti`。
+  - `qml/FilePickerWindow.qml`：`Shortcut Ctrl+A`（multi && !historyView && !filterInput → `Picker.selectAll()`；filter/save 输入框有焦点时不抢）。
+  - `docs/PICKER-API.md`：更新 `multi` 语义、`paths` 1..N、错误文本、限制与测试说明。
+- **Breezer 侧**：
+  - 新增 `src/core/FileAccept.{h,cpp}`：`acceptToFilter(accept)`（image/audio/video/text/* 组、常见 MIME、`.ext`/`*.ext`/裸扩展名、去重、未知 MIME 忽略、空/`*/*` → `*.*`，支持逗号/分号分隔）；`mimeForFileName`。
+  - `BrowserEngine.h`：新增 `fileInputRequested(inputId, multiple, accept)` 信号与 `deliverFiles(inputId, files)` / `cancelFileInput(inputId)` 虚方法。
+  - `WebView2Engine.cpp`：文档探针追加 capture 阶段 click 拦截（命中 `input[type=file]` 及 `<label for>`/嵌套 label，`input.click()` 用户在 gesture 内同样拦截；`navigator.userActivation` 非活跃不拦截；`webkitdirectory` 放行）；生成 `bf...` id、登记 `window.__breezerFileInputs[id]`、postMessage `filePickerRequest`。`__breezerDeliverFiles(id, files)` 将 base64 还原为 `File[]` → `DataTransfer` 一次赋给 `input.files` → 派发 `input`/`change`；`__breezerCancelFileInput(id)` 清理。`WebMessageReceived` 仅接受 id 正则 `^bf[a-z0-9]{4,32}$` 且 accept ≤500 的消息并校验后 emit。`deliverFiles`/`cancelFileInput` 经 ExecuteScript 调用页面函数并用 `decodeExecuteScriptResult` 记录非 `ok` 结果。
+  - `TenderPickerClient.{h,cpp}`：`finished` 信号改为 `QStringList paths`（`parseResponse` 已解析完整数组，`pick()` 不再取 first）；超时/错误/取消/忙碌传空列表。
+  - `ShellController.{h,cpp}`：`PendingWebFileRequest` 队列（最多 8 个 pending，超出 cancel 并提示）；`onFileInputRequested` 只接受 active tab；`processNextWebFileRequest` 在无 pending picker/本地对话框时复用 `openPicker(..., purpose="webFile", multi=req.multiple)`；`openPicker` 新增 `multi` 参数并写 `req.multi`；替换旧 pending picker 时若旧 purpose=webFile 会 cancel 页面映射并继续队列；`onTenderPickerFinished` 改 `QStringList`（save 取 first，webFile 走 `deliverWebFiles(paths)`）；本地 `SaveFileDialog` 回退保持单选并在多选时 `showStatus` 提示，取消/确认都接 `webFile`；上限 20 个 / 单 64 MiB / 总 128 MiB，超限给状态条提示并 cancelFileInput；读取失败 / 不可用同样 cancel；`deliverWebFiles` 按 paths 顺序打包 `{name,mime,b64}`（非 multiple 强制只取 1 个）；`shutdown` 取消 pending 与队列。
+  - `CMakeLists.txt`、`tests/test_core.cpp`：新增 `FileAccept` 源与 `fileAcceptHelpers` 测试；`tenderPickerClientProtocol` 适配列表信号并增加 multi 响应；`BreezerTests` 51 passed。
+  - `tools/package.ps1` 重新打包 `dist/Breezer.exe`。
+
+### 19.2 验证（2026-12-26）
+
+- 构建：Breezer `cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8` 通过；Tender `--target Tender TenderTests` 通过。
+- 单测：`BreezerTests.exe -platform offscreen` → **51 passed, 0 failed**；Tender `ctest --preset windows-msvc-release --output-on-failure` → **2/2 passed**（core 50.26s + tokens）。
+- Tender picker 真机 IPC（scratch dist 副本 + 新 exe，`--picker-ipc-name Tender.Picker.WebFileTest`；结果 `docs/shots/m10-web-file-picker-e2e.json`）：
+  - `multi:true, mode=open, filter=*.txt, startDir=files`：选择器 Ctrl+A + Enter → `result=ok`、`paths=[a.txt, b.txt]`（c.png 被 filter 排除）。
+  - `multi:true, mode=save` → `error: multi-select is only supported in open mode`；`multi:"yes"` → `error: invalid field type`。
+  - 多选 picker Esc → `result=cancelled`、paths 空。
+- Breezer 真机网页流程（`dist/Breezer.exe --config-dir scratch --allow-multiple --tender-picker-ipc Tender.Picker.WebFileTest` + 本地 HTTP 页面，150% DPI，真实 OS 点击与真实 Tender 选择器；结果同上 JSON）：
+  - `input[type=file]` 单文件 → 选 a.txt → 页面 `files.length=1, name=a.txt, size=5, type=text/plain, change=1`。
+  - `multiple accept=".txt"` → 选择器标题「选择文件（可多选）」→ Ctrl+A + Enter → `files=[a.txt, b.txt]` 顺序一致、change=1。
+  - `<label for>` + 隐藏 input `accept="image/*"` → 选择器只列 c.png → `type=image/png`（验证 accept→filter 与 MIME 推断）。
+  - 按钮触发 `input.click()`（用户手势内）→ 同样被拦截并回填。
+  - Esc 取消 → 页面无 change 事件；再次点击同一 input 重新选择 → 正常触发第 2 次 change（`events=2`，映射清理正确）。
+- 部署：Breezer `dist/Breezer.exe` 已重新打包；Tender 按自动部署规则重启 `dist/Tender.exe`（pid 5088 Responding，SHA256 与 build 一致 `EA9E36FB...`）。
+- 缩略图核查：有效 PNG（`real.png` 64×64）在 Tender 文件选择器中正常显示缩略图；测试夹具 `c.png` 只有 `PNGDATA` 7 字节并非合法 PNG，因此回退通用图片图标，属测试数据问题而非缺陷。
+
+### 19.3 已知限制
+
+- Tender 不可用 / busy / locked / error 时回退 Breezer 本地 `SaveFileDialog`（仍单选；多选请求会提示仅支持单选并回填 1 个文件）。
+- `<input webkitdirectory>` 放行原生；`showOpenFilePicker()` 无法伪造 FileSystemFileHandle 不在范围；拖拽上传不是 input 点击；`capture` 属性忽略。
+- 回填走 base64 + ExecuteScript，限制：最多 20 个文件、单文件 ≤64 MiB、总 ≤128 MiB；超大文件会提示并取消上传（未走 LocalStaticServer fetch）。
+- 页面用脚本在无用户手势时 `input.click()` 时 `navigator.userActivation.isActive=false`，探针不拦截（保留原生/浏览器默认行为）。
+- 站点若校验 `event.isTrusted` 或依赖原生 click 路径，可能不认 synthetic change；拖拽上传不在范围。
+- Tender 多选上限 100 个（API 结果超出报 `too many files`）；Ctrl+A 仅当前目录通过 filter 的文件。

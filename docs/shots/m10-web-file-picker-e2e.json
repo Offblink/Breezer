@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-26",
+  "tenderPickerIpc": {
+    "multi_foreground_ok": true,
+    "multi_response": {
+      "v": 1,
+      "id": "wf-multi-1",
+      "result": "ok",
+      "paths": [
+        "C:\\tmp\\scratch\\breezer-web-file\\files\\a.txt",
+        "C:\\tmp\\scratch\\breezer-web-file\\files\\b.txt"
+      ],
+      "error": ""
+    },
+    "save_multi_error": {
+      "v": 1,
+      "id": "wf-err-1",
+      "result": "error",
+      "paths": [],
+      "error": "multi-select is only supported in open mode"
+    },
+    "nonbool_multi_error": {
+      "v": 1,
+      "id": "wf-err-2",
+      "result": "error",
+      "paths": [],
+      "error": "invalid field type"
+    },
+    "cancel_response": {
+      "v": 1,
+      "id": "wf-cancel-1",
+      "result": "cancelled",
+      "paths": [],
+      "error": ""
+    }
+  },
+  "breezerWebInput": {
+    "breezer_window": {
+      "title": "Web File Test — Breezer",
+      "rect": [159, 54, 2079, 1284]
+    },
+    "single": {
+      "name": "single",
+      "count": 1,
+      "events": 1,
+      "files": ["a.txt|5|text/plain"]
+    },
+    "multi": {
+      "name": "multi",
+      "count": 2,
+      "events": 1,
+      "files": ["a.txt|5|text/plain", "b.txt|5|text/plain"]
+    },
+    "labeled": {
+      "name": "labeled",
+      "count": 1,
+      "events": 1,
+      "files": ["c.png|7|image/png"]
+    },
+    "hidden": {
+      "name": "hidden",
+      "count": 1,
+      "events": 1,
+      "files": ["a.txt|5|text/plain"]
+    },
+    "cancel_no_event": true,
+    "multi_retry": {
+      "name": "multi",
+      "count": 2,
+      "events": 2,
+      "files": ["a.txt|5|text/plain", "b.txt|5|text/plain"]
+    }
+  },
+  "notes": [
+    "Tender picker E2E used scratch dist copy + new Tender.exe with --picker-ipc-name Tender.Picker.WebFileTest.",
+    "Breezer E2E used dist/Breezer.exe --config-dir scratch --allow-multiple --tender-picker-ipc Tender.Picker.WebFileTest and a local HTTP page logging change events.",
+    "Multi filter *.txt excluded c.png; labeled input accept=image/* showed only c.png; types were derived from extensions."
+  ]
+}

@@ -24,6 +24,7 @@
 #include "core/Crypto.h"
 #include "core/DefaultBrowser.h"
 #include "core/EdgeImport.h"
+#include "core/FileAccept.h"
 #include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
@@ -375,6 +376,7 @@ private slots:
     void suggestProviderParsesAndRequests();
     void filtersSearchEngineDomains();
     void ignoresBlankPopupUrls();
+    void fileAcceptHelpers();
 };
 
 void TestCore::normalizesOmniboxInput()
@@ -2773,6 +2775,9 @@ void TestCore::tenderPickerClientProtocol()
                     respError = QStringLiteral("picker busy");
                 } else if (reqTitle == QLatin1String("mismatch-case")) {
                     respId = QStringLiteral("someone-else");
+                } else if (reqTitle == QLatin1String("multi-case")) {
+                    respPaths = QJsonArray({QStringLiteral("C:/tmp/a.txt"),
+                                            QStringLiteral("C:/tmp/b.txt")});
                 }
                 const QByteArray response = QJsonDocument(QJsonObject{
                     {QStringLiteral("v"), 1},
@@ -2800,7 +2805,7 @@ void TestCore::tenderPickerClientProtocol()
     client.pick(openReq);
     QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000);
     QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("ok"));
-    QCOMPARE(spy.at(0).at(1).toString(), QStringLiteral("C:/tmp/out.csv"));
+    QCOMPARE(spy.at(0).at(1).toStringList(), QStringList({QStringLiteral("C:/tmp/out.csv")}));
     QVERIFY(!receivedLine.isEmpty());
     const QJsonObject received = QJsonDocument::fromJson(receivedLine).object();
     QCOMPARE(received.value(QStringLiteral("mode")).toString(), QStringLiteral("open"));
@@ -2828,6 +2833,19 @@ void TestCore::tenderPickerClientProtocol()
     QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 4, 3000);
     QCOMPARE(spy.at(3).at(0).toString(), QStringLiteral("error"));
     QVERIFY(spy.at(3).at(2).toString().contains(QStringLiteral("id mismatch")));
+
+    // Multi-select responses keep the full paths list in order.
+    TenderPickerClient::Request multiReq = openReq;
+    multiReq.title = QStringLiteral("multi-case");
+    multiReq.multi = true;
+    client.pick(multiReq);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 5, 3000);
+    QCOMPARE(spy.at(4).at(0).toString(), QStringLiteral("ok"));
+    QCOMPARE(spy.at(4).at(1).toStringList(),
+             QStringList({QStringLiteral("C:/tmp/a.txt"), QStringLiteral("C:/tmp/b.txt")}));
+    QCOMPARE(QJsonDocument::fromJson(receivedLine).object()
+                 .value(QStringLiteral("multi")).toBool(),
+             true);
 
     // Over-long request strings are clamped to the v1 field limits.
     TenderPickerClient::Request longReq = openReq;
@@ -2883,6 +2901,46 @@ void TestCore::ignoresBlankPopupUrls()
     QVERIFY(tb::isIgnorablePopupUrl(QStringLiteral("javascript:;")));
     QVERIFY(!tb::isIgnorablePopupUrl(QStringLiteral("https://www.bilibili.com/video/BV1")));
     QVERIFY(!tb::isIgnorablePopupUrl(QStringLiteral("about:srcdoc")));
+}
+
+void TestCore::fileAcceptHelpers()
+{
+    QCOMPARE(tb::acceptToFilter(QString()), QStringLiteral("*.*"));
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("  ")), QStringLiteral("*.*"));
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("*/*")), QStringLiteral("*.*"));
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("application/octet-stream")),
+             QStringLiteral("*.*"));
+
+    QCOMPARE(tb::acceptToFilter(QStringLiteral(".png,.jpg")),
+             QStringLiteral("*.png;*.jpg"));
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("*.PDF;*.TXT")),
+             QStringLiteral("*.pdf;*.txt"));
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("csv")), QStringLiteral("*.csv"));
+    // Duplicates collapse; aliases share one extension.
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("image/png,.PNG,image/jpeg")),
+             QStringLiteral("*.png;*.jpg;*.jpeg"));
+    // Wildcard MIME groups expand.
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("image/*")),
+             QStringLiteral("*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.svg;*.avif"));
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("video/*")),
+             QStringLiteral("*.mp4;*.webm;*.mkv;*.mov;*.avi"));
+    // Unknown MIME tokens are ignored; recognized ones remain.
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("application/x-unknown,text/plain")),
+             QStringLiteral("*.txt"));
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("application/x-unknown")),
+             QStringLiteral("*.*"));
+    QCOMPARE(tb::acceptToFilter(QStringLiteral("application/pdf,image/*,.pdf")),
+             QStringLiteral("*.pdf;*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.svg;*.avif"));
+
+    QCOMPARE(tb::mimeForFileName(QStringLiteral("a.PNG")), QStringLiteral("image/png"));
+    QCOMPARE(tb::mimeForFileName(QStringLiteral("photo.jpeg")), QStringLiteral("image/jpeg"));
+    QCOMPARE(tb::mimeForFileName(QStringLiteral("clip.mp4")), QStringLiteral("video/mp4"));
+    QCOMPARE(tb::mimeForFileName(QStringLiteral("song.mp3")), QStringLiteral("audio/mpeg"));
+    QCOMPARE(tb::mimeForFileName(QStringLiteral("data.json")), QStringLiteral("application/json"));
+    QCOMPARE(tb::mimeForFileName(QStringLiteral("noext")),
+             QStringLiteral("application/octet-stream"));
+    QCOMPARE(tb::mimeForFileName(QStringLiteral("x.weird")),
+             QStringLiteral("application/octet-stream"));
 }
 
 QTEST_MAIN(TestCore)

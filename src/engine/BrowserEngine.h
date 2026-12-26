@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
 #include <QRect>
@@ -53,6 +54,14 @@ public:
     // Import cookies into the engine's cookie jar. Each entry is a map with
     // name/value/domain/path/secure/httpOnly/sameSite(+1)/expires(unix s, -1 session).
     virtual void addCookies(const QVariantList &cookies) { Q_UNUSED(cookies); }
+    // Web <input type=file>: hand a pending picker result back to the page.
+    // files entries are {name, mime, b64}.
+    virtual void deliverFiles(const QString &inputId, const QJsonArray &files)
+    {
+        Q_UNUSED(inputId);
+        Q_UNUSED(files);
+    }
+    virtual void cancelFileInput(const QString &inputId) { Q_UNUSED(inputId); }
     virtual void close() = 0;
 
 signals:
@@ -91,4 +100,6 @@ signals:
     // (reported by the injected DOM probe) so the shell can reveal the
     // bookmarks bar even while the WebView2 child HWND covers the content.
     void contentLeftEdgeHoverChanged(bool nearLeft);
+    // A page click on an <input type=file> (intercepted by the DOM probe).
+    void fileInputRequested(const QString &inputId, bool multiple, const QString &accept);
 };
