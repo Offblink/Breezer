@@ -11,6 +11,7 @@
 #include "core/ProbeParse.h"
 #include "core/route/LocalStaticServer.h"
 #include "core/route/RouteRules.h"
+#include "core/SuggestProvider.h"
 #include "engine/WebView2Engine.h"
 
 #include <QAbstractNativeEventFilter>
@@ -964,6 +965,29 @@ bool ShellController::start()
     }
     setupRouteWatcher(false);
     m_activeProxy = m_proxy;
+    m_suggestProvider = new tb::SuggestProvider(this);
+    m_suggestProvider->setProxySettings(m_activeProxy);
+    m_suggestProvider->setEnabled(m_searchSuggestions);
+    if (!m_options.suggestEndpointBase.trimmed().isEmpty())
+        m_suggestProvider->setEndpointBaseOverride(QUrl(m_options.suggestEndpointBase.trimmed()));
+    connect(m_suggestProvider, &tb::SuggestProvider::suggestionsReady, this,
+            [this](const QString &engine, const QString &query, const QStringList &items) {
+                if (!m_searchSuggestions || items.isEmpty())
+                    return;
+                QVariantList rows;
+                const QString subtitle =
+                    tb::suggestEngineLabel(engine) + QStringLiteral(" 建议");
+                for (const QString &term : items) {
+                    QVariantMap m;
+                    m.insert(QStringLiteral("kind"), QStringLiteral("suggest"));
+                    m.insert(QStringLiteral("title"), term);
+                    m.insert(QStringLiteral("url"), tb::searchUrl(term, engine));
+                    m.insert(QStringLiteral("subtitle"), subtitle);
+                    m.insert(QStringLiteral("tabIndex"), -1);
+                    rows.append(m);
+                }
+                emit omniboxSuggestionsUpdated(query, rows);
+            });
     if (!m_options.openPath.isEmpty()) {
         const QString localUrl = ensureLocalServerUrl(m_options.openPath);
         if (!localUrl.isEmpty())
@@ -1225,6 +1249,8 @@ void ShellController::shutdown()
     if (m_shutdown)
         return;
     m_shutdown = true;
+    if (m_suggestProvider)
+        m_suggestProvider->cancel();
     if (m_dropTarget) {
         if (m_window)
             RevokeDragDrop(reinterpret_cast<HWND>(m_window->winId()));
@@ -3957,6 +3983,19 @@ QVariantList ShellController::omniboxSuggestions(const QString &text)
     return out;
 }
 
+void ShellController::requestOmniboxSuggestions(const QString &text)
+{
+    if (!m_suggestProvider)
+        return;
+    QString query;
+    if (!m_searchSuggestions
+        || !tb::suggestQueryForInput(text, m_searchEngine, &query)) {
+        m_suggestProvider->cancel();
+        return;
+    }
+    m_suggestProvider->request(m_searchEngine, query);
+}
+
 void ShellController::openSuggestion(const QString &kind, const QString &url, int tabIndex,
                                      bool newTabRequested)
 {
@@ -4912,6 +4951,8 @@ void ShellController::loadSettings()
     m_searchEngine = m_settings->value(QStringLiteral("browser.searchEngine"), QStringLiteral("bing")).toString();
     if (!isValidSearchEngine(m_searchEngine))
         m_searchEngine = QStringLiteral("bing");
+    m_searchSuggestions =
+        m_settings->value(QStringLiteral("browser.searchSuggestions"), true).toBool();
     m_accent = m_settings->value(QStringLiteral("accent"), QStringLiteral("cobalt")).toString();
     if (!isValidAccent(m_accent))
         m_accent = QStringLiteral("cobalt");
@@ -5011,6 +5052,22 @@ void ShellController::setSearchEngine(const QString &name)
         return;
     m_searchEngine = name;
     saveSetting(QStringLiteral("browser.searchEngine"), name);
+    if (m_suggestProvider)
+        m_suggestProvider->cancel();
+    emit settingsChanged();
+}
+
+void ShellController::setSearchSuggestions(bool on)
+{
+    if (m_searchSuggestions == on)
+        return;
+    m_searchSuggestions = on;
+    saveSetting(QStringLiteral("browser.searchSuggestions"), on);
+    if (m_suggestProvider) {
+        m_suggestProvider->setEnabled(on);
+        if (!on)
+            m_suggestProvider->cancel();
+    }
     emit settingsChanged();
 }
 

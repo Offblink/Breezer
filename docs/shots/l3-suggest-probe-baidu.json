@@ -1,0 +1,15 @@
+{
+    "elapsedMs": 321,
+    "endpoint": "https://www.baidu.com/sugrec?prod=pc&wd=hello",
+    "engine": "baidu",
+    "ok": true,
+    "query": "hello",
+    "suggestions": [
+        "hello Kitty",
+        "hellotalk",
+        "hello树先生",
+        "hello是什么意思",
+        "hello语音"
+    ],
+    "timestamp": "2026-12-26T10:29:20"
+}

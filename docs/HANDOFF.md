@@ -620,7 +620,12 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 - **TODO（用户明确要求暂停）：文件/文件夹选择器**。用户将自写/提供 Tender 选择器 API，届时把 `ShellController::openPicker` / `pickerConfirm` 及 `qml/SaveFileDialog.qml` 的入口改为调用该 API（预计替换 4 个调用点：图片另存到、导入密码 CSV、导入 Cookie 文件、Ctrl+O 打开本地文件、路由目的路径选择）。**不要继续扩展 Breezer 自绘 `SaveFileDialog.qml`**；当前实现仅作临时占位，保持可用直到 API 就绪。
 - TODO（用户新提，尚未实现，已评估可行）：下载队列参考 Tender 传输实现 → 优先级/pin/手动排序 + Tender 风格通知 + 任务栏/悬浮传输窗进度（`ITaskbarList3` 或移植 Tender 通知样式）+ 完成后自动撤销。
-- TODO（仅方案，未实现）：omnibox 关键词推断搜索，建议本地规则 + 搜索引擎 suggest 接口混合。
+- TODO（仅方案，未实现）：omnibox 关键词推断搜索，建议本地规则 + 搜索引擎 suggest 接口混合。（2026-12-26 第二轮：L3 远程 suggest 已在本轮实现，详见 §14；L1 关键词规则/L2 搜索历史仍待做）
+- **TODO（用户新提，尚未排查）**：exe 图标仍显示旧图标（`assets/breezer.ico` 绿色树叶版已重绘且 PE 资源 9 档 DIB 校验过，但用户看到 exe 图标未换）。待查：`tools/package.ps1` 是否把最新 RC/ICO 编进 dist、CMake RC 依赖是否触发重编、Windows Explorer 图标缓存（ie4uinit/重启资源管理器）、快捷方式缓存、是否被旧 `Breezer.exe` 拷贝覆盖、任务栏/窗口图标来源（`:/icons/breezer.ico`）是否同源。
+- **TODO（用户新提，尚未排查/实现）**：B 站视频封面这类图片右键没有「图片另存为」。现状：`WebView2Engine` 从 `ContextMenuTarget::HasSourceUri/get_SourceUri` 取 `imageUri`，QML 仅在 `imageUri.length>0`（或链接 URL 后缀是图片的 `imageLinkCandidate`）时显示图片菜单；B 站封面可能是懒加载/CSS `background-image`/`<picture>`/`<canvas>` 或外层 `<a>` 包裹导致 target kind=Link/Page、`HasSourceUri=false`（待用 `--eval-file`/context probe 验证真实 DOM 与 target kind）。方向：右键时拿 `contextMenuInfo.x/y` 在页内用 `document.elementFromPoint(x,y)` 向上找 `img.currentSrc`/`<picture><source>`/`getComputedStyle(el).backgroundImage` 的 url 作为图片候选（异步补全后再弹菜单或直接提供给「另存到…」/「图片另存为…」；注意 CSS 背景/视频 poster/`<video>` 的 `poster` 也可作为候选）。
+- **TODO（用户新提，尚未实现）**：收藏夹弹层里点击书签改为**新建标签页打开**，不覆盖当前标签页重定向。现 `folderMenu` 点击书签走 `browser.openSuggestion`/`openUrl` 覆盖当前标签；目标：`newTab(url)`（是否保留 Ctrl/中键/装饰键行为待定）；落点 `qml/BrowserWindow.qml` 的 `folderMenu` 书签点击回调（`openSuggestion` 或 `browser.newTab`），连带检查书签栏根书签点击与书签管理页点击是否同一口径。
+- **TODO（用户新提，尚未实现）**：新标签页「常用站点」改**一行**且按**父站点**记录（用户举例：常看 B 站某个视频（他的例子「常看常乐」只是随手打的词，指“每次看都快乐”，不是站点名），存的应是 B 站而不是那个视频）。现状：`ShellController::topSites()` 只按 exact host 去重取最近 60 条历史前 6，标题用页面 title、URL 用具体页面（所以出现「困扰数学界多年的…」「DeepSeek - 探索…」这类视频/文章标题）；`qml/NewTabPage.qml` 用 `Grid { columns: Math.min(3, sites.length) }` 两行三列。目标：聚合到可注册域名/父站点（如 `bilibili.com`，子域名归并），标题/icon 用站点名（B 站、GitHub、知乎…，冷启动可用 host/favicon），点击进站点根或该站最常访问页待定，`removeTopSite` 按父站点清历史；布局改单行（超出可横向滚动或限制 5–6 个）。
+- **TODO（用户新提，尚未实现）**：收藏夹横栏改为**浮层**，不占布局高度。现 `bookmarkBar` 出现时计入 `chromeHeight` 并把 WebView2 内容区推下去；目标：横栏覆盖在内容之上（QML 合成面在 WebView2 子 HWND 之上，可直接盖住或露出下方内容），`contentArea`/WebView2 bounds 不变，保留靠近弹出/移开收起与动画；相关 `qml/BrowserWindow.qml`（`chromeHeight`/`bookmarkBar`/`contentArea`）、`docs/UIUX.md` §4.4。
 - 弹层动画目前为**入场**动画；关闭仍多为即时隐藏（Qt.Popup 点外自动隐藏 / 属性直接变 false），如需退场动效需另做延迟隐藏状态机。
 - 密码管理器无"表单提交时抓取保存"提示；支持手动添加 / 密码生成 / DPAPI 加密存储 / 同源自动填充 / 右键填充；Edge 导入只解 v10（v20 App-Bound 跳过并计数，提示用 Edge 导出 CSV 再导入，CSV 导入已验证解析）。
 - Edge Cookie 直接读取受 Edge 运行中锁定数据库影响：失败时给明确提示，改用 Netscape cookies.txt 文件导入（已验证生效）；v20 跳过。
@@ -631,3 +636,60 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 
 
+
+---
+
+## 14. 2026-12-26 第三轮：L3 远程搜索建议（omnibox suggest）
+
+### 14.1 已实现
+
+- **`src/core/SuggestProvider.{h,cpp}`**：
+  - 纯函数：`suggestEndpointUrl(engine, query)`（bing/baidu/google/duckduckgo，query 百分号编码）、`suggestEndpointUrlWithBase`（测试/本地假服务器替换 scheme/host/port，保留 path+query）、`parseSuggestResponse`（按真实响应形状解析）、`suggestQueryForInput`（仅当输入经 `normalizeOmniboxInput` 判定为普通搜索时返回 true，`?词` 去 `?`；URL/本地文件/`breezer://`/空输入一律 false）、`suggestEngineLabel`。
+  - 端点（2026-12-26 本机实测）：Bing `https://api.bing.com/qsonhs.aspx?type=cb&q=<q>&cb=` → `AS.Results[].Suggests[].Txt`（注意 `api.bing.com/osjson.aspx` 直连返回 204 空体，不能用）；百度 `https://www.baidu.com/sugrec?prod=pc&wd=<q>` → `g[].q`；Google `https://suggestqueries.google.com/complete/search?client=firefox&hl=zh-CN&q=<q>` → `[q,[...]]`；DuckDuckGo `https://duckduckgo.com/ac/?type=list&q=<q>` → `[].phrase`。本机直连：百度 200 ~0.3s、Bing 200、Google 需代理（7892 200 ~1s）、DuckDuckGo 超时。
+  - `SuggestProvider`（QObject + QNetworkAccessManager）：每次请求先 `cancel()` 旧请求（abort + 断开回调 + seq 递增丢弃过期响应）；1.2s 超时 → `suggestionsFailed(engine,query,"timeout")`；HTTP 非 200 / 网络错误 → `suggestionsFailed`（UI 侧完全静默）；LRU 缓存 200 条 / 5 分钟（命中走 `QTimer::singleShot(0)` 异步发 ready 不重发请求）；最多 5 条；每请求 `m_nam->setProxy(ProxySettings::proxyForUrl(url))`（system/direct/custom 与下载引擎一致，custom 不可达不回落直连）；UA/Accept-Language 头。
+- **`ShellController`**：`Q_PROPERTY(bool searchSuggestions)`、`Q_INVOKABLE setSearchSuggestions`、`Q_INVOKABLE requestOmniboxSuggestions(text)`、信号 `omniboxSuggestionsUpdated(query, rows)`；`start()` 创建 provider（代理取 `m_activeProxy`，`--suggest-base` 注覆盖）、连接 `suggestionsReady` 生成 `kind="suggest"` 行（`title=建议词`、`url=tb::searchUrl(term, engine)`、`subtitle="百度 建议"/"Bing 建议"`、`tabIndex=-1`）并发射；`loadSettings` 读 `browser.searchSuggestions`（默认 **true**）；`setSearchEngine` 切换时取消在途请求；`shutdown()` 取消。
+- **`qml/BrowserWindow.qml`**：`omniboxPopup` 增加 `lastInput`/`lastQuery`；`refresh()` 记录并调用 `requestOmniboxSuggestions`；新增 `applyRemote(query, rows)`：query 必须等于 `lastQuery` 且当前输入框文本等于 `lastInput`（防抖期间旧响应丢弃），只保留本地行后把远程建议**追加在尾部**（按 URL 去重，总上限 11，保持 `selected` 不变）；`Connections` 接 `onOmniboxSuggestionsUpdated`；`kind==="suggest"` 用搜索图标；弹窗高度上限 360→420（ListView 同步）。
+- **`qml/SettingsPage.qml`**：浏览器区新增「地址栏搜索建议」开关（说明输入内容会发给搜索引擎）。
+- **`src/main.cpp`**：CLI 新增 `--suggest-base <url>`（GUI/探针测试用端点覆盖）、`--suggest-probe <text>`、`--suggest-probe-out <file>`、`--suggest-engine <name>`（无窗探针：打印/写入 JSON `{engine,query,endpoint,elapsedMs,ok,suggestions,error?}`，成功 exit 0、失败 exit 1）。
+- **`LaunchOptions::suggestEndpointBase`** + `ShellController` 传给 provider。
+
+### 14.2 新增 / 改动文件
+
+```
+新增: src/core/SuggestProvider.{h,cpp}
+改动: src/shell/ShellController.{h,cpp}   provider 生命周期/信号/属性/设置/请求入口
+改动: src/main.cpp                         --suggest-base / --suggest-probe / --suggest-probe-out / --suggest-engine + runSuggestProbe
+改动: qml/BrowserWindow.qml                popup 异步合并/高度/图标/Connections
+改动: qml/SettingsPage.qml                 「地址栏搜索建议」开关
+改动: CMakeLists.txt / tests/test_core.cpp (+ suggestProviderParsesAndRequests，48 tests)
+docs/shots: l3-suggest-on.png  l3-suggest-off.png  l3-suggest-probe-{baidu,bing,google,ddg-timeout}.json  l3-suggest-requests.jsonl
+```
+
+### 14.3 验证（2026-12-26，build/release 产物）
+
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8` 通过。
+- 单测：`BreezerTests.exe -platform offscreen` → **48 passed, 0 failed**（新增 `suggestProviderParsesAndRequests`：4 引擎端点编码、真实响应形状解析、`suggestQueryForInput` 边界、本地假 HTTP 服务器下成功/上限 5/缓存不重发/在途取消丢弃过期响应/超时 failed/禁用不发请求）。
+- `--suggest-probe`（`--config-dir` 隔离）：
+  - 百度直连：`docs/shots/l3-suggest-probe-baidu.json` → ok=true，`["hello Kitty","hellotalk","hello树先生","hello是什么意思","hello语音"]`（321ms）。
+  - Bing 直连：`l3-suggest-probe-bing.json` → ok=true（`hello windows`, `hello`, `hellotalk`, …，749ms）。
+  - Google 走 `--proxy http://127.0.0.1:7892`：`l3-suggest-probe-google.json` → ok=true（487ms）。
+  - DuckDuckGo 直连：`l3-suggest-probe-ddg-timeout.json` → ok=false `error=timeout`，1323ms，exit 1（静默降级，不影响本地候选）。
+- 真机 GUI（150% DPI，build exe，隔离 `--config-dir`，`--suggest-base` 指向本地假 suggest 服务器，Ctrl+L 输入 ASCII）：
+  - 开启（`browser.searchEngine=baidu`，默认 searchSuggestions=true）：输入 `hello` → 服务器收到 `GET /sugrec?...wd=hello` → 弹窗显示 `hello（搜索）` + `hello 建议一/二/三（百度 建议）`（`docs/shots/l3-suggest-on.png`），即远程建议追加在首行 action 之后。
+  - 关闭（`browser.searchSuggestions=false`）：输入 `world` → 服务器零请求，弹窗只有 `world（搜索）` 首行、无远程行（`docs/shots/l3-suggest-off.png`）。
+  - 请求日志：`docs/shots/l3-suggest-requests.jsonl`（on 仅一条 hello；off 零条）。
+  - 本机 `dist/Breezer.exe` 当时有运行中的实例（未关闭用户实例），GUI 验证用 `build/release/Release/Breezer.exe` + Qt bin PATH。
+
+### 14.4 本轮踩到的坑
+
+1. **真机驱动时不要把主窗 Win32 `SetWindowPos(HWND_TOPMOST)`**：omnibox 弹窗是独立 `Qt.Tool | WindowStaysOnTopHint` 窗口；主窗被强置 TOPMOST 后弹窗落在主窗下面（EnumWindows 里主窗在弹窗之前），窗口截图/全屏截图都看不到弹窗（但窗口存在且尺寸正确）。正常前景激活（`SetWindowPos(hwnd, HWND_TOP)` + AttachThreadInput/SetForegroundWindow/SetActiveWindow/SwitchToThisWindow，不加 TOPMOST）即可看到弹窗浮在主窗上方。
+2. `keybd_event` 的 Ctrl+L 在窗口未真正成为 foreground 时无效（`GetForegroundWindow()` 要校验）；文本用 `SendInput` `KEYEVENTF_UNICODE` 且每个事件间加 ~20-30ms 延迟才稳定；`SendInput` 返回值计数可自检（10 = 5 个字符 down+up）。
+3. 内网假服务器测试时 `ProxySettings` 默认 system 模式但 `bypass` 含 `127.0.0.1`，QNAM 走直连；不影响 localhost 假服务器。
+4. 百度响应 stdout 经 PowerShell 控制台显示会乱码（GBK 输出），但 `--suggest-probe-out` 写出的 JSON 文件本身是正确 UTF-8（用 Python `json.load(encoding='utf-8')` 核验）。
+5. `QSettings` INI 里 `browser.searchEngine=baidu` / `browser.searchSuggestions=false` 位于 `[General]`，键名保留点号。
+
+### 14.5 当前状态 / 待办
+
+- L3 已完成并验证；L1（关键词→站点搜索）与 L2（搜索历史）未做。
+- 工作区仍保留此前未提交的 **TenderPickerClient** 接入改动（`src/core/TenderPickerClient.{h,cpp}`、`main.cpp --tender-picker-ipc`、`ShellController` openPicker 优先走 Tender IPC、`tenderPickerClientProtocol` 测试）——用户要求「等 L3 做完一起理」。
+- 其它新 TODO 见 §13.4（exe 图标未换、收藏夹弹层打开改为新标签页、常用站点改一行+父站点、书签栏浮层不占高度）。

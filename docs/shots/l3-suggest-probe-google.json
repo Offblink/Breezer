@@ -1,0 +1,15 @@
+{
+    "elapsedMs": 487,
+    "endpoint": "https://suggestqueries.google.com/complete/search?client=firefox&hl=zh-CN&q=hello",
+    "engine": "google",
+    "ok": true,
+    "query": "hello",
+    "suggestions": [
+        "hellowork",
+        "hellotalk",
+        "hello kitty",
+        "hellogithub",
+        "hello agent"
+    ],
+    "timestamp": "2026-12-26T10:29:20"
+}

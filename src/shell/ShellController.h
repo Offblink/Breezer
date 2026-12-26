@@ -28,6 +28,7 @@ class LocalStaticServer;
 
 namespace tb {
 class DownloadManager;
+class SuggestProvider;
 struct DownloadRequest;
 }
 
@@ -66,6 +67,7 @@ struct LaunchOptions {
     bool hasRestoreGeometry = false;
     QRect restoreGeometry;
     bool restoreMaximized = false;
+    QString suggestEndpointBase; // test-only override for suggest endpoint host
 };
 
 class ShellController : public QObject
@@ -107,6 +109,7 @@ class ShellController : public QObject
     // M5: data & diagnostics.
     Q_PROPERTY(QString accentName READ accentName NOTIFY settingsChanged)
     Q_PROPERTY(QString searchEngine READ searchEngine NOTIFY settingsChanged)
+    Q_PROPERTY(bool searchSuggestions READ searchSuggestions NOTIFY settingsChanged)
     Q_PROPERTY(QVariantList accentPalette READ accentPalette CONSTANT)
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyStoreChanged)
@@ -228,6 +231,7 @@ public:
     bool downloadSegmented() const { return m_downloadSegmented; }
     QString accentName() const { return m_accent; }
     QString searchEngine() const { return m_searchEngine; }
+    bool searchSuggestions() const { return m_searchSuggestions; }
     QVariantList accentPalette() const;
     QString qtVersion() const { return QString::fromLatin1(qVersion()); }
     QVariantList history() const;
@@ -393,6 +397,7 @@ public:
     Q_INVOKABLE void setThemeMode(const QString &mode);
     Q_INVOKABLE void setAccent(const QString &name);
     Q_INVOKABLE void setSearchEngine(const QString &name);
+    Q_INVOKABLE void setSearchSuggestions(bool on);
     Q_INVOKABLE void setReducedMotion(bool on);
     Q_INVOKABLE void setShowBookmarksBar(bool on);
     Q_INVOKABLE void setDevToolsEnabled(bool on);
@@ -407,6 +412,7 @@ public:
     Q_INVOKABLE void removeTopSite(const QString &host);
     Q_INVOKABLE void clearHistory();
     Q_INVOKABLE QVariantList omniboxSuggestions(const QString &text);
+    Q_INVOKABLE void requestOmniboxSuggestions(const QString &text);
     Q_INVOKABLE void openSuggestion(const QString &kind, const QString &url, int tabIndex, bool newTab);
     Q_INVOKABLE void runDiagnostics();
     Q_INVOKABLE void copyDiagnosticsReport();
@@ -487,6 +493,7 @@ signals:
     void bookmarkDialogChanged();
     void contextMenuChanged();
     void focusOmniboxRequested();
+    void omniboxSuggestionsUpdated(const QString &query, const QVariantList &rows);
     void chromeDismissRequested();
     void findChanged();
     void focusFindRequested();
@@ -672,6 +679,8 @@ private:
     bool m_restoreSession = true;
     QString m_downloadDir;
     QString m_searchEngine = QStringLiteral("bing");
+    bool m_searchSuggestions = true;
+    tb::SuggestProvider *m_suggestProvider = nullptr;
     QString m_accent = QStringLiteral("cobalt");
     int m_historyMaxItems = 5000;
     QString m_webView2Version;

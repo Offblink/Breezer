@@ -1167,11 +1167,13 @@ WindowShell {
         color: "transparent"
         visible: open && rows.length > 0
         width: Math.min(640, Math.max(omnibox.width, 420), win.width - 8)
-        height: visible ? Math.min(rows.length * 40, 360) + 40 : 0
+        height: visible ? Math.min(rows.length * 40, 420) + 40 : 0
 
         property var rows: []
         property int selected: 0
         property bool open: false
+        property string lastQuery: ""
+        property string lastInput: ""
 
         onVisibleChanged: {
             if (visible)
@@ -1191,12 +1193,53 @@ WindowShell {
             y = Math.round(p.y)
         }
         function refresh(query) {
+            var trimmed = (query || "").trim()
+            lastInput = trimmed
+            lastQuery = trimmed.indexOf("?") === 0 ? trimmed.substring(1).trim() : trimmed
             rows = browser ? browser.omniboxSuggestions(query) : []
             selected = 0
             open = rows.length > 0 && omniboxInput.activeFocus
             if (open)
                 updatePosition()
             popupList.positionViewAtBeginning()
+            if (browser)
+                browser.requestOmniboxSuggestions(query || "")
+        }
+        function applyRemote(query, remoteRows) {
+            if (!remoteRows || remoteRows.length === 0)
+                return
+            if (query !== lastQuery)
+                return
+            if ((omniboxInput.text || "").trim() !== lastInput)
+                return
+            var base = []
+            var seen = {}
+            for (var i = 0; i < rows.length; ++i) {
+                var r = rows[i]
+                if ((r["kind"] || "") === "suggest")
+                    continue
+                base.push(r)
+                if (r["url"])
+                    seen[r["url"]] = true
+            }
+            var extra = []
+            for (var j = 0; j < remoteRows.length; ++j) {
+                var s = remoteRows[j]
+                if (!s || !s["url"] || seen[s["url"]])
+                    continue
+                seen[s["url"]] = true
+                extra.push(s)
+            }
+            var room = 11 - base.length
+            if (extra.length === 0 || room <= 0)
+                return
+            if (extra.length > room)
+                extra = extra.slice(0, room)
+            rows = base.concat(extra)
+            if (selected >= rows.length)
+                selected = rows.length - 1
+            if (open)
+                updatePosition()
         }
         function move(delta) {
             if (rows.length === 0)
@@ -1243,7 +1286,7 @@ WindowShell {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.topMargin: 6
-                height: Math.min(contentHeight, 360)
+                height: Math.min(contentHeight, 420)
                 interactive: contentHeight > height
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
@@ -1262,7 +1305,7 @@ WindowShell {
                         anchors.verticalCenter: parent.verticalCenter
                         text: {
                             var k = modelData["kind"]
-                            if (k === "search")
+                            if (k === "search" || k === "suggest")
                                 return "\uE721"
                             if (k === "bookmark")
                                 return "\uE734"
@@ -2853,6 +2896,9 @@ WindowShell {
         }
         function onFocusOmniboxRequested() {
             win.focusOmnibox()
+        }
+        function onOmniboxSuggestionsUpdated(query, rows) {
+            omniboxPopup.applyRemote(query, rows)
         }
         function onFocusFindRequested() {
             findInput.forceActiveFocus()

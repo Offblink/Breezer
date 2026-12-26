@@ -1,0 +1,15 @@
+{
+    "elapsedMs": 749,
+    "endpoint": "https://api.bing.com/qsonhs.aspx?type=cb&q=hello&cb=",
+    "engine": "bing",
+    "ok": true,
+    "query": "hello",
+    "suggestions": [
+        "hello windows",
+        "hello",
+        "hellotalk",
+        "hellowindows.cn ​",
+        "hello agent"
+    ],
+    "timestamp": "2026-12-26T10:29:20"
+}

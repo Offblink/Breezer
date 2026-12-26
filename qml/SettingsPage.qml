@@ -194,6 +194,15 @@ Item {
                 }
                 SettingRow {
                     width: parent.width
+                    label: "地址栏搜索建议"
+                    desc: "输入搜索词时向当前搜索引擎请求补全建议（输入内容会发送到搜索引擎）"
+                    ToggleSwitch {
+                        checked: browser.searchSuggestions
+                        onToggled: (value) => browser.setSearchSuggestions(value)
+                    }
+                }
+                SettingRow {
+                    width: parent.width
                     label: "允许开发者工具"
                     desc: "F12 与右键「检查」；关闭后不可打开"
                     ToggleSwitch {

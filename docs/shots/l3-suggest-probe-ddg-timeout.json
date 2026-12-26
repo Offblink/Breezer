@@ -1,0 +1,11 @@
+{
+    "elapsedMs": 1323,
+    "endpoint": "https://duckduckgo.com/ac/?type=list&q=hello",
+    "engine": "duckduckgo",
+    "error": "timeout",
+    "ok": false,
+    "query": "hello",
+    "suggestions": [
+    ],
+    "timestamp": "2026-12-26T10:29:21"
+}

@@ -1,5 +1,7 @@
 #include "core/DefaultBrowser.h"
+#include "core/SuggestProvider.h"
 #include "core/download/DownloadEngine.h"
+#include "core/route/ProxyConfig.h"
 #include "core/route/RouteRules.h"
 #include "shell/ShellController.h"
 
@@ -7,11 +9,13 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -253,6 +257,85 @@ void writeAssocJson(const QString &path, const QJsonObject &object)
     std::fflush(stdout);
 }
 
+int runSuggestProbe(const QString &configDir, const QString &text, const QString &engineOverride,
+                    const QString &baseOverride, bool noProxy, const QString &proxyValue,
+                    const QString &outFile)
+{
+    QSettings settings(QDir(configDir).filePath(QStringLiteral("config.ini")),
+                       QSettings::IniFormat);
+    QString engine = engineOverride.trimmed().toLower();
+    if (engine.isEmpty())
+        engine = settings.value(QStringLiteral("browser.searchEngine"), QStringLiteral("bing"))
+                     .toString().trimmed().toLower();
+    if (engine != QLatin1String("bing") && engine != QLatin1String("baidu")
+        && engine != QLatin1String("google") && engine != QLatin1String("duckduckgo"))
+        engine = QStringLiteral("bing");
+    tb::ProxySettings proxy = tb::ProxySettings::load(settings);
+    if (noProxy) {
+        proxy.mode = QStringLiteral("direct");
+    } else if (!proxyValue.isEmpty()) {
+        const QUrl pu(proxyValue);
+        proxy.mode = QStringLiteral("custom");
+        proxy.host = pu.host();
+        proxy.port = pu.port(8080);
+    }
+    tb::SuggestProvider provider;
+    provider.setProxySettings(proxy);
+    const QUrl base(baseOverride);
+    if (!baseOverride.isEmpty())
+        provider.setEndpointBaseOverride(base);
+
+    const QUrl endpoint = baseOverride.isEmpty()
+        ? tb::suggestEndpointUrl(engine, text)
+        : tb::suggestEndpointUrlWithBase(engine, text, base);
+
+    bool ok = false;
+    bool done = false;
+    QString error;
+    QStringList suggestions;
+    QElapsedTimer timer;
+    timer.start();
+    QEventLoop loop;
+    QObject::connect(&provider, &tb::SuggestProvider::suggestionsReady, &loop,
+                     [&](const QString &, const QString &, const QStringList &list) {
+                         ok = true;
+                         suggestions = list;
+                         done = true;
+                         loop.quit();
+                     });
+    QObject::connect(&provider, &tb::SuggestProvider::suggestionsFailed, &loop,
+                     [&](const QString &, const QString &, const QString &err) {
+                         error = err;
+                         done = true;
+                         loop.quit();
+                     });
+    QTimer::singleShot(6000, &loop, [&]() {
+        error = QStringLiteral("probe timeout");
+        done = true;
+        loop.quit();
+    });
+    provider.request(engine, text);
+    if (!done)
+        loop.exec();
+
+    QJsonArray arr;
+    for (const QString &s : suggestions)
+        arr.append(s);
+    QJsonObject report;
+    report.insert(QStringLiteral("timestamp"),
+                  QDateTime::currentDateTime().toString(Qt::ISODate));
+    report.insert(QStringLiteral("engine"), engine);
+    report.insert(QStringLiteral("query"), text);
+    report.insert(QStringLiteral("endpoint"), endpoint.toString(QUrl::FullyEncoded));
+    report.insert(QStringLiteral("elapsedMs"), double(timer.elapsed()));
+    report.insert(QStringLiteral("ok"), ok);
+    report.insert(QStringLiteral("suggestions"), arr);
+    if (!error.isEmpty())
+        report.insert(QStringLiteral("error"), error);
+    writeAssocJson(outFile, report);
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -387,6 +470,18 @@ int main(int argc, char **argv)
                                       QStringLiteral("With --uninstall-cleanup: also delete the config/user data directory"));
     const QCommandLineOption allowMultipleOpt(QStringLiteral("allow-multiple"),
                                               QStringLiteral("Do not join/forward to the existing instance"));
+    const QCommandLineOption suggestBaseOpt(QStringLiteral("suggest-base"),
+                                            QStringLiteral("Override scheme/host/port of search-suggestion endpoints (tests)"),
+                                            QStringLiteral("url"));
+    const QCommandLineOption suggestProbeOpt(QStringLiteral("suggest-probe"),
+                                             QStringLiteral("Query the configured search engine's suggestions, print JSON and exit"),
+                                             QStringLiteral("text"));
+    const QCommandLineOption suggestProbeOutOpt(QStringLiteral("suggest-probe-out"),
+                                                QStringLiteral("Also write --suggest-probe JSON to this file"),
+                                                QStringLiteral("file"));
+    const QCommandLineOption suggestEngineOpt(QStringLiteral("suggest-engine"),
+                                              QStringLiteral("Engine override for --suggest-probe (bing|baidu|google|duckduckgo)"),
+                                              QStringLiteral("name"));
 
     parser.addOption(openUrlOpt);
     parser.addOption(newWindowOpt);
@@ -396,6 +491,10 @@ int main(int argc, char **argv)
     parser.addOption(uninstallCleanupOpt);
     parser.addOption(purgeOpt);
     parser.addOption(allowMultipleOpt);
+    parser.addOption(suggestBaseOpt);
+    parser.addOption(suggestProbeOpt);
+    parser.addOption(suggestProbeOutOpt);
+    parser.addOption(suggestEngineOpt);
     parser.addOption(newTabOpt);
     parser.addOption(tabsProbeOpt);
     parser.addOption(tabsProbeDelayOpt);
@@ -455,6 +554,8 @@ int main(int argc, char **argv)
     options.showSettings = parser.isSet(settingsOpt);
     if (options.showSettings && options.initialUrl.isEmpty())
         options.initialUrl = QStringLiteral("breezer://settings");
+    if (parser.isSet(suggestBaseOpt))
+        options.suggestEndpointBase = parser.value(suggestBaseOpt).trimmed();
     if (parser.isSet(newTabOpt))
         options.extraTabs = parser.values(newTabOpt);
     if (parser.isSet(tabsProbeOpt))
@@ -513,6 +614,18 @@ int main(int argc, char **argv)
     }
     if (parser.isSet(autoplayOpt))
         options.browserArguments << QStringLiteral("--autoplay-policy=no-user-gesture-required");
+
+    if (parser.isSet(suggestProbeOpt)) {
+        return runSuggestProbe(options.configDir,
+                               parser.value(suggestProbeOpt),
+                               parser.isSet(suggestEngineOpt) ? parser.value(suggestEngineOpt) : QString(),
+                               options.suggestEndpointBase,
+                               parser.isSet(noProxyOpt),
+                               parser.isSet(proxyOpt) ? parser.value(proxyOpt) : QString(),
+                               parser.isSet(suggestProbeOutOpt)
+                                   ? QDir::cleanPath(parser.value(suggestProbeOutOpt))
+                                   : QString());
+    }
 
     if (parser.isSet(downloadProbeOpt)) {
         const QUrl url(parser.value(downloadProbeOpt));

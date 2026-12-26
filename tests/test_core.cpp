@@ -21,6 +21,7 @@
 #include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
+#include "core/SuggestProvider.h"
 #include "core/download/DownloadEngine.h"
 #include "core/download/DownloadLanding.h"
 #include "core/download/DownloadManager.h"
@@ -363,6 +364,7 @@ private slots:
     void downloadProxyErrorNoDirect();
     void downloadManagerQueueAndStates();
     void storeDownloadRecords();
+    void suggestProviderParsesAndRequests();
 };
 
 void TestCore::normalizesOmniboxInput()
@@ -2415,6 +2417,155 @@ void TestCore::edgeImportParsers()
     QCOMPARE(creds.at(1).host, QStringLiteral("sub.other.test"));
     QCOMPARE(creds.at(1).username, QStringLiteral("bob"));
     QCOMPARE(creds.at(1).password, QStringLiteral("secret"));
+}
+
+void TestCore::suggestProviderParsesAndRequests()
+{
+    // Endpoints: percent-encoded query, no double-encoding.
+    const QString bingUrl = tb::suggestEndpointUrl(QStringLiteral("bing"), QStringLiteral("原神 a&b"))
+                                .toString(QUrl::FullyEncoded);
+    QVERIFY(bingUrl.startsWith(QStringLiteral("https://api.bing.com/qsonhs.aspx?")));
+    QVERIFY(bingUrl.contains(QStringLiteral("q=%E5%8E%9F%E7%A5%9E%20a%26b")));
+    const QString baiduUrl = tb::suggestEndpointUrl(QStringLiteral("baidu"), QStringLiteral("hello"))
+                                 .toString(QUrl::FullyEncoded);
+    QVERIFY(baiduUrl.startsWith(QStringLiteral("https://www.baidu.com/sugrec?")));
+    QVERIFY(baiduUrl.contains(QStringLiteral("prod=pc")));
+    QVERIFY(baiduUrl.contains(QStringLiteral("wd=hello")));
+    const QString googleUrl = tb::suggestEndpointUrl(QStringLiteral("google"), QStringLiteral("原神"))
+                                  .toString(QUrl::FullyEncoded);
+    QVERIFY(googleUrl.contains(QStringLiteral("client=firefox")));
+    QVERIFY(googleUrl.contains(QStringLiteral("q=%E5%8E%9F%E7%A5%9E")));
+    const QString ddgUrl = tb::suggestEndpointUrl(QStringLiteral("duckduckgo"), QStringLiteral("hello world"))
+                               .toString(QUrl::FullyEncoded);
+    QVERIFY(ddgUrl.contains(QStringLiteral("type=list")));
+    QVERIFY(ddgUrl.contains(QStringLiteral("q=hello%20world")));
+    const QString overridden =
+        tb::suggestEndpointUrlWithBase(QStringLiteral("baidu"), QStringLiteral("hello"),
+                                       QUrl(QStringLiteral("http://127.0.0.1:32123")))
+            .toString(QUrl::FullyEncoded);
+    QVERIFY(overridden.startsWith(QStringLiteral("http://127.0.0.1:32123/sugrec?")));
+    QVERIFY(overridden.contains(QStringLiteral("wd=hello")));
+    QCOMPARE(tb::suggestEngineLabel(QStringLiteral("baidu")), QStringLiteral("百度"));
+    QCOMPARE(tb::suggestEngineLabel(QStringLiteral("bing")), QStringLiteral("Bing"));
+
+    // Response parsers against real response shapes.
+    const QStringList bing = tb::parseSuggestResponse(QStringLiteral("bing"), QByteArray(
+        "{\"AS\":{\"Query\":\"原神\",\"FullResults\":1,\"Results\":["
+        "{\"Type\":\"VS\",\"Suggests\":[{\"Txt\":\"原神\"},{\"Txt\":\"原神云游戏\"}]},"
+        "{\"Type\":\"AS\",\"Suggests\":[{\"Txt\":\"原神wiki\"},{\"Txt\":\"原神\"}]}]}}"));
+    QCOMPARE(bing, QStringList({QStringLiteral("原神"), QStringLiteral("原神云游戏"),
+                                QStringLiteral("原神wiki")}));
+    const QStringList baidu = tb::parseSuggestResponse(QStringLiteral("baidu"), QByteArray(
+        "{\"q\":\"hello\",\"p\":false,\"g\":[{\"type\":\"sug\",\"q\":\"hello Kitty\"},"
+        "{\"type\":\"sug\",\"q\":\"hellotalk\"}]}"));
+    QCOMPARE(baidu, QStringList({QStringLiteral("hello Kitty"), QStringLiteral("hellotalk")}));
+    const QStringList google = tb::parseSuggestResponse(QStringLiteral("google"), QByteArray(
+        "[\"hello\",[\"hello world\",\"hello ai\"],[],{\"google:suggestsubtypes\":[[512]]}]"));
+    QCOMPARE(google, QStringList({QStringLiteral("hello world"), QStringLiteral("hello ai")}));
+    const QStringList ddg = tb::parseSuggestResponse(QStringLiteral("duckduckgo"), QByteArray(
+        "[{\"phrase\":\"hello world\"},{\"phrase\":\"hello kitty\"}]"));
+    QCOMPARE(ddg, QStringList({QStringLiteral("hello world"), QStringLiteral("hello kitty")}));
+    QVERIFY(tb::parseSuggestResponse(QStringLiteral("bing"), QByteArray("not json")).isEmpty());
+    QVERIFY(tb::parseSuggestResponse(QStringLiteral("baidu"), QByteArray()).isEmpty());
+
+    // Search-like predicate: URLs, internal pages and empty/`?` never ask.
+    QString query;
+    QVERIFY(tb::suggestQueryForInput(QStringLiteral("hello world"), QStringLiteral("bing"), &query));
+    QCOMPARE(query, QStringLiteral("hello world"));
+    QVERIFY(tb::suggestQueryForInput(QStringLiteral("?hello"), QStringLiteral("bing"), &query));
+    QCOMPARE(query, QStringLiteral("hello"));
+    QVERIFY(tb::suggestQueryForInput(QStringLiteral("原神"), QStringLiteral("bing"), &query));
+    QCOMPARE(query, QStringLiteral("原神"));
+    QVERIFY(!tb::suggestQueryForInput(QStringLiteral("github.com"), QStringLiteral("bing"), &query));
+    QVERIFY(!tb::suggestQueryForInput(QStringLiteral("https://a.example/x"), QStringLiteral("bing"), &query));
+    QVERIFY(!tb::suggestQueryForInput(QStringLiteral("breezer://settings"), QStringLiteral("bing"), &query));
+    QVERIFY(!tb::suggestQueryForInput(QStringLiteral("localhost:3000"), QStringLiteral("bing"), &query));
+    QVERIFY(!tb::suggestQueryForInput(QString(), QStringLiteral("bing"), &query));
+    QVERIFY(!tb::suggestQueryForInput(QStringLiteral("?"), QStringLiteral("bing"), &query));
+
+    // Async provider against a tiny local HTTP server.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    QByteArray lastRequest;
+    int requestCount = 0;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+        while (QTcpSocket *sock = server.nextPendingConnection()) {
+            sock->setProperty("tbBuf", QByteArray());
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                QByteArray buf = sock->property("tbBuf").toByteArray() + sock->readAll();
+                sock->setProperty("tbBuf", buf);
+                if (!buf.contains("\r\n\r\n"))
+                    return;
+                lastRequest = buf;
+                ++requestCount;
+                // "stalled" / "never" queries: accept but never answer.
+                if (buf.contains("stalled") || buf.contains("never"))
+                    return;
+                QByteArray body;
+                if (buf.contains("/sugrec"))
+                    body = QByteArray("{\"g\":[{\"q\":\"hello world\"},{\"q\":\"hellotalk\"},"
+                                      "{\"q\":\"a\"},{\"q\":\"b\"},{\"q\":\"c\"},{\"q\":\"d\"}]}");
+                else
+                    body = QByteArray("[\"x\",[\"one\"]]");
+                const QByteArray response =
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                    "Content-Length: " + QByteArray::number(body.size())
+                    + "\r\nConnection: close\r\n\r\n" + body;
+                sock->write(response);
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        }
+    });
+    const QUrl base(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+
+    tb::SuggestProvider provider;
+    provider.setProxySettings(tb::ProxySettings{});
+    provider.setEndpointBaseOverride(base);
+    QSignalSpy ready(&provider, &tb::SuggestProvider::suggestionsReady);
+    QSignalSpy failed(&provider, &tb::SuggestProvider::suggestionsFailed);
+
+    provider.request(QStringLiteral("baidu"), QStringLiteral("hello"));
+    QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 5000);
+    QCOMPARE(ready.at(0).at(0).toString(), QStringLiteral("baidu"));
+    QCOMPARE(ready.at(0).at(1).toString(), QStringLiteral("hello"));
+    const QStringList items = ready.at(0).at(2).toStringList();
+    QCOMPARE(items.size(), 5); // capped to kMaxSuggestions
+    QCOMPARE(items.first(), QStringLiteral("hello world"));
+    QVERIFY(lastRequest.contains("GET /sugrec?"));
+    QVERIFY(lastRequest.contains("wd=hello"));
+    QCOMPARE(requestCount, 1);
+
+    // Identical query is served from cache: no second HTTP request.
+    provider.request(QStringLiteral("baidu"), QStringLiteral("hello"));
+    QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 2000);
+    QCOMPARE(requestCount, 1);
+
+    // New query while previous is in flight: stale reply is dropped.
+    provider.request(QStringLiteral("baidu"), QStringLiteral("stalled"));
+    QTest::qWait(100);
+    provider.request(QStringLiteral("google"), QStringLiteral("fresh"));
+    QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 3, 5000);
+    QCOMPARE(ready.at(2).at(0).toString(), QStringLiteral("google"));
+    QCOMPARE(ready.at(2).at(1).toString(), QStringLiteral("fresh"));
+    QTest::qWait(300);
+    QCOMPARE(ready.count(), 3);
+    QCOMPARE(failed.count(), 0);
+
+    // Timeout: server accepts but never answers -> suggestionsFailed("timeout").
+    provider.request(QStringLiteral("bing"), QStringLiteral("never"));
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+    QCOMPARE(failed.at(0).at(2).toString(), QStringLiteral("timeout"));
+
+    // Disabled provider sends nothing.
+    provider.setEnabled(false);
+    const int beforeRequests = requestCount;
+    provider.request(QStringLiteral("baidu"), QStringLiteral("off"));
+    QTest::qWait(200);
+    QCOMPARE(ready.count(), 3);
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(requestCount, beforeRequests);
 }
 
 QTEST_MAIN(TestCore)
