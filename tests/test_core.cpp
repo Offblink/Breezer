@@ -2576,5 +2576,108 @@ void TestCore::suggestProviderParsesAndRequests()
     QCOMPARE(requestCount, beforeRequests);
 }
 
+void TestCore::tenderPickerClientProtocol()
+{
+    // Request serialization carries all protocol fields.
+    TenderPickerClient::Request req;
+    req.mode = QStringLiteral("save");
+    req.title = QStringLiteral("另存到");
+    req.filter = QStringLiteral("*.png");
+    req.startDir = QStringLiteral("C:/tmp");
+    req.suggestedName = QStringLiteral("pic.png");
+    req.defaultExt = QStringLiteral("png");
+    req.ownerHwnd = quintptr(0x1234);
+    req.ownerRect = QRect(10, 20, 800, 600);
+    const QByteArray payload = TenderPickerClient::buildRequestJson(req, QStringLiteral("id-1"));
+    const QJsonObject obj = QJsonDocument::fromJson(payload.trimmed()).object();
+    QCOMPARE(obj.value(QStringLiteral("v")).toInt(), 1);
+    QCOMPARE(obj.value(QStringLiteral("id")).toString(), QStringLiteral("id-1"));
+    QCOMPARE(obj.value(QStringLiteral("mode")).toString(), QStringLiteral("save"));
+    QCOMPARE(obj.value(QStringLiteral("title")).toString(), QStringLiteral("另存到"));
+    QCOMPARE(obj.value(QStringLiteral("filter")).toString(), QStringLiteral("*.png"));
+    QCOMPARE(obj.value(QStringLiteral("suggestedName")).toString(), QStringLiteral("pic.png"));
+    QCOMPARE(obj.value(QStringLiteral("defaultExt")).toString(), QStringLiteral("png"));
+    QCOMPARE(obj.value(QStringLiteral("ownerHwnd")).toString(), QStringLiteral("4660"));
+    QCOMPARE(obj.value(QStringLiteral("ownerRect")).toArray().size(), 4);
+
+    QString id;
+    QString result;
+    QStringList paths;
+    QString error;
+    QVERIFY(TenderPickerClient::parseResponse(
+        QByteArray("{\"v\":1,\"id\":\"id-1\",\"result\":\"ok\","
+                   "\"paths\":[\"C:/tmp/chosen.csv\"],\"error\":\"\"}"),
+        &id, &result, &paths, &error));
+    QCOMPARE(id, QStringLiteral("id-1"));
+    QCOMPARE(result, QStringLiteral("ok"));
+    QCOMPARE(paths, QStringList({QStringLiteral("C:/tmp/chosen.csv")}));
+    QVERIFY(!TenderPickerClient::parseResponse("not json", nullptr, nullptr, nullptr, nullptr));
+
+    // Fake Tender IPC endpoint round trip.
+    const QString serverName = QStringLiteral("Breezer.TenderPicker.Test.%1")
+                                   .arg(QCoreApplication::applicationPid());
+    QLocalServer::removeServer(serverName);
+    QLocalServer server;
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    QVERIFY(server.listen(serverName));
+    QByteArray receivedLine;
+    QObject::connect(&server, &QLocalServer::newConnection, &server, [&]() {
+        while (QLocalSocket *sock = server.nextPendingConnection()) {
+            QObject::connect(sock, &QLocalSocket::readyRead, sock, [&, sock]() {
+                QByteArray buf = sock->property("buf").toByteArray() + sock->readAll();
+                sock->setProperty("buf", buf);
+                const int nl = buf.indexOf('\n');
+                if (nl < 0)
+                    return;
+                receivedLine = buf.left(nl);
+                const QJsonObject request = QJsonDocument::fromJson(receivedLine).object();
+                const QByteArray response = QJsonDocument(QJsonObject{
+                    {QStringLiteral("v"), 1},
+                    {QStringLiteral("id"), request.value(QStringLiteral("id"))},
+                    {QStringLiteral("result"), QStringLiteral("ok")},
+                    {QStringLiteral("paths"), QJsonArray({QStringLiteral("C:/tmp/out.csv")})},
+                    {QStringLiteral("error"), QString()}
+                }).toJson(QJsonDocument::Compact) + "\n";
+                sock->write(response);
+                sock->flush();
+                sock->disconnectFromServer();
+            });
+            QObject::connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+        }
+    });
+
+    TenderPickerClient client;
+    client.setServerName(serverName);
+    QSignalSpy spy(&client, &TenderPickerClient::finished);
+    TenderPickerClient::Request openReq;
+    openReq.mode = QStringLiteral("open");
+    openReq.title = QStringLiteral("导入密码 CSV");
+    openReq.filter = QStringLiteral("*.csv");
+    openReq.startDir = QStringLiteral("C:/tmp");
+    client.pick(openReq);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000);
+    QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("ok"));
+    QCOMPARE(spy.at(0).at(1).toString(), QStringLiteral("C:/tmp/out.csv"));
+    QVERIFY(!receivedLine.isEmpty());
+    const QJsonObject received = QJsonDocument::fromJson(receivedLine).object();
+    QCOMPARE(received.value(QStringLiteral("mode")).toString(), QStringLiteral("open"));
+    QCOMPARE(received.value(QStringLiteral("title")).toString(), QStringLiteral("导入密码 CSV"));
+    QCOMPARE(received.value(QStringLiteral("filter")).toString(), QStringLiteral("*.csv"));
+
+    // No Tender listening: the client must fail fast so the caller can fall
+    // back to the local dialog.
+    TenderPickerClient offline;
+    offline.setServerName(QStringLiteral("Breezer.TenderPicker.Missing.%1")
+                              .arg(QCoreApplication::applicationPid()));
+    QSignalSpy offlineSpy(&offline, &TenderPickerClient::finished);
+    offline.pick(openReq);
+    QTRY_COMPARE_WITH_TIMEOUT(offlineSpy.count(), 1, 3000);
+    const QString offlineResult = offlineSpy.at(0).at(0).toString();
+    QVERIFY(offlineResult == QLatin1String("unavailable")
+            || offlineResult == QLatin1String("error"));
+
+    server.close();
+}
+
 QTEST_MAIN(TestCore)
 #include "test_core.moc"
