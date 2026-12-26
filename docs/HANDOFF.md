@@ -847,3 +847,172 @@ docs/shots: m9-newtab-suggest.png m9-omnibox-popup.png m9-bookmark-rail.png m9-b
 
 - `ShellController::topSites()` 上限 6 → **7**；`qml/NewTabPage.qml` tile 尺寸 104×84 → **88×76**（圆角 `shapeLg`、favicon 28、文字 11px、删除按钮 18×18），间距仍 8 → 7×88+6×8=664 ≤ 680（列宽），一行可完整显示 7 个（窄窗口仍横向滚动）。
 - 真机截图（7 个站点：DeepSeek/知乎/B站/Gitee/GitHub/微博/淘宝）：`docs/shots/m9-newtab-7sites.png`。
+
+---
+
+## 18. 下一轮需求 / 方案（2026-12-26 用户提出，尚未实现）：网页 `input[type=file]` 接入 Tender Picker（含多文件修改建议）
+
+> 需求：网站请求打开本地文件（`<input type=file>` 弹出的选择器）改走 Tender 的 Picker API（`Tender.Picker.v1`，即 Breezer 现有的 `TenderPickerClient` + `openPicker()` 通道），而不是 WebView2 原生对话框。用户已确认要写进 handoff，**本轮不实现**。
+
+### 18.1 结论
+
+- **可行，但不能在 WebView2 引擎层接管**：WebView2 SDK `1.0.3719.77` 的 `WebView2.h` 没有任何文件选择器钩子（无 picker / FileDialog / ShowOpenFile / FileSystemAccess，下载相关的只有 `add_SaveFileSecurityCheckStarting`）。原生 `<input type=file>` 对话框无法像 `DownloadStarting` / `NewWindowRequested` 那样被引擎事件拦截。
+- 可行路线是 **DOM 拦截 → 宿主弹 Tender Picker → 回填 `File` 到 input**：
+  - 注入脚本 capture 阶段 `click` 拦截 `input[type=file]`（含 `<label for>` 与 `input.click()`），`preventDefault` + `stopImmediatePropagation`，读 `multiple`/`accept`，`chrome.webview.postMessage({type:'filePickerRequest', ...})`；
+  - 宿主复用 `ShellController::openPicker`（Tender 优先、`busy/locked/unavailable/error` 回退本地 `SaveFileDialog`）；
+  - 选中后宿主读文件 → 页面构造 `File` → `DataTransfer` → `input.files=dt.files` → 派发 `input`/`change`。
+- **单文件上传**已可完整实现；**多文件上传**需要先给 Tender Picker API 加 `multi` 支持（v1 目前 `multi:true` 直接报错），或在 Breezer 侧连续弹多次单选（体验差，不推荐）。
+
+### 18.2 已证事实（2026-12-26，本机）
+
+| 项 | 事实 | 证据 |
+|---|---|---|
+| WebView2 文件选择器 | SDK 无任何文件选择器/对话框 API | `~/.nuget/packages/microsoft.web.webview2/1.0.3719.77/build/native/include/WebView2.h` 全文件搜 picker/FileDialog/ShowOpenFile 零命中；只有 `SaveFileSecurityCheckStarting` |
+| Tender Picker v1 多选 | `multi` 必须是 `false`；`true` → `error: multi-select is not supported`；响应 `paths` 是数组（为未来多选留形状），v1 恒 1 个 | `Tender/docs/PICKER-API.md` §2/§3/§7；`Tender/src/core/PickerIpcService.cpp:210-211`（拒 `multi`）、`:261`（写死 `req.multi=false`）；`Tender/src/core/FilePickerService.cpp:1283-1286`（`selectAll()` 空实现，注释 "Picker selection is single-item; no multi-select."） |
+| Tender 选择模型 | `FileListModel` 已具备多选原语：`selectOnly(row)` / `selectRange(from,to,add)` / `selectPaths(names)` / `selectAll()` / `selectedPaths()` / `selectedCount()`；QML 网格点击已把 `ctrl/shift` 传给 `Picker.selectRow(index, ctrl, shift)`，但 `FilePickerService::selectRow` 用 `Q_UNUSED(ctrl); Q_UNUSED(shift)` 并固定 `selectOnly(row)` | `Tender/src/core/FileListModel.h:77-87`；`FilePickerService.cpp:1243-1258`；`qml/FilePickerWindow.qml:834-838` |
+| Tender IPC 响应 | `PickerIpcService::makeResponse(id,result,paths,error)` 已接收 `QStringList` 并序列化为 `paths` 数组（转 Windows 反斜杠）；`finish()` 也是 `QStringList` | `Tender/src/core/PickerIpcService.cpp:181-188, 269-282` |
+| Tender Shell 结果回传 | `handlePickerIpcRequest` 只把 `mode` 映射成 `openFile/pickFolder/saveFile` 调 `openPickerInternal`（不传 multi）；`handlePickerResult(accepted, path)` 单路径，API requester 时 `finish("ok", {path}, "")` | `Tender/src/shell/ShellController.cpp:2202-2264`；`openPickerInternal` 声明 `ShellController.h:696` |
+| Breezer 侧现状 | `TenderPickerClient::Request` 已有 `multi` 字段且 `buildRequestJson` 已写 `multi`；`parseResponse` 已解析完整 `paths` 数组；但 `pick()` 的完成回调只取 `paths.first()`，`finished(result, path, error)` 只传单路径。`openPicker()` 目前不设 `multi`，且新请求会取消上一个 pending picker（`m_pickerPending`） | `TenderBrowser/src/core/TenderPickerClient.h` / `.cpp:53,69-88,150,186`；`ShellController.cpp:2900-2970, 3043-3055` |
+| Breezer 注入/消息通道 | `kContextMenuDomProbe` 在每个文档创建时注入（已有 `mousemove`/`contextmenu` 监听），`WebMessageReceived` 目前只识别 `{type:'edgeHover'}` | `src/engine/WebView2Engine.cpp:66`（脚本）、`:718-736`（WebMessageReceived） |
+| Breezer 本地回退 | `SaveFileDialog.qml` 的 open 模式也是单选；`LocalStaticServer` 已有 127.0.0.1 + 32hex token + Range，可作大文件 fetch 源（注意站点 CSP `connect-src`） | `qml/SaveFileDialog.qml`；`src/core/route/LocalStaticServer.h` |
+
+### 18.3 Breezer 侧实现设计（单文件 + 多文件）
+
+**A. 注入脚本（`WebView2Engine.cpp` 的 `kContextMenuDomProbe` 同一 IIFE 内追加）**
+
+1. `window.__breezerFileInputs = {}`（id → input 元素映射，便于回填）。
+2. `click` capture 监听（`addEventListener('click', handler, true)`）：
+   - 命中判定：`e.target` 是 `input[type=file]`，或 `e.target.closest('label[for]')` 对应的 `document.getElementById(label.htmlFor)` 是 `input[type=file]`；
+   - 用户手势门槛：`navigator.userActivation && navigator.userActivation.isActive` 为 false 时**不拦截**（防恶意站点循环弹选择器；注意 `input.click()` 由用户点击 handler 触发时 `isActive` 仍为 true）；
+   - `e.preventDefault(); e.stopImmediatePropagation();`（必须在火狐/站点监听前；确保不会触发站点自己的点击逻辑或原生对话框）；
+   - 生成 id（如 `Date.now().toString(36) + random`），`window.__breezerFileInputs[id] = input`；
+   - `read multiple = !!input.multiple`，`accept = input.getAttribute('accept') || ''`，`webkitdirectory = input.hasAttribute('webkitdirectory')`（为 true 时直接放行原生：`webkitRelativePath` 无法伪造）；
+   - `window.chrome.webview.postMessage(JSON.stringify({type:'filePickerRequest', id, multiple, accept}))`。
+3. 回填 API：`window.__breezerDeliverFiles = function(id, files)`，`files` 为 `[{name, mime, b64}]`：
+   - 每个 b64 → `atob` → `Uint8Array` → `new File([bytes], name, {type: mime || ''})`；
+   - `var dt = new DataTransfer(); files.forEach(f => dt.items.add(f));` → `input.files = dt.files`；
+   - 依次派发 `new Event('input',{bubbles:true})`、`new Event('change',{bubbles:true})`；
+   - 清理 `__breezerFileInputs[id]`，返回 `'ok'`（或错误字符串）。
+   - 另提供 `window.__breezerCancelFileInput(id)` 只清理映射（用户取消选择时调用）。
+4. 大文件不走 base64 的备选：宿主把选中文件临时注册到 `LocalStaticServer`（新 `urlForTempFile(path)` 或复用 `urlForLocalPath` 的 root 注册 + 一次性 token），页面 `fetch(url) → blob() → File`；风险是站点 CSP `connect-src` 可能禁止 localhost。建议**先做 base64 方案并设阈值**（如单文件/总大小 ≤ 32 MiB；`ExecuteScript` 字符串总大小上限需实测，分块可写到 `window.__breezerFileChunks[id]` 再组装）。
+
+**B. 引擎层（`BrowserEngine.h` / `WebView2Engine.cpp`）**
+
+- `WebMessageReceived` 解析 `{type:'filePickerRequest', id, multiple, accept}` → 发新信号
+  `void fileInputRequested(const QString &id, bool multiple, const QString &accept)`（加到 `BrowserEngine.h` 信号表）。
+- `WebView2Engine` 需暴露两个方法给 Shell：`deliverFiles(const QString &inputId, const QList<QFileEntry>&)`（内部生成 `__breezerDeliverFiles` 脚本并 `ExecuteScript`）、`cancelFileInput(const QString &inputId)`。
+- 多标签注意：信号连接时带 `tabId`（如 `contentLeftEdgeHoverChanged` 的写法，`ShellController.cpp:1514`），只处理 activeTab 或按 tabId 记录归属引擎。
+
+**C. Shell 层（`ShellController.h/.cpp`）**
+
+- 新增结构 `PendingWebFileRequest { QPointer<WebView2Engine> engine; QString inputId; bool multiple; QString accept; }` 与队列（目前 `openPicker` 是单请求且会 cancel 上一个；网页连续触发时应排队或对第二个请求回 `cancelFileInput`）。
+- `acceptToFilter(accept)` 纯函数（放 `Omnibox`/`NavigationRules` 或新 `FileAccept`，需单测）：
+  - 空 / `*/*` / `*` → `*.*`；
+  - `image/*` → `*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.svg;*.avif`；`audio/*` → `*.mp3;*.wav;*.flac;*.aac;*.ogg;*.m4a`；`video/*` → `*.mp4;*.webm;*.mkv;*.mov;*.avi`；
+  - `application/pdf` → `*.pdf`；`text/*` → `*.txt;*.csv;*.md;*.json;*.html`（或按已知扩展名）；
+  - `.ext` / `*.ext` / `ext` → `*.ext`（原样保留下划线）；
+  - 混合多项用 `;` 连接并去重；未知 MIME 忽略；`accept` 里含 `.` 扩展名优先精确匹配。
+- `fileInputRequested` 槽：校验手势/长度后调 `openPicker("open", "选择文件"（multiple 时可 "选择文件（可多选）"）, filter, "", "", "", purpose="webFile")`。
+- `openPicker` 增加 `bool multi = false`（默认 false 不改现有 5 个调用点）设 `TenderPickerClient::Request.multi`；`ShellController` 记录 `m_pickerMulti`。
+- 结果：
+  - `ok` → 读文件（`QFileInfo` 校验存在/非目录）；单/多文件全部读入并组装 `[{name, mime, b64}]`（MIME 按扩展名表：png/jpg/webp/gif/svg/pdf/txt/csv/json/mp4/mp3/zip… 未知用 `application/octet-stream`）；调 `engine->deliverFiles(inputId, files)`；
+  - `cancelled` → `engine->cancelFileInput(inputId)`，**不**回退/重弹；
+  - `busy` / `locked` / `unavailable` / `error` → 回退本地 `SaveFileDialog`（open 模式；目前单选，见 18.4 Breezer 配套）。
+- `acceptPickerPath` / `saveDialogConfirm` 之后的 purpose 分支加 `webFile`；本地回退对话框确认后同样走读文件 → 回填。
+- 文件大小/数量上限：建议单文件、整批均可配置（如单文件 ≤ 64 MiB、总 ≤ 128 MiB、数量 ≤ 20）；超限 `showStatus("文件过大，已取消上传")` 并发 `cancelFileInput`。base64 整批一次 `ExecuteScript` 之前先实测字符串大小（Qt WebView2 CDP `ExecuteScript` 大字符串开销）。
+- 安全：回填只允许 `ok` 路径；不把网页提供的 `accept` 当路径/命令；`postMessage` 来自页面不可信，要校验 `id` 为我们刚生成的格式、同一时间只接受 1 个 pending；对 `webkitdirectory` 不拦截。
+
+**D. 多文件回填细节**
+
+- `files` 数组顺序 = 用户选择顺序 = `Tender paths[]` 顺序；`DataTransfer.items.add` 按该顺序；页面 `input.files` 顺序一致。
+- 一批文件必须**一次性**赋给 `input.files` 并只派发一次 `change`（分次赋值会覆盖 `input.files`）。
+- `input.multiple == false` 时 Breezer 强制 `multi=false`；Tender 返回多路径（若错配）只取第一个并提示。
+
+### 18.4 多文件修改建议
+
+#### A. Tender 侧（Picker API v1 扩展，保持 `v=1` 向后兼容）
+
+`multi:true` 以前固定报错，放开它属于向后兼容扩展（旧客户端发送 true 只会从 error 变成 ok）；`paths` 已是数组，响应形状无需改。
+
+1. **`src/core/PickerIpcService.cpp`**
+   - `parseRequest`（`:210-211`）：删除一律拒绝；读取 `multi`（若存在必须为 bool，否则 `invalid field type`）；`req.multi = multi`（替换 `:261` 的 `req.multi = false`）。
+   - 限制：`multi=true` 仅允许 `mode == "open"`；在 `ShellController::handlePickerIpcRequest`（或 parseRequest 传 mode 后）对 `folder`/`save` 返回 `error: "multi-select is only supported in open mode"`；同时保留旧错误串 `multi-select is not supported` 仅作兼容说明（可选）。
+   - 数量/大小：建议 `kMaxMultiPaths = 100`（超出 `error: "too many files"`）；单行响应仍走 64KiB 请求上限不变（响应可略大；`sendAndClose` 无硬上限，文档注明）。
+2. **`src/core/FilePickerService.h/.cpp`**
+   - 新增 `Q_PROPERTY(bool multi READ multi NOTIFY modeChanged)` + `bool m_multi=false`；`open` 入口增加 `setMulti(bool)`（其他 mode 强制 false；`saveFile`/`pickFolder` 忽略）。
+   - `selectRow(int row, bool ctrl, bool shift)`（`:1243`）：
+     - 非 multi 保持 `selectOnly(row)`；
+     - multi：`shift` 且存在 anchor → `m_model.selectRange(anchor, row, true)`；`ctrl` → 以 `m_model.selectedPaths()` 为集合切换当前项 path（`selectPaths(newList)`）；普通点击 `selectOnly(row)` 并更新 `m_anchorRow=row`；文件夹/不可选条目按现有 `entrySelectable` 忽略；
+     - 保持 `m_selectedPath` 与 `selectedPath()` 兼容（多选时返回首个/当前项）。
+   - 新增 `QStringList selectedPathsOrdered() const`：按 `m_model.entries()` 顺序收集 `selectedPaths()` 中属于当前目录且可选的**非目录**文件（当前 `selectedPath()` 就是遍历 entries 保持顺序，`FileListModel::selectedPaths()` 是 `QSet` 无序，别直接返回）。
+   - `selectAll()`（`:1283`）：multi 时选中当前目录所有 `entrySelectable` 文件；`clearSelection` 不动。
+   - `accept()`（`:1091`）：multi 时 `paths = selectedPathsOrdered()`，空则不接受；emit 新信号 `pickedMany(const QStringList &paths)`（保留现有 `picked(QString)` 给单选调用方与测试；或者统一改 `picked(QStringList)` 并全量更新调用点——推荐新增信号，改动最小）。双参 `confirmEnabled()` 同步：multi 时 `!selectedPathsOrdered().isEmpty()`；`statusText()` 已显示「已选 N 项」可复用；`activateRow` 双击文件时若多选了则按当前选择接受，否则 `selectOnly+accept`（目录仍导航）。
+   - `loadDirectory/navigate/back/forward/up`：清空 anchor、按现有逻辑清 model 选择。
+3. **`src/shell/ShellController.cpp`（Tender）**
+   - `openPickerInternal`（声明 `ShellController.h:696`，实现 `.cpp:2114`）追加 `bool multi=false` 形参，存入 `m_pickerMulti`；传给 `FilePickerService::setMulti()`；`handlePickerIpcRequest:2226` 传入 `request.multi`。
+   - 连接 `FilePickerService::pickedMany` → 新 `handlePickerResultMany(const QStringList &paths)`：API requester 时 `m_pickerIpc->finish("ok", paths, "")`；非 API 路径通常单文件保留原行为（取 `paths.first()` 或按 requester 分支）。
+   - `handlePickerResult(bool, const QString &path)` 保持给单选；multi 专用分支走 `handlePickerResultMany`，并同步清理 `m_pickerRequester/context/window`（复用同一收尾逻辑，抽 `finishPickerWindow()`）。
+4. **`qml/FilePickerWindow.qml`**
+   - 网格 delegate 已传 `ctrl/shift`（`:834-838`），无需改事件接线；确认 `cardSlot.selected` 随 `selectionChanged` 刷新（模型 role 已存在）。
+   - 主按钮文案：multi 时 `Picker.selectedCount > 1 ? "打开 N 项" : "打开"`（当前绑定 `Picker.primaryText`）；状态栏/提示补「Ctrl/Shift 多选，Ctrl+A 全选」；若有快捷键区绑定 `Picker.selectAll()`。
+   - 保存模式文件名单逻辑不受影响（multi 仅 open）。
+5. **`docs/PICKER-API.md`**
+   - §2 表 `multi`：「`true` 仅 `mode=open` 有效；`save/folder` 传 true 返回 `error: multi-select is only supported in open mode`；默认 false；最多 100 个」；
+   - §2.2/§3 `paths`：`ok` 时长度 1..N（N=多选数），顺序为用户选择顺序（= 点击/Shift 范围/全选的展示顺序）；`cancelled` 空；
+   - §5 示例、§6 错误清单（删/替换 `multi-select is not supported`）、§7「v1 多选扩展」兼容性说明、§8 限制表把「单选」改为「open 支持多选，save/folder 单选」。
+6. **Tender 测试**（`Tender/tests/test_core.cpp` 里 picker 段，`QSignalSpy pickedSpy` 在 ~4144 起）：
+   - `parseRequest`：`multi:true` + `open` 通过；`save`/`folder` + true 报错；`multi` 非 bool 报错；
+   - `makeResponse`：多路径 `paths` 顺序与反斜杠转换；
+   - `FilePickerService`：multi 下 Ctrl 切换、Shift 范围、全选、过滤（不匹配文件不可选）、`pickedMany` 顺序、取消清空；单选模式回归（现有测试不破）；
+   - `ShellController` API 路径：`finish("ok", {p1,p2})` 响应 JSON；
+   - probe/scratch：`Tender.exe --allow-multiple --picker-ipc-name <name>` 起实例，用 Breezer 或 Python `QLocalSocket` 客户端发 `multi:true` 验证回包（注意 scratch 实例必须显式给 `--picker-ipc-name`，见 PICKER-API §7）。
+
+#### B. Breezer 侧配套（多文件）
+
+1. `src/core/TenderPickerClient.h/.cpp`：`Request.multi` 已存在/已序列化，无需新增字段；**信号改为携带列表**：`finished(const QString &result, const QStringList &paths, const QString &error)`（`parseResponse` 已产出 `QStringList`，改 `pick()` 处 `paths.first()` 截断为直接传 `paths`；`busy` 分支传 `{}`）；更新 `ShellController` 两处连接（`:884` 等）与 `TenderPickerClient` 单测（`tenderPickerClientProtocol` 里若干 `finished` 断言改为 `QStringList` / 取 first）。
+2. `ShellController::openPicker` 增加 `bool multi=false` 参数；`req.multi = multi && mode=="open"`；`m_pickerMulti`；`m_saveDialogMulti` 传给本地回退。
+3. 结果处理改 `QStringList`：purpose=`webFile` 时逐路径读文件、全部打包回填；其余 purpose 取 `paths.value(0)` 保持原逻辑。
+4. 本地回退 `qml/SaveFileDialog.qml`：多文件请求时若 Tender 不可用，短期可降级单文件（提示"当前选择器仅支持单选"），或后续加 Ctrl/Shift 多选（`open` 模式列表选择集合）——建议先记 TODO，不阻塞 Tender 多选主路径。
+5. `docs/HANDOFF.md` 已在本节记录；实现后更新本文件与 `docs/UIUX.md`。
+
+### 18.5 验收配方（实现后）
+
+**Breezer（本机测试页 `file-input.html`，本地 http.server）**
+- `<input type=file id=f1>` 点击 → 弹 Tender 选择器（scratch Tender：`Tender.exe --allow-multiple --picker-ipc-name Breezer.TestPicker` + Breezer `--tender-picker-ipc Breezer.TestPicker`）；选 1 文件 → 页面 `f1.files.length==1`、`name/size/type` 与真实文件一致、`change` 回调输出文件名；`input.value` 清空后重选仍生效。
+- `<label for=f2>` + 隐藏 input、以及 `<button onclick="f3.click()">` 同样被接管；`accept=".png,image/jpeg"` → Tender filter 只允许对应扩展名；`multiple` input → Tender 选择器可多选，回填 `files.length==N` 且顺序一致；`webkitdirectory` 不拦截（走原生）；`showOpenFilePicker()` 站点明确不支持（保留 WebView2 行为）。
+- 取消：Tender 回 `cancelled` → 不弹本地回退、不重复弹；Tender 未启动/`busy`/`locked` → 回退本地 `SaveFileDialog` 单选（提示）；文件超大 → 状态条提示、不产生空 `input.files`。
+- 防循环：页面脚本无用户手势 `input.click()` → 不弹（`userActivation.isActive` 为 false）。
+- 回归：`BreezerTests` 全绿；原有 5 个 `openPicker` 调用点（密码 CSV/ Cookie/ Ctrl+O / 路由路径 / 图片另存到）不受影响。
+
+**Tender 多选**
+- `ctest`/`test_core` 全绿；scratch 实例 `multi:true` + `mode=open` 回 `{"result":"ok","paths":["...","..."]}` 顺序正确；`mode=save`/`folder` + `multi:true` 回 error；UI Ctrl 点击/Shift 范围/Ctrl+A + 双击/按钮接受；`statusText` 显示已选数量。
+
+### 18.6 明确不支持 / 限制（实现前对用户说清）
+
+- `showOpenFilePicker()`（File System Access API）：无法伪造 `FileSystemFileHandle`，回填不了；保留 WebView2 行为/不支持。
+- `<input webkitdirectory>` 文件夹上传：`webkitRelativePath` 只读，无法伪造 → 放行原生。
+- 站点若检查 `event.isTrusted` 或依赖原生 `click` 路径，可能不认 synthetic `change`；大多数上传组件（`input.files` + `change`）可工作。
+- 拖拽上传（drop 文件）不是 `input[type=file]` 点击，不在此方案范围；`<input type=file>` 的 `capture`（摄像头直采）忽略。
+- base64 回填受 `ExecuteScript` 字符串大小/内存限制，超大视频需另做 `LocalStaticServer` fetch（站点 CSP `connect-src` 可能拦 localhost）。
+- Breezer 本地回退 `SaveFileDialog.qml` 仍单选（多选需另加）。
+
+### 18.7 涉及文件清单（预计）
+
+```
+Breezer:
+  src/engine/WebView2Engine.cpp        kContextMenuDomProbe 增加 file input 拦截/回填 API；WebMessageReceived 处理 filePickerRequest；deliverFiles/cancelFileInput
+  src/engine/BrowserEngine.h           +fileInputRequested 信号
+  src/shell/ShellController.{h,cpp}    PendingWebFileRequest 队列；acceptToFilter；openPicker multi 参数；purpose=webFile 结果处理与回填；本地回退
+  src/core/TenderPickerClient.{h,cpp}  finished 信号改 QStringList；pick() 保留完整 paths
+  src/core/Omnibox.{h,cpp} 或新文件    acceptToFilter 纯函数 + 单测
+  qml/SaveFileDialog.qml               （可选/短期）多选降级提示
+  tests/test_core.cpp                  +acceptToFilter、+picker multi 响应/回退、+Breezer 协议路径
+
+Tender:
+  src/core/PickerIpcService.cpp        parseRequest 支持 multi(bool, 仅 open)、req.multi 透传、上限
+  src/core/FilePickerService.{h,cpp}   multi 属性、selectRow ctrl/shift、selectedPathsOrdered、selectAll、accept/pickedMany、confirmEnabled/statusText
+  src/shell/ShellController.{h,cpp}    openPickerInternal 加 multi；handlePickerIpcRequest 透传/校验；handlePickerResultMany → finish(ok, paths)
+  qml/FilePickerWindow.qml             多选状态/按钮文案/全选快捷键/提示
+  docs/PICKER-API.md                   multi 语义、paths 多元素、错误表、兼容说明
+  tests/test_core.cpp                  picker multi 用例 + 回归
+```
