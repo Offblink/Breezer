@@ -11,6 +11,13 @@ Item {
     property bool clearCache: true
     property bool clearCookies: true
     property bool clearDownloads: true
+    // Password manager overlay form state.
+    property bool passwordDialogOpen: false
+    property string pwHost: ""
+    property string pwUser: ""
+    property string pwPass: ""
+    property string pwNote: ""
+    property bool pwShowPass: false
 
     Connections {
         target: browser
@@ -376,6 +383,58 @@ Item {
                 }
             }
 
+            // ---- 密码与 Cookie ----
+            SectionCard {
+                width: col.width
+                title: "密码与 Cookie"
+
+                SettingRow {
+                    width: parent.width
+                    label: "密码管理器"
+                    desc: "已保存 " + (browser ? browser.passwords.length : 0)
+                          + " 条登录信息 · DPAPI 加密（仅当前 Windows 用户可解密）"
+                    DialogButton {
+                        text: "管理密码…"
+                        onClicked: page.passwordDialogOpen = true
+                    }
+                }
+                SettingRow {
+                    width: parent.width
+                    label: "自动填充已保存的密码"
+                    desc: "页面加载后自动填入空登录表单；不匹配的站点不会填充"
+                    ToggleSwitch {
+                        checked: browser.passwordAutofill
+                        onToggled: (value) => browser.setPasswordAutofill(value)
+                    }
+                }
+                SettingRow {
+                    width: parent.width
+                    label: "从 Edge 导入密码"
+                    desc: "读取 Edge Login Data（v10 DPAPI 可解密；v20 App-Bound 需从 Edge 导出 CSV 再导入）"
+                    DialogButton {
+                        text: "从 Edge 导入"
+                        onClicked: browser.importEdgePasswords()
+                    }
+                    DialogButton {
+                        text: "导入 CSV…"
+                        onClicked: browser.importPasswordsFile()
+                    }
+                }
+                SettingRow {
+                    width: parent.width
+                    label: "导入 Cookie"
+                    desc: "从 Edge 导入或导入 Netscape cookies.txt（Edge 运行时数据库被占用，可先导出文件）"
+                    DialogButton {
+                        text: "从 Edge 导入"
+                        onClicked: browser.importEdgeCookies()
+                    }
+                    DialogButton {
+                        text: "导入文件…"
+                        onClicked: browser.importCookiesFile()
+                    }
+                }
+            }
+
             // ---- 站点权限 ----
             SectionCard {
                 width: col.width
@@ -471,10 +530,31 @@ Item {
 
     // ---- 清除浏览数据 dialog (page overlay) ----
     Rectangle {
+        id: clearOverlay
         visible: page.clearDialogOpen
         anchors.fill: parent
         z: 100
         color: Expressive.scrim
+        onVisibleChanged: if (visible) clearOverlayPop.start()
+        ParallelAnimation {
+            id: clearOverlayPop
+            NumberAnimation {
+                target: clearOverlay
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: browser && browser.reducedMotion ? 1 : 160
+                easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: clearCard
+                property: "scale"
+                from: 0.94
+                to: 1
+                duration: browser && browser.reducedMotion ? 1 : 180
+                easing.type: Easing.OutCubic
+            }
+        }
 
         MouseArea {
             anchors.fill: parent
@@ -482,6 +562,7 @@ Item {
         }
 
         Rectangle {
+            id: clearCard
             width: 400
             height: clearCol.implicitHeight + 44
             anchors.centerIn: parent
@@ -547,6 +628,390 @@ Item {
                     DialogButton {
                         text: "取消"
                         onClicked: page.clearDialogOpen = false
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- password manager overlay ----
+    Rectangle {
+        id: pwOverlay
+        visible: page.passwordDialogOpen
+        anchors.fill: parent
+        z: 100
+        color: Expressive.scrim
+        onVisibleChanged: if (visible) pwOverlayPop.start()
+        ParallelAnimation {
+            id: pwOverlayPop
+            NumberAnimation {
+                target: pwOverlay
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: browser && browser.reducedMotion ? 1 : 160
+                easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: pwCard
+                property: "scale"
+                from: 0.94
+                to: 1
+                duration: browser && browser.reducedMotion ? 1 : 180
+                easing.type: Easing.OutCubic
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: page.passwordDialogOpen = false
+        }
+
+        Rectangle {
+            id: pwCard
+            width: Math.min(600, page.width - 48)
+            height: Math.min(640, page.height - 64)
+            anchors.centerIn: parent
+            radius: Expressive.shapeXl
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            MouseArea { anchors.fill: parent }
+
+            Column {
+                id: pwCol
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 10
+
+                Row {
+                    width: parent.width
+                    Text {
+                        width: parent.width - 36
+                        text: "密码管理器"
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 18
+                        font.weight: Font.Medium
+                    }
+                    Rectangle {
+                        width: 28
+                        height: 28
+                        radius: Expressive.shapeFull
+                        color: pwCloseMouse.containsMouse ? Expressive.hover : "transparent"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\uE8BB"
+                            color: Expressive.contentVariant
+                            font.family: "Segoe MDL2 Assets"
+                            font.pixelSize: 10
+                        }
+                        MouseArea {
+                            id: pwCloseMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: page.passwordDialogOpen = false
+                        }
+                    }
+                }
+
+                // Saved credentials list.
+                Rectangle {
+                    width: parent.width
+                    height: parent.height - 230
+                    radius: Expressive.shapeLg
+                    color: Expressive.surfaceContainerLow
+                    border.width: 1
+                    border.color: Expressive.outlineVariant
+                    clip: true
+
+                    Text {
+                        visible: (!browser || browser.passwords.length === 0)
+                        anchors.centerIn: parent
+                        text: "尚未保存任何密码"
+                        color: Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 13
+                    }
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        contentWidth: width
+                        contentHeight: pwList.implicitHeight
+                        clip: true
+
+                        Column {
+                            id: pwList
+                            width: parent.width
+                            spacing: 2
+                            Repeater {
+                                model: browser ? browser.passwords : []
+                                delegate: Rectangle {
+                                    width: pwList.width
+                                    height: 40
+                                    radius: Expressive.shapeSm
+                                    color: pwRowMouse.containsMouse ? Expressive.hover : "transparent"
+                                    Column {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 10
+                                        anchors.right: pwDel.left
+                                        anchors.rightMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 1
+                                        Text {
+                                            width: parent.width
+                                            text: modelData.host + (modelData.username.length > 0
+                                                                    ? "  ·  " + modelData.username : "")
+                                            color: Expressive.content
+                                            font.family: Expressive.fontFamily
+                                            font.pixelSize: 13
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            visible: (modelData.note || "").length > 0
+                                            width: parent.width
+                                            text: modelData.note || ""
+                                            color: Expressive.contentVariant
+                                            font.family: Expressive.fontFamily
+                                            font.pixelSize: 11
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                    Rectangle {
+                                        id: pwDel
+                                        width: 30
+                                        height: 30
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        radius: Expressive.shapeFull
+                                        color: pwDelMouse.containsMouse ? Expressive.error : "transparent"
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "\uE74D"
+                                            color: pwDelMouse.containsMouse
+                                                ? Expressive.contentError : Expressive.contentVariant
+                                            font.family: "Segoe MDL2 Assets"
+                                            font.pixelSize: 12
+                                        }
+                                        MouseArea {
+                                            id: pwDelMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            onClicked: browser.removePassword(modelData.id)
+                                        }
+                                    }
+                                    MouseArea {
+                                        id: pwRowMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        z: -1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Add credential form.
+                Text {
+                    text: "添加或更新登录信息"
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                }
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    Rectangle {
+                        width: (parent.width - 8) / 2
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: Expressive.surfaceContainerHigh
+                        border.width: 1
+                        border.color: pwHostInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                        TextInput {
+                            id: pwHostInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Expressive.content
+                            selectionColor: Expressive.primaryContainer
+                            selectedTextColor: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            clip: true
+                            text: page.pwHost
+                            onTextEdited: page.pwHost = text
+                            onAccepted: pwUserInput.forceActiveFocus()
+                        }
+                        Text {
+                            visible: pwHostInput.text.length === 0
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "网站主机（如 example.com）"
+                            color: Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                        }
+                    }
+                    Rectangle {
+                        width: (parent.width - 8) / 2
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: Expressive.surfaceContainerHigh
+                        border.width: 1
+                        border.color: pwUserInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                        TextInput {
+                            id: pwUserInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Expressive.content
+                            selectionColor: Expressive.primaryContainer
+                            selectedTextColor: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            clip: true
+                            text: page.pwUser
+                            onTextEdited: page.pwUser = text
+                            onAccepted: pwPassInput.forceActiveFocus()
+                        }
+                        Text {
+                            visible: pwUserInput.text.length === 0
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "用户名"
+                            color: Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    Rectangle {
+                        width: parent.width - pwGenBtn.width - pwShowBtn.width - 16
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: Expressive.surfaceContainerHigh
+                        border.width: 1
+                        border.color: pwPassInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                        TextInput {
+                            id: pwPassInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Expressive.content
+                            selectionColor: Expressive.primaryContainer
+                            selectedTextColor: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            clip: true
+                            echoMode: page.pwShowPass ? TextInput.Normal : TextInput.Password
+                            text: page.pwPass
+                            onTextEdited: page.pwPass = text
+                            onAccepted: pwSaveBtn.save()
+                        }
+                        Text {
+                            visible: pwPassInput.text.length === 0
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "密码"
+                            color: Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                        }
+                    }
+                    DialogButton {
+                        id: pwShowBtn
+                        text: page.pwShowPass ? "隐藏" : "显示"
+                        onClicked: page.pwShowPass = !page.pwShowPass
+                    }
+                    DialogButton {
+                        id: pwGenBtn
+                        text: "生成密码"
+                        onClicked: {
+                            page.pwPass = browser.generatePassword()
+                            page.pwShowPass = true
+                        }
+                    }
+                }
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    Rectangle {
+                        width: parent.width - pwSaveBtn.width - 8
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: Expressive.surfaceContainerHigh
+                        border.width: 1
+                        border.color: pwNoteInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                        TextInput {
+                            id: pwNoteInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Expressive.content
+                            selectionColor: Expressive.primaryContainer
+                            selectedTextColor: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            clip: true
+                            text: page.pwNote
+                            onTextEdited: page.pwNote = text
+                            onAccepted: pwSaveBtn.save()
+                        }
+                        Text {
+                            visible: pwNoteInput.text.length === 0
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "备注（可选）"
+                            color: Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                        }
+                    }
+                    Rectangle {
+                        id: pwSaveBtn
+                        width: 84
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: pwSaveMouse.containsMouse ? Expressive.primary : Expressive.primaryContainer
+                        function save() {
+                            if (page.pwHost.trim().length === 0 || page.pwPass.length === 0)
+                                return
+                            browser.addPassword(page.pwHost, page.pwUser, page.pwPass, page.pwNote)
+                            page.pwHost = ""
+                            page.pwUser = ""
+                            page.pwPass = ""
+                            page.pwNote = ""
+                            page.pwShowPass = false
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "保存"
+                            color: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: pwSaveMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: pwSaveBtn.save()
+                        }
                     }
                 }
             }

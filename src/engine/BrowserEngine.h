@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QRect>
 #include <QString>
+#include <QVariantList>
 
 #include <functional>
 
@@ -49,6 +50,9 @@ public:
     virtual void clickAt(double x, double y, std::function<void(bool ok)> callback) = 0;
     // Resolve a pending permission request; allow=false denies.
     virtual void resolvePermission(int requestId, bool allow) = 0;
+    // Import cookies into the engine's cookie jar. Each entry is a map with
+    // name/value/domain/path/secure/httpOnly/sameSite(+1)/expires(unix s, -1 session).
+    virtual void addCookies(const QVariantList &cookies) { Q_UNUSED(cookies); }
     virtual void close() = 0;
 
 signals:

@@ -126,6 +126,20 @@ class ShellController : public QObject
     Q_PROPERTY(bool confirmCloseWithDownloads READ confirmCloseWithDownloads NOTIFY settingsChanged)
     Q_PROPERTY(int historyMaxItems READ historyMaxItems NOTIFY settingsChanged)
     Q_PROPERTY(bool closeConfirmVisible READ closeConfirmVisible NOTIFY closeConfirmChanged)
+    // Password manager / cookie import / window animations.
+    Q_PROPERTY(QVariantList passwords READ passwords NOTIFY passwordsChanged)
+    Q_PROPERTY(bool passwordAutofill READ passwordAutofill NOTIFY settingsChanged)
+    Q_PROPERTY(bool windowAnimationsEnabled READ windowAnimationsEnabled CONSTANT)
+    // Link drag-over-tab-strip highlight + Tender-style save dialog.
+    Q_PROPERTY(bool linkDropHover READ linkDropHover NOTIFY linkDropHoverChanged)
+    Q_PROPERTY(bool saveDialogVisible READ saveDialogVisible NOTIFY saveDialogChanged)
+    Q_PROPERTY(QString saveDialogDir READ saveDialogDir NOTIFY saveDialogChanged)
+    Q_PROPERTY(QString saveDialogName READ saveDialogName NOTIFY saveDialogChanged)
+    Q_PROPERTY(QString saveDialogExt READ saveDialogExt NOTIFY saveDialogChanged)
+    Q_PROPERTY(QString saveDialogUrl READ saveDialogUrl NOTIFY saveDialogChanged)
+    Q_PROPERTY(QString saveDialogMode READ saveDialogMode NOTIFY saveDialogChanged)
+    Q_PROPERTY(QString saveDialogFilter READ saveDialogFilter NOTIFY saveDialogChanged)
+    Q_PROPERTY(QString saveDialogTitle READ saveDialogTitle NOTIFY saveDialogChanged)
     // Bookmark dialog.
     Q_PROPERTY(bool bookmarkDialogVisible READ bookmarkDialogVisible NOTIFY bookmarkDialogChanged)
     Q_PROPERTY(QString bookmarkDialogTitle READ bookmarkDialogTitle NOTIFY bookmarkDialogChanged)
@@ -233,6 +247,22 @@ public:
     int historyMaxItems() const { return m_historyMaxItems; }
     bool closeConfirmVisible() const { return m_closeConfirmVisible; }
     bool closeConfirmed() const { return m_closeConfirmed; }
+    QVariantList passwords() const;
+    bool passwordAutofill() const { return m_passwordAutofill; }
+    bool windowAnimationsEnabled() const { return !m_probeMode && m_options.quitAfterMs <= 0; }
+    bool linkDropHover() const { return m_linkDropHover; }
+    bool saveDialogVisible() const { return m_saveDialogVisible; }
+    QString saveDialogDir() const { return m_saveDialogDir; }
+    QString saveDialogName() const { return m_saveDialogName; }
+    QString saveDialogExt() const { return m_saveDialogExt; }
+    QString saveDialogUrl() const { return m_saveDialogUrl; }
+    QString saveDialogMode() const { return m_saveDialogMode; }
+    QString saveDialogFilter() const { return m_saveDialogFilter; }
+    QString saveDialogTitle() const { return m_saveDialogTitle; }
+    // OLE link drag-drop callbacks (LinkDropTarget in ShellController.cpp).
+    void setLinkDropHover(bool on);
+    bool acceptLinkDropAt(int screenX, int screenY) const;
+    void dropLinks(const QStringList &urls, int screenX, int screenY);
     QWindow *mainWindow() const;
     bool bookmarkDialogVisible() const { return m_bookmarkDialogVisible; }
     QString bookmarkDialogTitle() const { return m_bookmarkDialogTitle; }
@@ -324,8 +354,32 @@ public:
     Q_INVOKABLE void closeBookmarkDialog();
     Q_INVOKABLE void saveBookmark(const QString &title, const QString &url, int folderId);
     Q_INVOKABLE void deleteBookmark(int id);
-    Q_INVOKABLE int createFolder(const QString &name);
+    Q_INVOKABLE int createFolder(const QString &name, int parentId);
+    Q_INVOKABLE bool renameFolder(int id, const QString &name);
+    Q_INVOKABLE bool moveFolder(int id, int parentId);
+    Q_INVOKABLE bool deleteFolder(int id);
+    Q_INVOKABLE QVariantList folderMoveTargets(int id) const;
     Q_INVOKABLE QVariantList bookmarksInFolder(int folderId);
+    // Password manager / cookie import (12.3).
+    Q_INVOKABLE void addPassword(const QString &host, const QString &username,
+                                 const QString &password, const QString &note);
+    Q_INVOKABLE void removePassword(int id);
+    Q_INVOKABLE QString generatePassword();
+    Q_INVOKABLE void setPasswordAutofill(bool on);
+    Q_INVOKABLE void importEdgePasswords();
+    Q_INVOKABLE void importPasswordsFile();
+    Q_INVOKABLE void importEdgeCookies();
+    Q_INVOKABLE void importCookiesFile();
+    // Tender-style save dialog (image link "另存到…"): filename + suffix.
+    Q_INVOKABLE void openImageSaveDialog();
+    Q_INVOKABLE void closeSaveDialog();
+    Q_INVOKABLE void saveDialogSetDir(const QString &dir);
+    Q_INVOKABLE void saveDialogUp();
+    Q_INVOKABLE QVariantList saveDialogEntries(const QString &dir) const;
+    Q_INVOKABLE QVariantList saveDialogPlaces() const;
+    Q_INVOKABLE void saveDialogConfirm(const QString &dir, const QString &name,
+                                       const QString &ext);
+    // Generic Tender-style picker (mode: save | open | folder).
     // ---- downloads ----
     Q_INVOKABLE void openDownloadFolder(const QString &path);
     Q_INVOKABLE void openDownloadFile(const QString &path);
@@ -350,6 +404,7 @@ public:
     Q_INVOKABLE void openDownloadDir();
     // ---- history / omnibox / diagnostics / data (M5) ----
     Q_INVOKABLE void removeHistory(const QString &url);
+    Q_INVOKABLE void removeTopSite(const QString &host);
     Q_INVOKABLE void clearHistory();
     Q_INVOKABLE QVariantList omniboxSuggestions(const QString &text);
     Q_INVOKABLE void openSuggestion(const QString &kind, const QString &url, int tabIndex, bool newTab);
@@ -369,6 +424,7 @@ public:
     Q_INVOKABLE void setHistoryMaxItems(int n);
     Q_INVOKABLE void respondCloseConfirm(bool close);
     Q_INVOKABLE void handleCloseRequested();
+    Q_INVOKABLE void completeClose();
     void handleSecondInstance(const QString &message);
     void activateWindow();
     // ---- context menu ----
@@ -385,6 +441,8 @@ public:
     Q_INVOKABLE void contextPrint();
     Q_INVOKABLE void contextViewSource();
     Q_INVOKABLE void contextOpenInEdge();
+    Q_INVOKABLE void contextSearchSelection();
+    Q_INVOKABLE void contextFillPassword();
     Q_INVOKABLE void contextBack();
     Q_INVOKABLE void contextForward();
     Q_INVOKABLE void contextReload();
@@ -402,7 +460,9 @@ public:
                                               const QString &bypass);
     Q_INVOKABLE void switchToDirectProxy();
     Q_INVOKABLE void openLocalFile();
-    Q_INVOKABLE QString pickPath(bool directory, const QString &initial);
+    Q_INVOKABLE void pickPathAsync(bool directory, const QString &initial);
+    Q_INVOKABLE void pickerConfirm(const QString &path);
+    Q_INVOKABLE void pickerCancel();
     Q_INVOKABLE QString localFilePath(const QString &url) const;
     // ---- geometry ----
     Q_INVOKABLE void updateContentGeometry(qreal x, qreal y, qreal w, qreal h);
@@ -446,6 +506,11 @@ signals:
     void clearDataRequested();
     void defaultBrowserChanged();
     void closeConfirmChanged();
+    void passwordsChanged();
+    void windowCloseRequested();
+    void linkDropHoverChanged();
+    void saveDialogChanged();
+    void pathPicked(const QString &path, bool directory);
 
 private:
     struct Tab {
@@ -516,6 +581,18 @@ private:
     bool processShortcut(int key, int modifiers);
     bool handleVirtualKey(int vk, int modifiers);
     void onWindowClosing();
+    void requestCloseWithAnimation();
+    void finishClose();
+    void maybeAutoFillPassword(Tab &tab);
+    QString encryptSecret(const QString &plain) const;
+    QString decryptSecret(const QString &enc) const;
+    static QString jsQuoted(const QString &text);
+    void openPicker(const QString &mode, const QString &title, const QString &filter,
+                    const QString &initialDir, const QString &initialName,
+                    const QString &initialExt, const QString &purpose,
+                    const QString &url = QString());
+    void importPasswordsPath(const QString &path);
+    void importCookiesPath(const QString &path);
     void setErrorForTab(Tab &tab, int status);
     void setCrashForTab(Tab &tab);
     void processNextPermission();
@@ -628,6 +705,22 @@ private:
     bool m_confirmCloseWithDownloads = false;
     bool m_closeConfirmVisible = false;
     bool m_closeConfirmed = false;
+    bool m_closeAnimating = false;
+    bool m_probeMode = false;
+    bool m_passwordAutofill = true;
+    QVariantList m_pendingCookies;
+    bool m_linkDropHover = false;
+    void *m_dropTarget = nullptr;
+    bool m_zoomApplyInProgress = false;
+    bool m_saveDialogVisible = false;
+    QString m_saveDialogDir;
+    QString m_saveDialogName;
+    QString m_saveDialogExt;
+    QString m_saveDialogUrl;
+    QString m_saveDialogMode = QStringLiteral("save");
+    QString m_saveDialogFilter;
+    QString m_saveDialogTitle = QStringLiteral("另存到");
+    QString m_pickerPurpose;
 
     // Routing / proxy (M3)
     bool m_routingEnabled = true;

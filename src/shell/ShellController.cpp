@@ -2,7 +2,9 @@
 
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
+#include "core/Crypto.h"
 #include "core/DefaultBrowser.h"
+#include "core/EdgeImport.h"
 #include "core/NavigationRules.h"
 #include "core/download/DownloadManager.h"
 #include "core/Omnibox.h"
@@ -34,6 +36,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QSet>
 #include <QSettings>
@@ -49,6 +52,7 @@
 
 #include <windows.h>
 #include <dwmapi.h>
+#include <ole2.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 
@@ -324,52 +328,407 @@ bool hasCliProxyArgs(const QStringList &args)
     return false;
 }
 
-QString pickNativePath(HWND owner, bool directory, const QString &initial)
+QString jsStringLiteral(const QString &text)
 {
-    IFileOpenDialog *dialog = nullptr;
-    const HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                        IID_PPV_ARGS(&dialog));
-    if (FAILED(hr) || !dialog)
-        return QString();
-    DWORD options = 0;
-    dialog->GetOptions(&options);
-    options |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST;
-    if (directory)
-        options |= FOS_PICKFOLDERS;
-    dialog->SetOptions(options);
-    if (!directory) {
-        const COMDLG_FILTERSPEC types[] = {
-            {L"网页文件 (*.html;*.htm)", L"*.html;*.htm"},
-            {L"所有文件 (*.*)", L"*.*"},
-        };
-        dialog->SetFileTypes(2, types);
-    }
-    const QFileInfo fi(initial);
-    const QString initialDir = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
-    if (!initial.isEmpty() && QDir(initialDir).exists()) {
-        IShellItem *folder = nullptr;
-        const std::wstring dirW = QDir::toNativeSeparators(initialDir).toStdWString();
-        if (SUCCEEDED(SHCreateItemFromParsingName(dirW.c_str(), nullptr, IID_PPV_ARGS(&folder)))
-            && folder) {
-            dialog->SetFolder(folder);
-            folder->Release();
-        }
-    }
-    QString result;
-    if (SUCCEEDED(dialog->Show(owner))) {
-        IShellItem *item = nullptr;
-        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
-            PWSTR path = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
-                result = QString::fromWCharArray(path);
-                CoTaskMemFree(path);
-            }
-            item->Release();
-        }
-    }
-    dialog->Release();
-    return result;
+    const QByteArray arr = QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
+    return QString::fromUtf8(arr.mid(1, arr.size() - 2));
 }
+
+// Auto-fill the first login form on the page with saved credentials. Only
+// fills empty fields and dispatches input/change so reactive sites notice.
+QString passwordFillScript(const QString &user, const QString &pass)
+{
+    static const char *kTemplate = R"JS((function(){
+  var pw = document.querySelector('input[type="password"]');
+  if (!pw || pw.value) return 'skip';
+  var scope = pw.form || document;
+  var inputs = scope.querySelectorAll('input');
+  var userInput = null, i;
+  for (i = 0; i < inputs.length; ++i) {
+    var el = inputs[i];
+    if (el === pw) continue;
+    var t = (el.type || 'text').toLowerCase();
+    if (t === 'email' || (el.autocomplete || '').toLowerCase() === 'username') { userInput = el; break; }
+  }
+  if (!userInput) {
+    for (i = 0; i < inputs.length; ++i) {
+      var e2 = inputs[i], t2 = (e2.type || 'text').toLowerCase();
+      if (t2 !== 'text' && t2 !== 'email' && t2 !== 'tel') continue;
+      var n = ((e2.name || '') + ' ' + (e2.id || '') + ' ' + (e2.placeholder || '')).toLowerCase();
+      if (n.indexOf('user') >= 0 || n.indexOf('login') >= 0 || n.indexOf('email') >= 0
+          || n.indexOf('account') >= 0 || n.indexOf('账号') >= 0 || n.indexOf('用户名') >= 0) { userInput = e2; break; }
+    }
+  }
+  if (!userInput) {
+    for (i = 0; i < inputs.length; ++i) {
+      var e3 = inputs[i], t3 = (e3.type || 'text').toLowerCase();
+      if (t3 === 'text' || t3 === 'email') { userInput = e3; break; }
+    }
+  }
+  function setVal(el, v) {
+    if (!el) return;
+    try {
+      var d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      if (d && d.set) d.set.call(el, v); else el.value = v;
+    } catch (e) { el.value = v; }
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  if (userInput) setVal(userInput, __USER__);
+  setVal(pw, __PASS__);
+  return 'filled';
+})())JS";
+    QString script = QString::fromUtf8(kTemplate);
+    script.replace(QStringLiteral("__USER__"), jsStringLiteral(user));
+    script.replace(QStringLiteral("__PASS__"), jsStringLiteral(pass));
+    return script;
+}
+
+QString edgeUserDataDir()
+{
+    const QString local = qEnvironmentVariable("LOCALAPPDATA");
+    if (local.isEmpty())
+        return QString();
+    return QDir(local).filePath(QStringLiteral("Microsoft/Edge/User Data"));
+}
+
+QString normalizeCredentialHost(const QString &input)
+{
+    QString s = input.trimmed().toLower();
+    if (s.isEmpty())
+        return QString();
+    if (s.contains(QStringLiteral("://"))) {
+        s = QUrl(s).host();
+    } else if (s.contains(QLatin1Char('/'))) {
+        s = s.left(s.indexOf(QLatin1Char('/')));
+    }
+    if (s.contains(QLatin1Char(':')))
+        s = s.left(s.indexOf(QLatin1Char(':')));
+    if (s.startsWith(QLatin1String("www.")))
+        s = s.mid(4);
+    return s;
+}
+
+// Make a frameless top-level window a first-class "snappable" window for
+// Windows 11 (native Win+Arrow, Snap Assist candidate list). WM_NCCALCSIZE is
+// swallowed in the native event filter so no native frame/caption appears.
+void enableNativeSnapStyles(HWND hwnd)
+{
+    if (!hwnd)
+        return;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    style |= WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU;
+    if (style == GetWindowLongPtrW(hwnd, GWL_STYLE))
+        return;
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+bool urlLooksLikeImage(const QString &url)
+{
+    QString s = url.trimmed().toLower();
+    if (s.startsWith(QLatin1String("data:image/")))
+        return true;
+    if (!s.startsWith(QLatin1String("http://")) && !s.startsWith(QLatin1String("https://"))
+        && !s.contains(QLatin1String("://")))
+        return false;
+    const QString path = QUrl(url).path().toLower();
+    for (const char *ext : {"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "avif",
+                            "apng", "jfif", "tif", "tiff"}) {
+        if (path.endsWith(QStringLiteral(".") + QLatin1String(ext)))
+            return true;
+    }
+    return false;
+}
+
+QString sanitizeFilePart(const QString &input, int maxLen = 120)
+{
+    QString out;
+    out.reserve(input.size());
+    for (const QChar c : input) {
+        if (c.unicode() < 32 || QStringLiteral("<>:\"/\\|?*").contains(c))
+            out += QLatin1Char('_');
+        else
+            out += c;
+    }
+    out = out.trimmed();
+    while (out.endsWith(QLatin1Char('.')) || out.endsWith(QLatin1Char(' ')))
+        out.chop(1);
+    if (out.size() > maxLen)
+        out = out.left(maxLen);
+    return out;
+}
+
+QString sanitizeExtension(const QString &input)
+{
+    QString e = input.trimmed().toLower();
+    while (e.startsWith(QLatin1Char('.')))
+        e = e.mid(1);
+    QString out;
+    for (const QChar c : e) {
+        if (c.isLetterOrNumber() && c.unicode() < 128)
+            out += c;
+    }
+    if (out.size() > 12)
+        out = out.left(12);
+    return out;
+}
+
+void suggestedImageFile(const QString &url, QString *stem, QString *ext)
+{
+    QString name = QFileInfo(QUrl(url).path()).fileName();
+    name = QUrl::fromPercentEncoding(name.toUtf8());
+    if (name.isEmpty())
+        name = QStringLiteral("image");
+    QString e = QFileInfo(name).suffix().toLower();
+    QString base = name;
+    if (!e.isEmpty() && e.size() <= 12) {
+        base = name.left(name.size() - e.size() - 1);
+    } else {
+        e = QStringLiteral("png");
+    }
+    base = sanitizeFilePart(base);
+    if (base.isEmpty())
+        base = QStringLiteral("image");
+    if (ext)
+        *ext = sanitizeExtension(e);
+    if (stem)
+        *stem = base;
+}
+
+QString dropCandidateFromBytes(const QByteArray &raw, bool utf16)
+{
+    QString text;
+    if (utf16) {
+        const int chars = qMin(int(raw.size() / 2), 4096);
+        if (chars > 0) {
+            QVector<wchar_t> buf(chars);
+            memcpy(buf.data(), raw.constData(), size_t(chars) * 2);
+            while (!buf.isEmpty() && buf.last() == 0)
+                buf.removeLast();
+            text = QString::fromWCharArray(buf.constData(), buf.size());
+        }
+    } else {
+        QByteArray trimmed = raw;
+        while (!trimmed.isEmpty() && trimmed.endsWith('\0'))
+            trimmed.chop(1);
+        if (trimmed.size() > 4096)
+            trimmed = trimmed.left(4096);
+        text = QString::fromUtf8(trimmed);
+    }
+    const QStringList lines = text.split(QRegularExpression(QStringLiteral("[\\r\\n]+")),
+                                         Qt::SkipEmptyParts);
+    for (QString line : lines) {
+        line = line.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        // text/html fallback: pull the href out of an anchor.
+        if (line.startsWith(QLatin1String("<")) || line.contains(QLatin1String("href"))) {
+            const QRegularExpression hrefRe(
+                QStringLiteral("href\\s*=\\s*[\"']([^\"']+)[\"']"),
+                QRegularExpression::CaseInsensitiveOption);
+            const auto m = hrefRe.match(line);
+            if (m.hasMatch()) {
+                line = m.captured(1);
+                line.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+            } else {
+                continue;
+            }
+        }
+        const QUrl u(line);
+        if (u.isValid() && (u.scheme() == QLatin1String("http")
+                            || u.scheme() == QLatin1String("https")))
+            return u.toString();
+    }
+    return QString();
+}
+
+QString dropUrlFromDataObject(IDataObject *data)
+{
+    if (!data)
+        return QString();
+    auto readFormat = [data](CLIPFORMAT fmt, QByteArray *out) -> bool {
+        if (!fmt)
+            return false;
+        FORMATETC fe{};
+        fe.cfFormat = fmt;
+        fe.dwAspect = DVASPECT_CONTENT;
+        fe.lindex = -1;
+        fe.tymed = TYMED_HGLOBAL;
+        STGMEDIUM st{};
+        if (FAILED(data->GetData(&fe, &st)))
+            return false;
+        bool ok = false;
+        if (st.tymed == TYMED_HGLOBAL && st.hGlobal) {
+            const SIZE_T sz = GlobalSize(st.hGlobal);
+            if (const void *p = GlobalLock(st.hGlobal)) {
+                const int len = int(qMin<SIZE_T>(sz, 256 * 1024));
+                if (len > 0) {
+                    *out = QByteArray(static_cast<const char *>(p), len);
+                    ok = true;
+                }
+                GlobalUnlock(st.hGlobal);
+            }
+        }
+        ReleaseStgMedium(&st);
+        return ok;
+    };
+    QByteArray bytes;
+    // Chromium link drags usually expose UniformResourceLocatorW first.
+    const CLIPFORMAT urlW = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"UniformResourceLocatorW"));
+    if (readFormat(urlW, &bytes)) {
+        const QString u = dropCandidateFromBytes(bytes, true);
+        if (!u.isEmpty())
+            return u;
+    }
+    const CLIPFORMAT urlA = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"UniformResourceLocator"));
+    if (readFormat(urlA, &bytes)) {
+        const QString u = dropCandidateFromBytes(bytes, false);
+        if (!u.isEmpty())
+            return u;
+    }
+    if (readFormat(CF_UNICODETEXT, &bytes)) {
+        const QString u = dropCandidateFromBytes(bytes, true);
+        if (!u.isEmpty())
+            return u;
+    }
+    const CLIPFORMAT uriList = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"text/uri-list"));
+    if (readFormat(uriList, &bytes)) {
+        const QString u = dropCandidateFromBytes(bytes, false);
+        if (!u.isEmpty())
+            return u;
+    }
+    if (readFormat(CF_TEXT, &bytes)) {
+        const QString u = dropCandidateFromBytes(bytes, false);
+        if (!u.isEmpty())
+            return u;
+    }
+    const CLIPFORMAT htmlFmt = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"text/html"));
+    if (readFormat(htmlFmt, &bytes)) {
+        const QString u = dropCandidateFromBytes(bytes, false);
+        if (!u.isEmpty())
+            return u;
+    }
+    return QString();
+}
+
+// OLE drop target registered on the browser's top-level HWND so dragging a
+// link from the page and releasing it over the tab strip opens a new tab.
+// (Drops over the WebView2 content area are handled by Chromium itself.)
+class LinkDropTarget : public IDropTarget
+{
+public:
+    explicit LinkDropTarget(ShellController *controller)
+        : m_controller(controller)
+    {
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
+    {
+        if (!ppv)
+            return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+            *ppv = static_cast<IDropTarget *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ULONG(++m_ref); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG r = ULONG(--m_ref);
+        if (r == 0)
+            delete this;
+        return r;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject *data, DWORD, POINTL pt, DWORD *effect) override
+    {
+        releaseData();
+        m_data = data;
+        if (m_data)
+            m_data->AddRef();
+        m_url = dropUrlFromDataObject(data);
+        updateEffect(pt, effect);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL pt, DWORD *effect) override
+    {
+        if (m_url.isEmpty() && m_data)
+            m_url = dropUrlFromDataObject(m_data);
+        updateEffect(pt, effect);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragLeave() override
+    {
+        releaseData();
+        if (m_controller)
+            m_controller->setLinkDropHover(false);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject *data, DWORD, POINTL pt, DWORD *effect) override
+    {
+        QString url = m_url;
+        if (url.isEmpty())
+            url = dropUrlFromDataObject(data ? data : m_data);
+        releaseData();
+        bool accepted = false;
+        if (m_controller) {
+            m_controller->setLinkDropHover(false);
+            accepted = !url.isEmpty() && m_controller->acceptLinkDropAt(pt.x, pt.y);
+            if (accepted)
+                m_controller->dropLinks(QStringList{url}, pt.x, pt.y);
+        }
+        if (effect) {
+            const DWORD allowed = *effect;
+            if (accepted)
+                *effect = (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY
+                         : ((allowed & DROPEFFECT_LINK) ? DROPEFFECT_LINK : DROPEFFECT_COPY);
+            else
+                *effect = DROPEFFECT_NONE;
+        }
+        return S_OK;
+    }
+
+private:
+    void updateEffect(POINTL pt, DWORD *effect)
+    {
+        const bool ok = !m_url.isEmpty() && m_controller
+            && m_controller->acceptLinkDropAt(pt.x, pt.y);
+        if (m_controller)
+            m_controller->setLinkDropHover(ok);
+        if (effect) {
+            const DWORD allowed = *effect;
+            if (!ok)
+                *effect = DROPEFFECT_NONE;
+            else if (allowed & DROPEFFECT_COPY)
+                *effect = DROPEFFECT_COPY;
+            else if (allowed & DROPEFFECT_LINK)
+                *effect = DROPEFFECT_LINK;
+            else
+                *effect = DROPEFFECT_COPY;
+        }
+    }
+    void releaseData()
+    {
+        if (m_data) {
+            m_data->Release();
+            m_data = nullptr;
+        }
+        m_url.clear();
+    }
+
+    QPointer<ShellController> m_controller;
+    IDataObject *m_data = nullptr;
+    QString m_url;
+    long m_ref = 1;
+};
 
 // Process-wide shared state: one WebView2 environment, one SQLite store,
 // multiple browser windows.
@@ -470,7 +829,7 @@ void styleFramelessQuickWindow(HWND hwnd)
 class CloseEventFilter : public QAbstractNativeEventFilter
 {
 public:
-    bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *) override
+    bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override
     {
         if (eventType != "windows_generic_MSG" && eventType != "windows_dispatcher_MSG")
             return false;
@@ -479,6 +838,18 @@ public:
             return false;
         if (msg->message == WM_SHOWWINDOW && msg->wParam) {
             styleFramelessQuickWindow(msg->hwnd);
+            return false;
+        }
+        if (msg->message == WM_NCCALCSIZE && msg->wParam) {
+            for (const QPointer<ShellController> &w : g_windows) {
+                if (!w || !w->mainWindow())
+                    continue;
+                if (reinterpret_cast<HWND>(w->mainWindow()->winId()) == msg->hwnd) {
+                    if (result)
+                        *result = 0; // keep the QML surface edge-to-edge
+                    return true;
+                }
+            }
             return false;
         }
         if (msg->message != WM_CLOSE)
@@ -523,6 +894,7 @@ bool ShellController::start()
     const bool probeMode = !m_options.compatProbeFile.isEmpty() || !m_options.probeFile.isEmpty()
         || !m_options.tabsProbeFile.isEmpty() || !m_options.evalFile.isEmpty()
         || !m_options.routeProbeFile.isEmpty() || m_options.downloadTest;
+    m_probeMode = probeMode;
 
     // ---- shared store / settings ----
     if (!g_store) {
@@ -663,6 +1035,24 @@ bool ShellController::start()
                           sizeof(cornerPref));
     const DWORD borderColor = 0xFFFFFFFE; // DWMWA_COLOR_NONE
     DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &borderColor, sizeof(borderColor));
+    enableNativeSnapStyles(hwnd);
+    // Link drag & drop: take over the top-level HWND as an OLE drop target so
+    // releasing a dragged link over the tab strip opens a new tab.
+    RevokeDragDrop(hwnd);
+    {
+        auto *dropTarget = new LinkDropTarget(this);
+        if (SUCCEEDED(RegisterDragDrop(hwnd, dropTarget)))
+            m_dropTarget = dropTarget;
+        else
+            dropTarget->Release();
+    }
+    if (windowAnimationsEnabled() && !m_reducedMotion) {
+        QPointer<QQuickWindow> winPtr = m_window;
+        QTimer::singleShot(0, this, [winPtr]() {
+            if (winPtr)
+                QMetaObject::invokeMethod(winPtr, "playOpenAnimation");
+        });
+    }
 
     connect(m_window, &QQuickWindow::screenChanged, this, [this](QScreen *) {
         applyBounds();
@@ -835,6 +1225,12 @@ void ShellController::shutdown()
     if (m_shutdown)
         return;
     m_shutdown = true;
+    if (m_dropTarget) {
+        if (m_window)
+            RevokeDragDrop(reinterpret_cast<HWND>(m_window->winId()));
+        static_cast<IDropTarget *>(m_dropTarget)->Release();
+        m_dropTarget = nullptr;
+    }
     for (Tab &t : m_tabs) {
         if (t.engine) {
             t.engine->close();
@@ -905,6 +1301,10 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
 
     engine->setAcceleratorHandler([this](int vk, int mods) { return handleVirtualKey(vk, mods); });
     engine->setSuspendDelayMs(m_options.suspendDelayMs);
+    if (!m_pendingCookies.isEmpty()) {
+        engine->addCookies(m_pendingCookies);
+        m_pendingCookies.clear();
+    }
     connect(engine, &BrowserEngine::routeHit, this, &ShellController::onRouteHit);
     connect(engine, &BrowserEngine::internalNavigationRequested, this,
             [this, tabId](const QString &url) {
@@ -984,8 +1384,11 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                                         .arg(t->url));
                 while (t->navEvents.size() > 12)
                     t->navEvents.removeFirst();
-                if (ok && t->internal.isEmpty())
+                if (ok && t->internal.isEmpty()) {
                     recordHistoryVisit(*t);
+                    maybeAutoFillPassword(*t);
+                    applySavedZoom(*t);
+                }
                 if (!ok && tb::shouldShowErrorPage(status)
                     && t->internal != QLatin1String("error")) {
                     if (status == 0) {
@@ -1014,6 +1417,31 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         Tab *t = tabById(tabId);
         if (!t)
             return;
+        if (m_zoomApplyInProgress) {
+            // Our own applyZoomPercent/applySavedZoom call; trust it.
+            t->zoom = factor;
+            if (t == activeTab())
+                emit zoomChanged();
+            return;
+        }
+        const QString host = QUrl(t->url).host().toLower();
+        if (m_store && t->internal.isEmpty() && !host.isEmpty()) {
+            const qreal stored = m_store->zoomForHost(host);
+            if (!qFuzzyCompare(stored, factor) && !qFuzzyCompare(stored, 1.0)) {
+                // WebView2 reset the zoom on navigation (its per-origin map is
+                // its own); re-assert the persisted Breezer preference.
+                t->zoom = stored;
+                t->zoomHost = host;
+                if (t->engine) {
+                    m_zoomApplyInProgress = true;
+                    t->engine->setZoom(stored);
+                    m_zoomApplyInProgress = false;
+                }
+                if (t == activeTab())
+                    emit zoomChanged();
+                return;
+            }
+        }
         t->zoom = factor;
         if (t == activeTab())
             emit zoomChanged();
@@ -2306,10 +2734,359 @@ void ShellController::contextOpenInEdge()
     openInEdge(pageUri);
 }
 
+void ShellController::contextSearchSelection()
+{
+    const QString text = m_contextMenuInfo.value(QStringLiteral("selectedText")).toString().trimmed();
+    closeContextMenu();
+    if (text.isEmpty())
+        return;
+    openUrl(tb::searchUrl(text, m_searchEngine));
+}
+
+void ShellController::contextFillPassword()
+{
+    closeContextMenu();
+    Tab *t = activeTab();
+    if (!t || t->internal != QString() || t->url.isEmpty())
+        return;
+    const QString host = QUrl(t->url).host().toLower();
+    if (!m_store || host.isEmpty())
+        return;
+    const QList<PasswordEntry> entries = m_store->passwordsForHost(host);
+    if (entries.isEmpty()) {
+        showStatus(QStringLiteral("没有保存此网站的密码"));
+        return;
+    }
+    const QString pass = decryptSecret(entries.first().encryptedPassword);
+    if (pass.isEmpty()) {
+        showStatus(QStringLiteral("密码解密失败"));
+        return;
+    }
+    if (t->engine)
+        t->engine->executeScript(passwordFillScript(entries.first().username, pass), nullptr);
+    showStatus(QStringLiteral("已填充保存的密码"));
+}
+
 void ShellController::contextBack()
 {
     closeContextMenu();
     goBack();
+}
+
+// ---------------------------------------------------------------------------
+// Link drag & drop onto the tab strip + image "另存到…" save dialog
+// ---------------------------------------------------------------------------
+
+void ShellController::setLinkDropHover(bool on)
+{
+    if (m_linkDropHover == on)
+        return;
+    m_linkDropHover = on;
+    emit linkDropHoverChanged();
+}
+
+bool ShellController::acceptLinkDropAt(int screenX, int screenY) const
+{
+    if (!m_window || !m_window->isVisible() || m_fullScreen)
+        return false;
+    const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    if (!hwnd)
+        return false;
+    RECT wr{};
+    if (!GetWindowRect(hwnd, &wr))
+        return false;
+    const qreal dpr = m_window->devicePixelRatio();
+    if (dpr <= 0)
+        return false;
+    const qreal logicalX = (screenX - wr.left) / dpr;
+    const qreal logicalY = (screenY - wr.top) / dpr;
+    // Tab strip is the top 40 logical px of the chrome (BrowserWindow.qml).
+    return logicalX >= 0 && logicalX <= m_window->width()
+        && logicalY >= 0 && logicalY <= 42;
+}
+
+void ShellController::dropLinks(const QStringList &urls, int screenX, int screenY)
+{
+    if (!acceptLinkDropAt(screenX, screenY))
+        return;
+    int opened = 0;
+    for (const QString &raw : urls) {
+        const QUrl u(raw.trimmed());
+        if (!u.isValid() || (u.scheme() != QLatin1String("http")
+                             && u.scheme() != QLatin1String("https")))
+            continue;
+        newTab(u.toString());
+        ++opened;
+    }
+    if (opened > 0)
+        showStatus(opened == 1 ? QStringLiteral("已在新标签页打开链接")
+                               : QStringLiteral("已在新标签页打开 %1 个链接").arg(opened));
+}
+
+void ShellController::openPicker(const QString &mode, const QString &title,
+                                 const QString &filter, const QString &initialDir,
+                                 const QString &initialName, const QString &initialExt,
+                                 const QString &purpose, const QString &url)
+{
+    m_saveDialogMode = mode;
+    m_saveDialogTitle = title;
+    m_saveDialogFilter = filter;
+    m_pickerPurpose = purpose;
+    m_saveDialogUrl = url;
+    m_saveDialogName = initialName;
+    m_saveDialogExt = initialExt;
+    // Resolve the starting directory: explicit existing dir/file parent, then
+    // the last-used save dir, then Pictures / Downloads / home.
+    QString dir;
+    if (!initialDir.isEmpty()) {
+        const QFileInfo fi(initialDir);
+        if (fi.isDir() && fi.exists())
+            dir = fi.absoluteFilePath();
+        else if (fi.exists())
+            dir = fi.absolutePath();
+        else if (QDir(fi.absolutePath()).exists())
+            dir = fi.absolutePath();
+    }
+    if (dir.isEmpty() && m_settings)
+        dir = m_settings->value(QStringLiteral("browser.lastSaveDir")).toString();
+    if (dir.isEmpty() || !QDir(dir).exists())
+        dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (dir.isEmpty() || !QDir(dir).exists())
+        dir = m_downloadDir;
+    if (dir.isEmpty() || !QDir(dir).exists())
+        dir = QDir::homePath();
+    m_saveDialogDir = QDir::cleanPath(dir);
+    m_saveDialogVisible = true;
+    emit saveDialogChanged();
+}
+
+void ShellController::openImageSaveDialog()
+{
+    QString pageUri = m_contextMenuInfo.value(QStringLiteral("pageUri")).toString();
+    QString imageUri = m_contextMenuInfo.value(QStringLiteral("imageUri")).toString();
+    QString linkUri = m_contextMenuInfo.value(QStringLiteral("linkUri")).toString();
+    closeContextMenu();
+    QString target = !imageUri.isEmpty() ? imageUri : linkUri;
+    if (target.isEmpty())
+        return;
+    // Resolve relative URLs against the page URI.
+    if (pageUri.isEmpty()) {
+        Tab *t = activeTab();
+        if (t)
+            pageUri = t->url;
+    }
+    if (!pageUri.isEmpty())
+        target = QUrl(pageUri).resolved(QUrl(target)).toString();
+    const QUrl u(target);
+    if (!u.isValid() || (u.scheme() != QLatin1String("http")
+                         && u.scheme() != QLatin1String("https"))) {
+        showStatus(QStringLiteral("仅支持另存 http/https 图片链接"));
+        return;
+    }
+    QString stem;
+    QString ext;
+    suggestedImageFile(target, &stem, &ext);
+    openPicker(QStringLiteral("save"), QStringLiteral("另存到"), QString(),
+               QString(), stem, ext, QStringLiteral("saveImage"), target);
+}
+
+void ShellController::closeSaveDialog()
+{
+    if (!m_saveDialogVisible)
+        return;
+    m_saveDialogVisible = false;
+    emit saveDialogChanged();
+}
+
+void ShellController::saveDialogSetDir(const QString &dir)
+{
+    const QString clean = QDir::cleanPath(dir.trimmed());
+    if (clean.isEmpty() || !QDir(clean).exists())
+        return;
+    m_saveDialogDir = clean;
+    emit saveDialogChanged();
+}
+
+void ShellController::saveDialogUp()
+{
+    QDir d(m_saveDialogDir);
+    if (!d.cdUp())
+        return;
+    m_saveDialogDir = QDir::cleanPath(d.absolutePath());
+    emit saveDialogChanged();
+}
+
+QVariantList ShellController::saveDialogEntries(const QString &dir) const
+{
+    QVariantList out;
+    QDir d(dir.isEmpty() ? m_saveDialogDir : dir);
+    if (!d.exists())
+        return out;
+    const QFileInfoList infos = d.entryInfoList(
+        QDir::AllEntries | QDir::NoDotAndDotDot,
+        QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
+    // Mode-aware filtering: folder mode shows directories only; open mode
+    // shows directories + files matching '*' ';'-separated wildcard patterns.
+    QList<QRegularExpression> patterns;
+    if (m_saveDialogMode == QLatin1String("open") && !m_saveDialogFilter.isEmpty()) {
+        for (const QString &raw : m_saveDialogFilter.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+            const QString p = raw.trimmed();
+            if (p.isEmpty())
+                continue;
+            patterns.append(QRegularExpression(
+                QRegularExpression::wildcardToRegularExpression(p),
+                QRegularExpression::CaseInsensitiveOption));
+        }
+    }
+    int count = 0;
+    for (const QFileInfo &fi : infos) {
+        if (++count > 500)
+            break;
+        if (m_saveDialogMode == QLatin1String("folder") && !fi.isDir())
+            continue;
+        if (m_saveDialogMode == QLatin1String("open") && !fi.isDir()
+            && !patterns.isEmpty()) {
+            bool match = false;
+            for (const QRegularExpression &re : patterns) {
+                if (re.match(fi.fileName()).hasMatch()) {
+                    match = true;
+                    break;
+                }
+            }
+            if (!match)
+                continue;
+        }
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), fi.fileName());
+        m.insert(QStringLiteral("path"), QDir::cleanPath(fi.absoluteFilePath()));
+        m.insert(QStringLiteral("isDir"), fi.isDir());
+        m.insert(QStringLiteral("isImage"), !fi.isDir()
+                 && urlLooksLikeImage(QStringLiteral("file:///") + fi.absoluteFilePath()));
+        m.insert(QStringLiteral("suffix"), fi.suffix().toLower());
+        m.insert(QStringLiteral("size"), fi.isDir() ? qint64(0) : fi.size());
+        m.insert(QStringLiteral("modified"),
+                 fi.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+        out.append(m);
+    }
+    return out;
+}
+
+QVariantList ShellController::saveDialogPlaces() const
+{
+    QVariantList out;
+    auto addPlace = [&out](const QString &label, const QString &path, const QString &glyph) {
+        if (path.isEmpty() || !QDir(path).exists())
+            return;
+        QVariantMap m;
+        m.insert(QStringLiteral("label"), label);
+        m.insert(QStringLiteral("path"), QDir::cleanPath(path));
+        m.insert(QStringLiteral("glyph"), glyph);
+        out.append(m);
+    };
+    addPlace(QStringLiteral("桌面"),
+             QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
+             QStringLiteral("\uE7F4"));
+    addPlace(QStringLiteral("文档"),
+             QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+             QStringLiteral("\uE8A5"));
+    addPlace(QStringLiteral("下载"),
+             QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
+             QStringLiteral("\uE896"));
+    addPlace(QStringLiteral("图片"),
+             QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+             QStringLiteral("\uEB9F"));
+    addPlace(QStringLiteral("主目录"), QDir::homePath(), QStringLiteral("\uE80F"));
+    const QFileInfoList drives = QDir::drives();
+    for (const QFileInfo &drive : drives) {
+        addPlace(drive.absoluteFilePath(), drive.absoluteFilePath(), QStringLiteral("\uE8B7"));
+    }
+    return out;
+}
+
+void ShellController::saveDialogConfirm(const QString &dir, const QString &name,
+                                        const QString &ext)
+{
+    if (m_saveDialogUrl.isEmpty())
+        return;
+    QString targetDir = QDir::cleanPath(dir.trimmed());
+    if (targetDir.isEmpty() || !QDir(targetDir).exists()) {
+        showStatus(QStringLiteral("保存位置不存在"));
+        return;
+    }
+    QString base = sanitizeFilePart(name.trimmed());
+    if (base.isEmpty())
+        base = QStringLiteral("image");
+    const QString suffix = sanitizeExtension(ext);
+    if (!suffix.isEmpty() && !base.endsWith(QLatin1Char('.') + suffix, Qt::CaseInsensitive))
+        base += QLatin1Char('.') + suffix;
+    QString targetPath = QDir(targetDir).absoluteFilePath(base);
+    if (QFileInfo::exists(targetPath)) {
+        const qlonglong dot = base.lastIndexOf(QLatin1Char('.'));
+        const QString stem = dot > 0 ? base.left(int(dot)) : base;
+        const QString tail = dot > 0 ? base.mid(int(dot)) : QString();
+        for (int i = 2; i < 1000; ++i) {
+            targetPath = QDir(targetDir).absoluteFilePath(
+                QStringLiteral("%1 (%2)%3").arg(stem).arg(i).arg(tail));
+            if (!QFileInfo::exists(targetPath))
+                break;
+        }
+    }
+    const QString url = m_saveDialogUrl;
+    m_saveDialogDir = targetDir;
+    m_saveDialogVisible = false;
+    saveSetting(QStringLiteral("browser.lastSaveDir"), targetDir);
+    emit saveDialogChanged();
+
+    // Show the download row immediately (progress events key off targetPath).
+    const QString fileName = QFileInfo(targetPath).fileName();
+    QVariantMap entry;
+    entry.insert(QStringLiteral("key"), targetPath);
+    entry.insert(QStringLiteral("name"), fileName);
+    entry.insert(QStringLiteral("url"), url);
+    entry.insert(QStringLiteral("path"), targetPath);
+    entry.insert(QStringLiteral("engine"), QStringLiteral("segmented"));
+    entry.insert(QStringLiteral("state"), QStringLiteral("active"));
+    entry.insert(QStringLiteral("received"), qint64(0));
+    entry.insert(QStringLiteral("total"), qint64(0));
+    entry.insert(QStringLiteral("streams"), 0);
+    entry.insert(QStringLiteral("speed"), qint64(0));
+    entry.insert(QStringLiteral("error"), QString());
+    entry.insert(QStringLiteral("startedAt"), QDateTime::currentMSecsSinceEpoch());
+    if (updateDownloadEntry(targetPath, [&](QVariantMap &m) { m = entry; }) < 0)
+        m_downloads.append(entry);
+    persistDownloadEntry(entry, true);
+    emit downloadsChanged();
+
+    Tab *tab = activeTab();
+    const QString referer = tab ? tab->url : QString();
+    WebView2Engine *engine = activeEngine();
+    const QString userAgent = engine ? engine->userAgent() : QString();
+    auto enqueue = [this, url, targetPath, referer, userAgent](const QString &cookie) {
+        if (!g_downloadManager) {
+            showStatus(QStringLiteral("下载管理器不可用"));
+            return;
+        }
+        tb::DownloadRequest req;
+        req.key = targetPath;
+        req.url = QUrl(url);
+        req.targetPath = targetPath;
+        req.cookieHeader = cookie;
+        req.referer = referer;
+        req.userAgent = userAgent;
+        req.proxy = m_activeProxy.proxyForUrl(req.url);
+        g_downloadManager->enqueue(req, m_downloadStreams);
+    };
+    if (engine) {
+        QPointer<ShellController> self(this);
+        engine->fetchCookieHeader(url, [self, enqueue](const QString &cookie) {
+            if (!self)
+                return;
+            enqueue(cookie);
+        });
+    } else {
+        enqueue(QString());
+    }
+    showStatus(QStringLiteral("开始另存到 ") + targetPath);
 }
 
 void ShellController::contextForward()
@@ -2340,12 +3117,15 @@ void ShellController::applyZoomPercent(int percent)
     if (!t || !t->internal.isEmpty())
         return;
     t->zoom = percent / 100.0;
-    if (t->engine)
-        t->engine->setZoom(t->zoom);
     const QString host = QUrl(t->url).host().toLower();
     if (m_store && !host.isEmpty()) {
         m_store->setZoomForHost(host, t->zoom);
         t->zoomHost = host;
+    }
+    if (t->engine) {
+        m_zoomApplyInProgress = true;
+        t->engine->setZoom(t->zoom);
+        m_zoomApplyInProgress = false;
     }
     emit zoomChanged();
 }
@@ -2382,14 +3162,18 @@ void ShellController::applySavedZoom(Tab &tab)
     if (!tab.internal.isEmpty())
         return;
     const QString host = QUrl(tab.url).host().toLower();
-    if (host.isEmpty() || tab.zoomHost == host)
+    if (host.isEmpty())
         return;
     tab.zoomHost = host;
     const qreal factor = m_store ? m_store->zoomForHost(host) : 1.0;
-    if (!qFuzzyCompare(factor, tab.zoom)) {
+    const qreal engineNow = tab.engine ? tab.engine->zoom() : factor;
+    if (!qFuzzyCompare(factor, tab.zoom) || !qFuzzyCompare(factor, engineNow)) {
         tab.zoom = factor;
-        if (tab.engine)
+        if (tab.engine) {
+            m_zoomApplyInProgress = true;
             tab.engine->setZoom(factor);
+            m_zoomApplyInProgress = false;
+        }
         if (&tab == activeTab())
             emit zoomChanged();
     }
@@ -2468,11 +3252,14 @@ QVariantList ShellController::bookmarksBar() const
     if (!m_store)
         return out;
     for (const BookmarkFolder &f : m_store->folders()) {
+        if (f.parentId != 0)
+            continue; // nested folders live inside their parent's popup column
         QVariantMap m;
         m.insert(QStringLiteral("type"), QStringLiteral("folder"));
         m.insert(QStringLiteral("id"), f.id);
         m.insert(QStringLiteral("name"), f.name);
         m.insert(QStringLiteral("title"), f.name);
+        m.insert(QStringLiteral("parentId"), f.parentId);
         out.append(m);
     }
     for (const Bookmark &b : m_store->bookmarksInFolder(0)) {
@@ -2500,6 +3287,9 @@ QVariantList ShellController::folders() const
         QVariantMap m;
         m.insert(QStringLiteral("id"), f.id);
         m.insert(QStringLiteral("name"), f.name);
+        m.insert(QStringLiteral("parentId"), f.parentId);
+        m.insert(QStringLiteral("depth"), m_store->folderDepth(f.id));
+        m.insert(QStringLiteral("path"), m_store->folderPath(f.id));
         out.append(m);
     }
     return out;
@@ -2563,12 +3353,62 @@ void ShellController::deleteBookmark(int id)
     emit bookmarksChanged();
 }
 
-int ShellController::createFolder(const QString &name)
+int ShellController::createFolder(const QString &name, int parentId)
 {
-    const int id = m_store ? m_store->addFolder(name) : 0;
+    const int id = m_store ? m_store->addFolder(name, parentId) : 0;
     if (id > 0)
         emit bookmarksChanged();
     return id;
+}
+
+bool ShellController::renameFolder(int id, const QString &name)
+{
+    if (!m_store || !m_store->renameFolder(id, name))
+        return false;
+    emit bookmarksChanged();
+    return true;
+}
+
+bool ShellController::moveFolder(int id, int parentId)
+{
+    if (!m_store || !m_store->moveFolder(id, parentId))
+        return false;
+    emit bookmarksChanged();
+    return true;
+}
+
+bool ShellController::deleteFolder(int id)
+{
+    if (!m_store || !m_store->removeFolder(id))
+        return false;
+    if (m_bookmarkDialogFolderId == id)
+        m_bookmarkDialogFolderId = 0;
+    emit bookmarksChanged();
+    return true;
+}
+
+QVariantList ShellController::folderMoveTargets(int id) const
+{
+    QVariantList out;
+    QVariantMap root;
+    root.insert(QStringLiteral("id"), 0);
+    root.insert(QStringLiteral("name"), QStringLiteral("书签栏"));
+    root.insert(QStringLiteral("path"), QStringLiteral("书签栏"));
+    root.insert(QStringLiteral("depth"), 0);
+    out.append(root);
+    if (!m_store)
+        return out;
+    for (const BookmarkFolder &f : m_store->folders()) {
+        if (f.id == id || (id > 0 && m_store->folderInSubtree(f.id, id)))
+            continue;
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), f.id);
+        m.insert(QStringLiteral("name"), f.name);
+        m.insert(QStringLiteral("path"), m_store->folderPath(f.id));
+        m.insert(QStringLiteral("depth"), m_store->folderDepth(f.id));
+        out.append(m);
+    }
+    return out;
 }
 
 QVariantList ShellController::bookmarksInFolder(int folderId)
@@ -2576,12 +3416,26 @@ QVariantList ShellController::bookmarksInFolder(int folderId)
     QVariantList out;
     if (!m_store)
         return out;
+    for (const BookmarkFolder &f : m_store->childFolders(folderId)) {
+        QVariantMap m;
+        m.insert(QStringLiteral("type"), QStringLiteral("folder"));
+        m.insert(QStringLiteral("id"), f.id);
+        m.insert(QStringLiteral("title"), f.name);
+        m.insert(QStringLiteral("name"), f.name);
+        m.insert(QStringLiteral("parentId"), f.parentId);
+        m.insert(QStringLiteral("childCount"), m_store->childFolders(f.id).size()
+                                               + m_store->bookmarksInFolder(f.id).size());
+        out.append(m);
+    }
     for (const Bookmark &b : m_store->bookmarksInFolder(folderId)) {
         QVariantMap m;
+        m.insert(QStringLiteral("type"), QStringLiteral("bookmark"));
         m.insert(QStringLiteral("id"), b.id);
         m.insert(QStringLiteral("title"), b.title);
         m.insert(QStringLiteral("url"), b.url);
         m.insert(QStringLiteral("folderId"), b.folderId);
+        if (!m_favicons.isEmpty())
+            m.insert(QStringLiteral("favicon"), m_favicons.value(QUrl(b.url).host().toLower()));
         out.append(m);
     }
     return out;
@@ -2592,9 +3446,6 @@ QVariantList ShellController::allBookmarks() const
     QVariantList out;
     if (!m_store)
         return out;
-    QHash<int, QString> folderNames;
-    for (const BookmarkFolder &f : m_store->folders())
-        folderNames.insert(f.id, f.name);
     for (const Bookmark &b : m_store->bookmarks()) {
         QVariantMap m;
         m.insert(QStringLiteral("id"), b.id);
@@ -2603,7 +3454,7 @@ QVariantList ShellController::allBookmarks() const
         m.insert(QStringLiteral("host"), QUrl(b.url).host());
         m.insert(QStringLiteral("folderId"), b.folderId);
         m.insert(QStringLiteral("folderName"),
-                 b.folderId == 0 ? QStringLiteral("书签栏") : folderNames.value(b.folderId));
+                 b.folderId == 0 ? QStringLiteral("书签栏") : m_store->folderPath(b.folderId));
         m.insert(QStringLiteral("createdAt"), b.createdAt);
         m.insert(QStringLiteral("favicon"),
                  m_favicons.value(QUrl(b.url).host().toLower()));
@@ -2710,11 +3561,298 @@ void ShellController::removeHistory(const QString &url)
     emit historyStoreChanged();
 }
 
+void ShellController::removeTopSite(const QString &host)
+{
+    if (!m_store || host.isEmpty())
+        return;
+    const QString target = host.toLower();
+    const QList<HistoryEntry> entries = m_store->history(10000);
+    for (const HistoryEntry &h : entries) {
+        if (QUrl(h.url).host().toLower() == target)
+            m_store->removeHistory(h.url);
+    }
+    emit historyStoreChanged();
+    showStatus(QStringLiteral("已从常用站点移除 ") + host);
+}
+
 void ShellController::clearHistory()
 {
     if (m_store)
         m_store->clearHistory();
     emit historyStoreChanged();
+}
+
+// ---------------------------------------------------------------------------
+// Password manager / cookie import (12.3)
+// ---------------------------------------------------------------------------
+
+QVariantList ShellController::passwords() const
+{
+    QVariantList out;
+    if (!m_store)
+        return out;
+    for (const PasswordEntry &e : m_store->passwords()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), e.id);
+        m.insert(QStringLiteral("host"), e.host);
+        m.insert(QStringLiteral("username"), e.username);
+        m.insert(QStringLiteral("note"), e.note);
+        m.insert(QStringLiteral("updatedAt"), e.updatedAt);
+        out.append(m);
+    }
+    return out;
+}
+
+QString ShellController::encryptSecret(const QString &plain) const
+{
+    static const QByteArray kEntropy("BreezerPasswords");
+    const QByteArray blob = tb::dpapiProtect(plain.toUtf8(), kEntropy);
+    if (blob.isEmpty())
+        return QString();
+    return QString::fromLatin1(blob.toBase64());
+}
+
+QString ShellController::decryptSecret(const QString &enc) const
+{
+    static const QByteArray kEntropy("BreezerPasswords");
+    const auto plain = tb::dpapiUnprotect(QByteArray::fromBase64(enc.toLatin1()), kEntropy);
+    if (!plain)
+        return QString();
+    return QString::fromUtf8(*plain);
+}
+
+void ShellController::addPassword(const QString &host, const QString &username,
+                                  const QString &password, const QString &note)
+{
+    if (!m_store) {
+        showStatus(QStringLiteral("数据库未打开"));
+        return;
+    }
+    const QString h = normalizeCredentialHost(host);
+    if (h.isEmpty() || password.isEmpty()) {
+        showStatus(QStringLiteral("主机与密码不能为空"));
+        return;
+    }
+    const QString enc = encryptSecret(password);
+    if (enc.isEmpty()) {
+        showStatus(QStringLiteral("密码加密失败"));
+        return;
+    }
+    m_store->upsertPassword(h, username.trimmed(), enc, note.trimmed());
+    emit passwordsChanged();
+    showStatus(QStringLiteral("已保存 ") + h + QStringLiteral(" 的密码"));
+}
+
+void ShellController::removePassword(int id)
+{
+    if (!m_store)
+        return;
+    m_store->removePassword(id);
+    emit passwordsChanged();
+    showStatus(QStringLiteral("已删除保存的密码"));
+}
+
+QString ShellController::generatePassword()
+{
+    return tb::generatePassword(20);
+}
+
+void ShellController::setPasswordAutofill(bool on)
+{
+    if (m_passwordAutofill == on)
+        return;
+    m_passwordAutofill = on;
+    saveSetting(QStringLiteral("browser.passwordAutofill"), on);
+    emit settingsChanged();
+}
+
+void ShellController::maybeAutoFillPassword(Tab &tab)
+{
+    if (!m_passwordAutofill || !m_store || !tab.engine || tab.url.isEmpty())
+        return;
+    const QUrl u(tab.url);
+    if (u.scheme() != QLatin1String("http") && u.scheme() != QLatin1String("https"))
+        return;
+    const QString host = u.host().toLower();
+    if (host.isEmpty())
+        return;
+    const QList<PasswordEntry> entries = m_store->passwordsForHost(host);
+    if (entries.isEmpty())
+        return;
+    const QString pass = decryptSecret(entries.first().encryptedPassword);
+    if (pass.isEmpty())
+        return;
+    tab.engine->executeScript(passwordFillScript(entries.first().username, pass), nullptr);
+}
+
+void ShellController::importEdgePasswords()
+{
+    if (!m_store)
+        return;
+    const QString dir = edgeUserDataDir();
+    if (dir.isEmpty() || !QDir(dir).exists()) {
+        showStatus(QStringLiteral("未找到 Edge 用户数据目录"));
+        return;
+    }
+    int v20 = 0;
+    int failed = 0;
+    QString error;
+    const QList<tb::ImportedCredential> creds =
+        tb::readEdgePasswords(dir, &v20, &failed, &error);
+    int imported = 0;
+    for (const tb::ImportedCredential &c : creds) {
+        const QString enc = encryptSecret(c.password);
+        if (enc.isEmpty())
+            continue;
+        if (m_store->upsertPassword(c.host, c.username, enc,
+                                    QStringLiteral("导入自 Edge")))
+            ++imported;
+    }
+    emit passwordsChanged();
+    if (imported == 0 && creds.isEmpty()) {
+        showStatus(QStringLiteral("Edge 密码导入：没有可导入的条目")
+                   + (error.isEmpty() ? QString() : QStringLiteral("（") + error + QStringLiteral("）"))
+                   + (v20 > 0 ? QStringLiteral("；%1 条为 v20 App-Bound 加密，请从 Edge 导出 CSV 后导入").arg(v20)
+                              : QString()));
+        return;
+    }
+    QString msg = QStringLiteral("已从 Edge 导入 %1 条密码").arg(imported);
+    if (v20 > 0)
+        msg += QStringLiteral("；跳过 %1 条 v20（请用 Edge 导出 CSV 再导入）").arg(v20);
+    if (failed > 0)
+        msg += QStringLiteral("；%1 条解密失败").arg(failed);
+    showStatus(msg);
+}
+
+void ShellController::importPasswordsFile()
+{
+    if (!m_store)
+        return;
+    openPicker(QStringLiteral("open"), QStringLiteral("导入密码 CSV"), QStringLiteral("*.csv"),
+               QString(), QString(), QString(), QStringLiteral("importPasswords"));
+}
+
+void ShellController::importPasswordsPath(const QString &path)
+{
+    if (!m_store || path.isEmpty())
+        return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        showStatus(QStringLiteral("无法读取文件：") + path);
+        return;
+    }
+    const QList<tb::ImportedCredential> creds = tb::parsePasswordCsv(f.readAll());
+    int imported = 0;
+    for (const tb::ImportedCredential &c : creds) {
+        const QString enc = encryptSecret(c.password);
+        if (enc.isEmpty())
+            continue;
+        if (m_store->upsertPassword(c.host, c.username, enc,
+                                    QStringLiteral("导入自 CSV")))
+            ++imported;
+    }
+    emit passwordsChanged();
+    showStatus(imported > 0 ? QStringLiteral("已从 CSV 导入 %1 条密码").arg(imported)
+                            : QStringLiteral("CSV 中没有可导入的密码"));
+}
+
+void ShellController::importEdgeCookies()
+{
+    const QString dir = edgeUserDataDir();
+    if (dir.isEmpty() || !QDir(dir).exists()) {
+        showStatus(QStringLiteral("未找到 Edge 用户数据目录"));
+        return;
+    }
+    int v20 = 0;
+    QString error;
+    const QList<tb::ImportedCookie> cookies = tb::readEdgeCookies(dir, &v20, &error);
+    if (cookies.isEmpty()) {
+        showStatus(QStringLiteral("Edge Cookie 导入失败：")
+                   + (error.isEmpty() ? QStringLiteral("没有可导入的 Cookie（v20 跳过 %1 条）").arg(v20)
+                                      : error)
+                   + QStringLiteral("；可先从 Edge 导出 cookies.txt（Netscape 格式）再导入"));
+        return;
+    }
+    QVariantList list;
+    for (const tb::ImportedCookie &c : cookies) {
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), c.name);
+        m.insert(QStringLiteral("value"), c.value);
+        m.insert(QStringLiteral("domain"), c.domain);
+        m.insert(QStringLiteral("path"), c.path);
+        m.insert(QStringLiteral("secure"), c.secure);
+        m.insert(QStringLiteral("httpOnly"), c.httpOnly);
+        m.insert(QStringLiteral("sameSite"), c.sameSite);
+        m.insert(QStringLiteral("expires"), double(c.expires));
+        list.append(m);
+    }
+    WebView2Engine *target = activeEngine();
+    if (!target) {
+        for (Tab &t : m_tabs) {
+            if (t.engine) {
+                target = t.engine;
+                break;
+            }
+        }
+    }
+    if (target)
+        target->addCookies(list);
+    else
+        m_pendingCookies.append(list);
+    QString msg = QStringLiteral("已从 Edge 导入 %1 条 Cookie").arg(cookies.size());
+    if (v20 > 0)
+        msg += QStringLiteral("；跳过 %1 条 v20").arg(v20);
+    showStatus(msg);
+}
+
+void ShellController::importCookiesFile()
+{
+    openPicker(QStringLiteral("open"), QStringLiteral("导入 Cookie 文件"),
+               QStringLiteral("*.txt;*.cookies"), QString(), QString(), QString(),
+               QStringLiteral("importCookies"));
+}
+
+void ShellController::importCookiesPath(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        showStatus(QStringLiteral("无法读取文件：") + path);
+        return;
+    }
+    const QList<tb::ImportedCookie> cookies = tb::parseNetscapeCookies(f.readAll());
+    if (cookies.isEmpty()) {
+        showStatus(QStringLiteral("文件中没有可导入的 Cookie（需要 Netscape cookies.txt 格式）"));
+        return;
+    }
+    QVariantList list;
+    for (const tb::ImportedCookie &c : cookies) {
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), c.name);
+        m.insert(QStringLiteral("value"), c.value);
+        m.insert(QStringLiteral("domain"), c.domain);
+        m.insert(QStringLiteral("path"), c.path);
+        m.insert(QStringLiteral("secure"), c.secure);
+        m.insert(QStringLiteral("httpOnly"), c.httpOnly);
+        m.insert(QStringLiteral("sameSite"), c.sameSite);
+        m.insert(QStringLiteral("expires"), double(c.expires));
+        list.append(m);
+    }
+    WebView2Engine *target = activeEngine();
+    if (!target) {
+        for (Tab &t : m_tabs) {
+            if (t.engine) {
+                target = t.engine;
+                break;
+            }
+        }
+    }
+    if (target)
+        target->addCookies(list);
+    else
+        m_pendingCookies.append(list);
+    showStatus(QStringLiteral("已导入 %1 条 Cookie").arg(cookies.size()));
 }
 
 QVariantList ShellController::omniboxSuggestions(const QString &text)
@@ -3640,17 +4778,68 @@ QString ShellController::localFilePath(const QString &url) const
     return m_localServer ? m_localServer->localFilePathForUrl(url) : QString();
 }
 
-QString ShellController::pickPath(bool directory, const QString &initial)
+void ShellController::pickPathAsync(bool directory, const QString &initial)
 {
-    const HWND owner = m_window ? reinterpret_cast<HWND>(m_window->winId()) : nullptr;
-    return pickNativePath(owner, directory, initial);
+    openPicker(directory ? QStringLiteral("folder") : QStringLiteral("open"),
+               directory ? QStringLiteral("选择目录") : QStringLiteral("选择文件"),
+               directory ? QString() : QStringLiteral("*.html;*.htm;*.mht;*.*"),
+               initial, QString(), QString(), QStringLiteral("pickPath"));
+}
+
+void ShellController::pickerConfirm(const QString &path)
+{
+    if (!m_saveDialogVisible)
+        return;
+    const QString mode = m_saveDialogMode;
+    const QString purpose = m_pickerPurpose;
+    const QString dir = m_saveDialogDir;
+    if (mode == QLatin1String("folder")) {
+        const QString chosen = QDir::cleanPath(dir);
+        m_saveDialogVisible = false;
+        emit saveDialogChanged();
+        if (purpose == QLatin1String("pickPath"))
+            emit pathPicked(chosen, true);
+        return;
+    }
+    QString filePath = path.trimmed();
+    if (filePath.isEmpty() && mode == QLatin1String("open")) {
+        showStatus(QStringLiteral("请选择要打开的文件"));
+        return;
+    }
+    if (mode == QLatin1String("open")) {
+        const QFileInfo fi(filePath);
+        if (!fi.exists() || fi.isDir()) {
+            showStatus(QStringLiteral("请选择有效的文件"));
+            return;
+        }
+        filePath = QDir::cleanPath(fi.absoluteFilePath());
+    }
+    m_saveDialogVisible = false;
+    emit saveDialogChanged();
+    if (mode == QLatin1String("save")) {
+        // save mode uses saveDialogConfirm (filename + suffix) instead.
+        return;
+    }
+    if (purpose == QLatin1String("importPasswords"))
+        importPasswordsPath(filePath);
+    else if (purpose == QLatin1String("importCookies"))
+        importCookiesPath(filePath);
+    else if (purpose == QLatin1String("openLocal"))
+        openLocalPath(filePath);
+    else if (purpose == QLatin1String("pickPath"))
+        emit pathPicked(filePath, false);
+}
+
+void ShellController::pickerCancel()
+{
+    closeSaveDialog();
 }
 
 void ShellController::openLocalFile()
 {
-    const QString path = pickPath(false, QString());
-    if (!path.isEmpty())
-        openLocalPath(path);
+    openPicker(QStringLiteral("open"), QStringLiteral("打开本地文件"),
+               QStringLiteral("*.html;*.htm;*.mht;*.*"), QString(), QString(), QString(),
+               QStringLiteral("openLocal"));
 }
 
 QString ShellController::ensureLocalServerUrl(const QString &path)
@@ -3719,6 +4908,7 @@ void ShellController::loadSettings()
     m_takeoverHtml = m_settings->value(QStringLiteral("assoc.takeoverHtml"), false).toBool();
     m_confirmCloseWithDownloads =
         m_settings->value(QStringLiteral("browser.confirmCloseWithDownloads"), false).toBool();
+    m_passwordAutofill = m_settings->value(QStringLiteral("browser.passwordAutofill"), true).toBool();
     m_searchEngine = m_settings->value(QStringLiteral("browser.searchEngine"), QStringLiteral("bing")).toString();
     if (!isValidSearchEngine(m_searchEngine))
         m_searchEngine = QStringLiteral("bing");
@@ -3992,20 +5182,56 @@ void ShellController::pauseDownloadsForExit()
     }
 }
 
-void ShellController::handleCloseRequested()
+void ShellController::requestCloseWithAnimation()
 {
     if (!m_window || m_closing)
         return;
-    if (m_closeConfirmed || !m_confirmCloseWithDownloads || !hasActiveDownloads()
-        || m_options.quitAfterMs > 0) {
-        m_closeConfirmed = true;
-        if (m_confirmCloseWithDownloads || hasActiveDownloads())
-            pauseDownloadsForExit();
-        m_window->close();
+    if (!windowAnimationsEnabled() || m_reducedMotion || m_options.quitAfterMs > 0) {
+        finishClose();
         return;
     }
+    if (m_closeAnimating)
+        return;
+    m_closeAnimating = true;
+    emit windowCloseRequested();
+    // Safety net: if QML never completes the fade, still close.
+    QPointer<ShellController> self(this);
+    QTimer::singleShot(600, this, [self]() {
+        if (self && self->m_closeAnimating)
+            self->finishClose();
+    });
+}
+
+void ShellController::finishClose()
+{
+    if (!m_window || m_closing)
+        return;
+    m_closeAnimating = false;
+    m_closeConfirmed = true;
+    if (m_confirmCloseWithDownloads || hasActiveDownloads())
+        pauseDownloadsForExit();
+    m_window->close();
+}
+
+void ShellController::completeClose()
+{
+    if (m_closing)
+        return;
+    m_closeAnimating = false;
+    finishClose();
+}
+
+void ShellController::handleCloseRequested()
+{
+    if (!m_window || m_closing || m_closeAnimating)
+        return;
     if (m_closeConfirmVisible)
         return;
+    if (!m_confirmCloseWithDownloads || !hasActiveDownloads()
+        || m_options.quitAfterMs > 0) {
+        requestCloseWithAnimation();
+        return;
+    }
     m_closeConfirmVisible = true;
     emit closeConfirmChanged();
 }
@@ -4016,12 +5242,8 @@ void ShellController::respondCloseConfirm(bool close)
         return;
     m_closeConfirmVisible = false;
     emit closeConfirmChanged();
-    if (close) {
-        m_closeConfirmed = true;
-        pauseDownloadsForExit();
-        if (m_window)
-            m_window->close();
-    }
+    if (close)
+        requestCloseWithAnimation();
 }
 
 void ShellController::activateWindow()

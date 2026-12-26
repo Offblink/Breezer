@@ -28,18 +28,50 @@ WindowShell {
 
     readonly property bool fullScreenMode: browser ? browser.fullScreen : false
     readonly property bool showChrome: !fullScreenMode
-    readonly property int tabStripHeight: 44
-    readonly property int toolbarHeight: 52
-    readonly property int findBarHeight: 44
-    readonly property int bookmarkBarHeight: 34
+    readonly property int tabStripHeight: 40
+    readonly property int toolbarHeight: 44
+    readonly property int findBarHeight: 40
+    readonly property int bookmarkBarHeight: 32
+    // Bookmark bar no longer occupies layout height by default: it reveals
+    // when the pointer approaches the bottom edge of the chrome / top of the
+    // content area and collapses shortly after leaving.
+    property bool bookmarksBarRevealed: false
+    readonly property bool barAvailable: showChrome && browser && browser.bookmarksBarVisible
+    readonly property bool barVisible: barAvailable && bookmarksBarRevealed
+    onBarAvailableChanged: if (!barAvailable) bookmarksBarRevealed = false
     // Grips live in the 6px chrome-coloured frame around the WebView2 child
     // HWND (which is above QML); maximized/snapped/fullscreen windows drop it.
     readonly property int frameInset: (win.squareCorners || win.fullScreenMode) ? 0 : 6
     readonly property bool findBarVisible: showChrome && browser && browser.findVisible
-    readonly property bool barVisible: showChrome && browser.bookmarksBarVisible
+    // Smooth reveal/collapse progress for the layout-in find bar and the
+    // hover-revealed bookmarks bar (no instant jumps).
+    property real findRevealProgress: 0
+    property real barRevealProgress: 0
+    onFindBarVisibleChanged: {
+        findRevealAnim.to = findBarVisible ? 1 : 0
+        findRevealAnim.restart()
+    }
+    onBarVisibleChanged: {
+        barRevealAnim.to = barVisible ? 1 : 0
+        barRevealAnim.restart()
+    }
+    NumberAnimation {
+        id: findRevealAnim
+        target: win
+        property: "findRevealProgress"
+        duration: reduced ? 1 : 150
+        easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
+        id: barRevealAnim
+        target: win
+        property: "barRevealProgress"
+        duration: reduced ? 1 : 160
+        easing.type: Easing.OutCubic
+    }
     readonly property int chromeHeight: showChrome
-        ? tabStripHeight + toolbarHeight + (findBarVisible ? findBarHeight : 0)
-          + (barVisible ? bookmarkBarHeight : 0)
+        ? tabStripHeight + toolbarHeight + Math.round(findBarHeight * findRevealProgress)
+          + Math.round(bookmarkBarHeight * barRevealProgress)
         : 0
     readonly property string internalPage: browser ? browser.internalPage : ""
     readonly property bool reduced: browser ? browser.reducedMotion : false
@@ -236,7 +268,7 @@ WindowShell {
                     anchors.top: parent.top
                     anchors.topMargin: 4
                     width: Math.max(tabArea.width, contentWidth)
-                    height: 36
+                    height: 32
                     orientation: ListView.Horizontal
                     spacing: 2
                     clip: false
@@ -300,7 +332,7 @@ WindowShell {
                             return 0
                         }
                         width: 168
-                        height: 36
+                        height: 32
                         z: isDragging ? 20 : 0
                         opacity: isDragging ? 0.82 : 1.0
 
@@ -330,9 +362,52 @@ WindowShell {
                                 size: 16
                                 source: model.favicon || ""
                                 label: model.letter
+                                visible: !model.loading
                                 anchors.left: parent.left
                                 anchors.leftMargin: 10
                                 anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            // Animated loading ring in place of the favicon while
+                            // the tab is loading (static arc under reduced motion).
+                            Item {
+                                id: tabSpinner
+                                width: 16
+                                height: 16
+                                visible: model.loading
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                z: 5
+
+                                Canvas {
+                                    id: spinnerCanvas
+                                    anchors.fill: parent
+                                    onPaint: {
+                                        var ctx = getContext("2d");
+                                        ctx.clearRect(0, 0, width, height);
+                                        ctx.strokeStyle = Expressive.primary;
+                                        ctx.lineWidth = 2;
+                                        ctx.lineCap = "round";
+                                        ctx.beginPath();
+                                        ctx.arc(width / 2, height / 2, 5.5, 0.3,
+                                                0.3 + Math.PI * 1.45, false);
+                                        ctx.stroke();
+                                    }
+                                }
+                                RotationAnimator {
+                                    target: tabSpinner
+                                    from: 0
+                                    to: 360
+                                    duration: 800
+                                    loops: Animation.Infinite
+                                    running: model.loading && !win.reduced
+                                }
+                                Connections {
+                                    target: Expressive
+                                    function onDarkChanged() { spinnerCanvas.requestPaint() }
+                                    function onAccentChanged() { spinnerCanvas.requestPaint() }
+                                }
                             }
 
                             Text {
@@ -459,8 +534,8 @@ WindowShell {
                             // last, which swallowed every close click).
                             Rectangle {
                                 id: closeBtn
-                                width: 24
-                                height: 24
+                                width: 20
+                                height: 20
                                 radius: Expressive.shapeFull
                                 anchors.right: parent.right
                                 anchors.rightMargin: 6
@@ -489,8 +564,8 @@ WindowShell {
 
             Rectangle {
                 id: newTabBtn
-                width: 36
-                height: 36
+                width: 32
+                height: 32
                 anchors.right: winControls.left
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
@@ -512,6 +587,26 @@ WindowShell {
                 }
             }
 
+            // Highlight + hint while a dragged link hovers the tab strip.
+            Rectangle {
+                visible: browser ? browser.linkDropHover : false
+                anchors.fill: parent
+                z: 40
+                radius: Expressive.shapeMd
+                color: Expressive.withAlpha(Expressive.primary, 0.18)
+                border.width: 2
+                border.color: Expressive.primary
+                enabled: false
+                Text {
+                    anchors.centerIn: parent
+                    text: "松开以在新标签页打开链接"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                }
+            }
+
             Row {
                 id: winControls
                 anchors.right: parent.right
@@ -521,7 +616,7 @@ WindowShell {
 
                 WinButton {
                     glyph: "\uE921"
-                    onClicked: win.showMinimized()
+                    onClicked: win.minimizeWindow()
                 }
                 WinButton {
                     glyph: win.isMaximized ? "\uE923" : "\uE922"
@@ -589,7 +684,7 @@ WindowShell {
                 anchors.right: toolbarActions.left
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                height: 40
+                height: 34
                 radius: Expressive.shapeLg
                 color: omniboxInput.activeFocus ? Expressive.surfaceContainerHighest
                                                 : Expressive.surfaceContainerHigh
@@ -693,8 +788,8 @@ WindowShell {
                     anchors.right: parent.right
                     anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 28
-                    height: 28
+                    width: 26
+                    height: 26
                     radius: Expressive.shapeFull
                     color: starMouse.containsMouse ? Expressive.hover : "transparent"
 
@@ -766,7 +861,8 @@ WindowShell {
             anchors.right: parent.right
             anchors.top: toolbar.bottom
             height: win.findBarHeight
-            visible: win.findBarVisible
+            visible: win.findRevealProgress > 0.001
+            opacity: win.findRevealProgress
             color: Expressive.surfaceContainer
 
             Rectangle {
@@ -880,16 +976,30 @@ WindowShell {
             }
         }
 
-        // ---- bookmarks bar (34) ----
+        // ---- bookmarks bar (32, revealed on approach) ----
         Rectangle {
             id: bookmarkBar
             objectName: "bookmarkBar"
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: findBar.visible ? findBar.bottom : toolbar.bottom
+            anchors.top: toolbar.bottom
+            anchors.topMargin: Math.round(win.findBarHeight * win.findRevealProgress)
             height: win.bookmarkBarHeight
-            visible: win.barVisible
+            visible: win.barRevealProgress > 0.001
+            opacity: win.barRevealProgress
             color: Expressive.surfaceContainer
+
+            HoverHandler {
+                id: barHover
+                onHoveredChanged: {
+                    if (hovered) {
+                        win.bookmarksBarRevealed = true
+                        hideBarTimer.stop()
+                    } else if (win.barVisible) {
+                        hideBarTimer.restart()
+                    }
+                }
+            }
 
             MouseArea {
                 anchors.fill: parent
@@ -969,6 +1079,41 @@ WindowShell {
                 color: Expressive.outlineVariant
             }
         }
+
+        // Hover strip at the bottom edge of the chrome: approaching the top of
+        // the content area reveals the bookmarks bar; leaving collapses it
+        // after a short delay. HoverHandler is passive so clicks still reach
+        // the toolbar buttons underneath.
+        Item {
+            id: barRevealTrigger
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 14
+            enabled: win.barAvailable
+            z: 700
+
+            HoverHandler {
+                id: barTriggerHover
+                onHoveredChanged: {
+                    if (hovered) {
+                        win.bookmarksBarRevealed = true
+                        hideBarTimer.stop()
+                    } else if (win.barVisible) {
+                        hideBarTimer.restart()
+                    }
+                }
+            }
+        }
+        Timer {
+            id: hideBarTimer
+            interval: 380
+            repeat: false
+            onTriggered: {
+                if (!barTriggerHover.hovered && !barHover.hovered && !folderMenu.visible)
+                    win.bookmarksBarRevealed = false
+            }
+        }
     }
 
     // ---- content rect (inset by the frame grip so WebView2 never covers the
@@ -1028,6 +1173,17 @@ WindowShell {
         property int selected: 0
         property bool open: false
 
+        onVisibleChanged: {
+            if (visible)
+                omniPop.start()
+        }
+        PopFade {
+            id: omniPop
+            target: omniCard
+            reduced: win.reduced
+            duration: 150
+        }
+
         function updatePosition() {
             var p = omnibox.mapToGlobal(0, omnibox.height + 6)
             var maxX = win.x + win.width - width - 8
@@ -1073,6 +1229,7 @@ WindowShell {
         }
 
         Rectangle {
+            id: omniCard
             anchors.fill: parent
             radius: Expressive.shapeLg
             color: Expressive.surfaceContainer
@@ -1195,8 +1352,16 @@ WindowShell {
             visible = false
         }
         onVisibleChanged: {
-            if (!visible)
+            if (visible)
+                mainMenuPop.start()
+            else
                 lastClosedAt = Date.now()
+        }
+        PopFade {
+            id: mainMenuPop
+            target: mainMenuCard
+            reduced: win.reduced
+            duration: 150
         }
         function popup() {
             var p = menuButton.mapToGlobal(0, menuButton.height + 4)
@@ -1207,6 +1372,7 @@ WindowShell {
         }
 
         Rectangle {
+            id: mainMenuCard
             anchors.fill: parent
             radius: Expressive.shapeLg
             color: Expressive.surfaceContainerHigh
@@ -1389,43 +1555,99 @@ WindowShell {
         }
     }
 
-    // ---- bookmark folder popup (separate window) ----
+    // ---- bookmark folder popup: horizontal cascading tree ----
     Window {
         id: folderMenu
         objectName: "bookmarkFolderMenu"
         flags: Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         color: "transparent"
-        width: 280
-        height: items.length === 0 ? 60 : Math.min(420, items.length * 36 + 16)
+        width: columns.length <= 1 ? 280 : (264 * columns.length + 16)
+        height: Math.max(60, Math.min(420, maxColumnItems * 36 + 16))
         property int folderId: 0
-        property var items: []
+        property var columns: [] // [{ folderId, items: [{type,title,id,url,...}] }]
         property double lastClosedAt: 0
+        property real anchorX: 0
+        property real anchorY: 0
+        readonly property int maxColumnItems: {
+            var m = 1
+            for (var i = 0; i < columns.length; ++i)
+                m = Math.max(m, columns[i].items.length)
+            return m
+        }
+        readonly property bool allEmpty: columns.length > 0 && columns[0].items.length === 0
 
         function close() {
             visible = false
         }
         onVisibleChanged: {
-            if (!visible)
+            if (visible) {
+                folderPop.start()
+            } else {
                 lastClosedAt = Date.now()
+                columns = []
+            }
+        }
+        PopFade {
+            id: folderPop
+            target: folderMenuCard
+            reduced: win.reduced
+            duration: 160
+            fromScale: 0.96
+        }
+        function place(px, py) {
+            var g = browser ? browser.screenAvailableGeometry(Math.round(px), Math.round(py))
+                            : Qt.rect(0, 0, 1920, 1080)
+            var maxX = g.x + g.width - width - 6
+            var maxY = g.y + g.height - height - 6
+            x = Math.round(Math.max(g.x + 6, Math.min(px, maxX)))
+            y = Math.round(Math.max(g.y + 6, Math.min(py, maxY)))
         }
         function openFor(id, gx, gy) {
             folderId = id
-            items = browser.bookmarksInFolder(id)
-            x = Math.min(gx, Math.max(0, (win.screen ? win.screen.desktopAvailableWidth : 1920) - width - 8))
-            y = gy
+            anchorX = gx
+            anchorY = gy
+            columns = [{ "folderId": id, "items": browser.bookmarksInFolder(id) }]
+            place(gx, gy)
             visible = true
             requestActivate()
         }
+        // parentCol is the index of the column whose item was activated; the
+        // submenu appears as the next column (already-open submenu = no-op).
+        function openColumn(parentCol, id) {
+            if (parentCol + 1 < columns.length
+                    && columns[parentCol + 1].folderId === id) {
+                return
+            }
+            var next = columns.slice(0, parentCol + 1)
+            next.push({ "folderId": id, "items": browser.bookmarksInFolder(id) })
+            columns = next
+            place(anchorX, anchorY)
+        }
+        // Opening a submenu happens only on click: each click reveals exactly
+        // one next column (deeper columns are replaced, never auto-expanded).
+        function activateItem(colIndex, item) {
+            if (!item)
+                return
+            if (item.type === "folder") {
+                openColumn(colIndex, item.id)
+            } else {
+                visible = false
+                if (item.url)
+                    browser.openUrl(item.url)
+            }
+        }
 
         Rectangle {
+            id: folderMenuCard
             anchors.fill: parent
             radius: Expressive.shapeLg
             color: Expressive.surfaceContainerHigh
             border.width: 1
             border.color: Expressive.glassBorder
+            clip: true
 
             Text {
-                visible: folderMenu.items.length === 0
+                visible: folderMenu.allEmpty
                 anchors.centerIn: parent
                 text: "收藏夹为空"
                 color: Expressive.contentVariant
@@ -1433,40 +1655,86 @@ WindowShell {
                 font.pixelSize: 13
             }
 
-            ListView {
-                id: folderList
+            Row {
                 anchors.fill: parent
                 anchors.margins: 8
-                visible: folderMenu.items.length > 0
-                clip: true
-                model: folderMenu.items
-                spacing: 2
+                spacing: 0
 
-                delegate: Rectangle {
-                    width: folderList.width
-                    height: 34
-                    radius: Expressive.shapeMd
-                    color: folderItemMouse.containsMouse ? Expressive.hover : "transparent"
+                Repeater {
+                    model: folderMenu.columns
 
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 10
-                        anchors.right: parent.right
-                        anchors.rightMargin: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.title
-                        elide: Text.ElideRight
-                        color: Expressive.content
-                        font.family: Expressive.fontFamily
-                        font.pixelSize: 14
-                    }
-                    MouseArea {
-                        id: folderItemMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: {
-                            folderMenu.visible = false
-                            browser.openUrl(modelData.url)
+                    delegate: Item {
+                        id: folderColumn
+                        property int columnIndex: index
+                        width: 264
+                        height: folderMenu.height - 16
+                        opacity: 0
+                        NumberAnimation {
+                            id: columnFadeIn
+                            target: folderColumn
+                            property: "opacity"
+                            from: 0
+                            to: 1
+                            duration: win.reduced ? 1 : 150
+                            easing.type: Easing.OutCubic
+                        }
+                        Component.onCompleted: columnFadeIn.start()
+
+                        Rectangle {
+                            visible: folderColumn.columnIndex > 0
+                            x: 0
+                            y: 4
+                            width: 1
+                            height: parent.height - 8
+                            color: Expressive.outlineVariant
+                        }
+
+                        ListView {
+                            id: folderList
+                            anchors.fill: parent
+                            anchors.leftMargin: folderColumn.columnIndex > 0 ? 4 : 0
+                            anchors.rightMargin: 4
+                            clip: true
+                            model: modelData.items
+                            spacing: 2
+
+                            delegate: Rectangle {
+                                width: folderList.width
+                                height: 34
+                                radius: Expressive.shapeMd
+                                color: folderItemMouse.containsMouse ? Expressive.hover : "transparent"
+
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 10
+                                    anchors.right: modelData.type === "folder" ? arrowText.left : parent.right
+                                    anchors.rightMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.type === "folder" ? "\uE8B7  " + modelData.title
+                                                                      : modelData.title
+                                    elide: Text.ElideRight
+                                    color: Expressive.content
+                                    font.family: Expressive.fontFamily
+                                    font.pixelSize: 14
+                                }
+                                Text {
+                                    id: arrowText
+                                    visible: modelData.type === "folder"
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "\uE76C"
+                                    color: Expressive.contentVariant
+                                    font.family: "Segoe MDL2 Assets"
+                                    font.pixelSize: 10
+                                }
+                                MouseArea {
+                                    id: folderItemMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: folderMenu.activateItem(folderColumn.columnIndex, modelData)
+                                }
+                            }
                         }
                     }
                 }
@@ -1481,36 +1749,121 @@ WindowShell {
         flags: Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         color: "transparent"
         visible: browser ? browser.contextMenuVisible : false
-        x: browser ? browser.contextMenuX : 0
-        y: browser ? browser.contextMenuY : 0
         width: 260
-        height: ctxCol.implicitHeight + 12
+        property int maxMenuHeight: 760
+        height: Math.min(ctxCol.implicitHeight + 12, maxMenuHeight)
+        property int selectedIndex: -1
         property var ci: browser ? browser.contextMenuInfo : ({})
         property string linkUri: ci["linkUri"] || ""
         property string imageUri: ci["imageUri"] || ""
+        property string selectedText: ci["selectedText"] || ""
         property bool hasSelection: !!ci["hasSelection"]
         property bool editable: !!ci["editable"]
         property bool canBack: !!ci["canGoBack"]
         property bool canForward: !!ci["canGoForward"]
+        property bool imageLinkCandidate: imageUri.length > 0
+            || /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif|apng|jfif|tiff?)(\?|#|$)/i.test(linkUri)
 
-        onVisibleChanged: {
-            if (!visible && browser && browser.contextMenuVisible)
-                browser.closeContextMenu()
+        function menuItems() {
+            var out = []
+            for (var i = 0; i < ctxCol.children.length; ++i) {
+                var c = ctxCol.children[i]
+                if (c.isMenuItem && c.visible && c.itemEnabled)
+                    out.push(c)
+            }
+            return out
+        }
+        function resetSelection() {
+            var list = menuItems()
+            for (var i = 0; i < list.length; ++i)
+                list[i].selected = false
+            selectedIndex = -1
+        }
+        function moveSelection(delta) {
+            var list = menuItems()
+            if (list.length === 0)
+                return
+            if (selectedIndex >= 0 && selectedIndex < list.length)
+                list[selectedIndex].selected = false
+            var next = selectedIndex + delta
+            if (next < 0)
+                next = list.length - 1
+            if (next >= list.length)
+                next = 0
+            selectedIndex = next
+            list[next].selected = true
+            var top = list[next].y
+            var bottom = top + list[next].height
+            if (top < ctxFlick.contentY)
+                ctxFlick.contentY = top
+            else if (bottom > ctxFlick.contentY + ctxFlick.height)
+                ctxFlick.contentY = bottom - ctxFlick.height
+        }
+        function activateSelection() {
+            var list = menuItems()
+            if (selectedIndex >= 0 && selectedIndex < list.length)
+                list[selectedIndex].clicked()
+        }
+        function placeMenu() {
+            if (!browser)
+                return
+            var px = browser.contextMenuX
+            var py = browser.contextMenuY
+            var g = browser.screenAvailableGeometry(Math.round(px), Math.round(py))
+            maxMenuHeight = Math.max(160, g.height - 12)
+            var w = width
+            x = Math.round(Math.max(g.x + 4, Math.min(px, g.x + g.width - w - 4)))
+            y = Math.round(Math.max(g.y + 4, Math.min(py, g.y + g.height - height - 4)))
         }
 
+        onVisibleChanged: {
+            if (visible) {
+                resetSelection()
+                ctxPop.start()
+                Qt.callLater(placeMenu)
+            } else {
+                resetSelection()
+                if (browser && browser.contextMenuVisible)
+                    browser.closeContextMenu()
+            }
+        }
+        PopFade {
+            id: ctxPop
+            target: ctxCard
+            reduced: win.reduced
+            duration: 140
+            fromScale: 0.96
+        }
+        onCiChanged: if (visible) Qt.callLater(placeMenu)
+        onHeightChanged: if (visible) Qt.callLater(placeMenu)
+        Shortcut { sequence: "Esc"; enabled: contextMenu.visible; onActivated: browser.closeContextMenu() }
+        Shortcut { sequence: "Up"; enabled: contextMenu.visible; onActivated: contextMenu.moveSelection(-1) }
+        Shortcut { sequence: "Down"; enabled: contextMenu.visible; onActivated: contextMenu.moveSelection(1) }
+        Shortcut { sequence: "Return"; enabled: contextMenu.visible; onActivated: contextMenu.activateSelection() }
+        Shortcut { sequence: "Enter"; enabled: contextMenu.visible; onActivated: contextMenu.activateSelection() }
+
         Rectangle {
+            id: ctxCard
             anchors.fill: parent
             radius: Expressive.shapeLg
             color: Expressive.surfaceContainerHigh
             border.width: 1
             border.color: Expressive.glassBorder
+            clip: true
+
+            Flickable {
+                id: ctxFlick
+                anchors.fill: parent
+                anchors.margins: 6
+                contentWidth: width
+                contentHeight: ctxCol.implicitHeight
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
 
             Column {
                 id: ctxCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 6
+                width: ctxFlick.width
                 spacing: 2
 
                 MenuRow {
@@ -1561,8 +1914,35 @@ WindowShell {
                     text: "复制图片地址"
                     onClicked: browser.contextCopyImageUrl()
                 }
+                MenuRow {
+                    visible: contextMenu.imageLinkCandidate
+                    width: ctxCol.width - 12
+                    glyph: "\uE74E"
+                    text: "另存到…"
+                    onClicked: browser.openImageSaveDialog()
+                }
                 Rectangle {
                     visible: contextMenu.imageUri.length > 0
+                    width: ctxCol.width - 12
+                    height: 1
+                    color: Expressive.outlineVariant
+                }
+                MenuRow {
+                    visible: contextMenu.hasSelection && contextMenu.selectedText.trim().length > 0
+                    width: ctxCol.width - 12
+                    glyph: "\uE721"
+                    text: "搜索选中内容"
+                    onClicked: browser.contextSearchSelection()
+                }
+                MenuRow {
+                    visible: contextMenu.editable
+                    width: ctxCol.width - 12
+                    glyph: "\uE72E"
+                    text: "填充已保存的密码"
+                    onClicked: browser.contextFillPassword()
+                }
+                Rectangle {
+                    visible: contextMenu.hasSelection || contextMenu.editable
                     width: ctxCol.width - 12
                     height: 1
                     color: Expressive.outlineVariant
@@ -1659,6 +2039,7 @@ WindowShell {
                     onClicked: browser.contextOpenInEdge()
                 }
             }
+            }
         }
     }
 
@@ -1682,14 +2063,22 @@ WindowShell {
                 urlInput.text = browser.bookmarkDialogUrl
                 selectedFolder = browser.bookmarkDialogFolderId
                 newFolderInput.text = ""
+                bookmarkPop.start()
                 requestActivate()
                 titleInput.forceActiveFocus()
                 titleInput.selectAll()
             }
         }
+        PopFade {
+            id: bookmarkPop
+            target: bookmarkCard
+            reduced: win.reduced
+            duration: 160
+        }
         Shortcut { sequence: "Esc"; onActivated: browser.closeBookmarkDialog() }
 
         Rectangle {
+            id: bookmarkCard
             anchors.fill: parent
             radius: Expressive.shapeXl
             color: Expressive.surfaceContainer
@@ -1804,7 +2193,8 @@ WindowShell {
                                 model: browser ? browser.folders : []
                                 delegate: FolderRow {
                                     width: folderCol.width
-                                    name: modelData.name
+                                    name: (modelData.depth > 0 ? "  ".repeat(modelData.depth) : "") + modelData.name
+                                    indent: (modelData.depth || 0) * 6
                                     selected: bookmarkDialog.selectedFolder === modelData.id
                                     onClicked: bookmarkDialog.selectedFolder = modelData.id
                                 }
@@ -1850,7 +2240,11 @@ WindowShell {
                             var name = newFolderInput.text.trim()
                             if (name.length === 0)
                                 return
-                            var id = browser.createFolder(name)
+                            // New folders nest under the currently selected folder
+                            // (root when "书签栏" is selected), forming a tree.
+                            var parentId = bookmarkDialog.selectedFolder > 0
+                                ? bookmarkDialog.selectedFolder : 0
+                            var id = browser.createFolder(name, parentId)
                             if (id > 0) {
                                 bookmarkDialog.selectedFolder = id
                                 newFolderInput.text = ""
@@ -1966,13 +2360,21 @@ WindowShell {
 
         onVisibleChanged: {
             if (visible) {
+                permPop.start()
                 requestActivate()
                 permOnceBtn.forceActiveFocus()
             }
         }
+        PopFade {
+            id: permPop
+            target: permCard
+            reduced: win.reduced
+            duration: 160
+        }
         Shortcut { sequence: "Esc"; onActivated: browser.respondPermission(0) }
 
         Rectangle {
+            id: permCard
             anchors.fill: parent
             radius: Expressive.shapeXl
             color: Expressive.surfaceContainer
@@ -2060,12 +2462,20 @@ WindowShell {
         onVisibleChanged: {
             if (visible) {
                 remember = false
+                extPop.start()
                 requestActivate()
             }
+        }
+        PopFade {
+            id: extPop
+            target: extCard
+            reduced: win.reduced
+            duration: 160
         }
         Shortcut { sequence: "Esc"; onActivated: browser.respondExternal(false, false) }
 
         Rectangle {
+            id: extCard
             anchors.fill: parent
             radius: Expressive.shapeXl
             color: Expressive.surfaceContainer
@@ -2167,8 +2577,19 @@ WindowShell {
         visible: browser ? browser.statusText.length > 0 : false
         x: win.x + win.width - width - 16
         y: win.y + win.height - height - 16
+        onVisibleChanged: if (visible) statusPop.start()
+        NumberAnimation {
+            id: statusPop
+            target: statusCard
+            property: "opacity"
+            from: 0
+            to: 1
+            duration: win.reduced ? 1 : 160
+            easing.type: Easing.OutCubic
+        }
 
         Rectangle {
+            id: statusCard
             anchors.fill: parent
             radius: Expressive.shapeLg
             color: Expressive.surfaceContainerHigh
@@ -2201,8 +2622,17 @@ WindowShell {
         visible: browser ? browser.toastVisible : false
         x: win.x + win.width - width - 16
         y: win.y + win.height - height - 16
+        onVisibleChanged: if (visible) toastPop.start()
+        PopFade {
+            id: toastPop
+            target: toastCard
+            reduced: win.reduced
+            duration: 160
+            fromScale: 0.96
+        }
 
         Rectangle {
+            id: toastCard
             anchors.fill: parent
             radius: Expressive.shapeLg
             color: Expressive.surfaceContainerHigh
@@ -2316,9 +2746,17 @@ WindowShell {
         visible: browser ? browser.closeConfirmVisible : false
         x: win.x + Math.round((win.width - width) / 2)
         y: win.y + Math.round((win.height - height) / 2) - 40
+        onVisibleChanged: if (visible) closePop.start()
+        PopFade {
+            id: closePop
+            target: closeCard
+            reduced: win.reduced
+            duration: 160
+        }
         Shortcut { sequence: "Esc"; onActivated: browser.respondCloseConfirm(false) }
 
         Rectangle {
+            id: closeCard
             anchors.fill: parent
             radius: Expressive.shapeXl
             color: Expressive.surfaceContainer
@@ -2362,6 +2800,12 @@ WindowShell {
                 }
             }
         }
+    }
+
+    // ---- Tender-style "另存到" folder picker (image links) ----
+    SaveFileDialog {
+        id: saveFileDialog
+        parentWindow: win
     }
 
     // ---- shortcuts (chrome/QML focus; page focus is handled by the engine) ----
@@ -2417,6 +2861,9 @@ WindowShell {
         function onFindChanged() {
             if (browser.findVisible && findInput.text.length === 0)
                 findInput.text = browser.findQuery
+        }
+        function onWindowCloseRequested() {
+            win.playCloseAnimation()
         }
     }
 
@@ -2483,8 +2930,8 @@ WindowShell {
         property bool active: true
         property string tooltip: ""
         signal clicked()
-        width: 40
-        height: 40
+        width: 34
+        height: 34
         radius: Expressive.shapeFull
         color: navMouse.containsMouse && active ? Expressive.hover : "transparent"
         opacity: active ? 1.0 : 0.38
@@ -2510,8 +2957,8 @@ WindowShell {
         property string glyph: ""
         property bool close: false
         signal clicked()
-        width: 36
-        height: 32
+        width: 32
+        height: 28
         radius: Expressive.shapeFull
         color: winMouse.containsMouse ? (close ? Expressive.error : Expressive.hover) : "transparent"
 
@@ -2536,10 +2983,13 @@ WindowShell {
         property string text: ""
         property string shortcut: ""
         property bool itemEnabled: true
+        property bool selected: false
+        readonly property bool isMenuItem: true
         signal clicked()
         height: 34
         radius: Expressive.shapeMd
-        color: rowMouse.containsMouse && itemEnabled ? Expressive.hover : "transparent"
+        color: selected ? Expressive.primaryContainer
+                        : (rowMouse.containsMouse && itemEnabled ? Expressive.hover : "transparent")
         opacity: itemEnabled ? 1.0 : 0.38
 
         Text {
@@ -2607,6 +3057,7 @@ WindowShell {
 
     component FolderRow: Rectangle {
         property string name: ""
+        property int indent: 0
         property bool selected: false
         signal clicked()
         height: 32
@@ -2614,7 +3065,7 @@ WindowShell {
         color: rowMouse.containsMouse ? Expressive.hover : (selected ? Expressive.primaryContainer : "transparent")
         Text {
             anchors.left: parent.left
-            anchors.leftMargin: 10
+            anchors.leftMargin: 10 + parent.indent
             anchors.right: checkMark.left
             anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter

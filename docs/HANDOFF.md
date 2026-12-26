@@ -544,4 +544,90 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - 书签/右键/历史入口：`BrowserStore::bookmarks/folders/bookmarksInFolder`、`ShellController::topSites/removeHistory`、`WebView2Engine` ContextMenuRequested → `ShellController` context info。
 - 验证基线（本轮已跑）：`BreezerTests` 42 passed；GUI 实测 4 边/4 角 resize、贴靠预览/最大化/还原、标签关闭与拖拽重排、菜单/文件夹切换、右键菜单无方角、新标签/omnibox 点空白失焦、强杀恢复/正常关闭不恢复；`docs/shots/` 有本轮截图（`handoff-next-*.png` 为下一轮需求截图）。
 
+---
+
+## 13. 2026-12-26 第二轮：§12 全部 + 追加需求（已实现并验证）
+
+### 13.1 范围与结论
+
+§12.1–§12.11 全部实现；追加需求的最终状态：
+
+| 需求 | 状态 | 说明 |
+|---|---|---|
+| 12.1 书签栏靠近弹出 | ✅ | 默认不占布局高度；chrome 底部 14px 热区悬停展开，移开 380ms 收起；展开/收起带 160ms 高度+透明度动画；保留「显示书签栏」设置开关 |
+| 12.2 压缩顶部 chrome | ✅ | `tabStrip 40 + toolbar 44 = 84`（原 44+52=96）；标签高 32、omnibox 34、NavButton 34、WinButton 32×28、查找条 40、书签栏 32 |
+| 12.3 密码管理器 + Edge Cookie 导入 | ✅（见限制） | 详见 13.3；DPAPI 加密密码库、自动填充、手动/CSV/Edge v10 导入；Cookie 支持 Edge v10 与 Netscape cookies.txt 文件导入 |
+| 12.4 常用站点悬停删除 | ✅ | 悬停 tile 右上角出现删除按钮（`HoverHandler` 防闪烁，删除按钮最后声明并 `accepted=true` 阻止穿透）；删除按 host 清 history，`removeTopSite`；实测不触发导航 |
+| 12.5 新标签快捷 chips 居中 | ✅ | QuickChip 内 Row 固定高 18 + 文本垂直居中；截图确认 |
+| 12.6 Win+方向键 + 原生 Snappable | ✅ | 主窗加 `WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX|WS_SYSMENU`，native filter 吞 `WM_NCCALCSIZE`（返回 0）；`WindowShell.syncGeometryState` 检测半屏几何回填 `snapped`；实测 Win+Left/Right/Down/Up 全部生效，样式位全真 |
+| 12.7 打开/关闭/最小化渐显渐隐 | ✅ | 统一进 `WindowShell.qml`：`playOpenAnimation`/`playCloseAnimation`/`minimizeWindow`，用 `Window.opacity`（平台层，含 WebView2 子 HWND）180/160/140ms；关闭经 `requestCloseWithAnimation`→QML→`completeClose`（600ms 安全兜底）；最小化后恢复淡入；Windows 还原时 `wasMinimized` 触发 |
+| 12.8 书签文件夹嵌套 + 横向树 | ✅ | `bookmark_folders.parent_id`（幂等 ALTER）；`addFolder(name,parentId)`/`renameFolder`/`moveFolder`（防环+深度≤5）/`removeFolder`（子树递归删）/`folderPath`；书签栏弹窗改为**点击逐层展开**的多列横向树（不做 hover 自动展开）；书签对话框缩进显示层级、新文件夹建在选中文件夹下；书签页「管理文件夹…」覆盖层支持新建/重命名/移动/两步确认删除 |
+| 12.9 绿色树叶+微风图标 | ✅ | `assets/breezer.ico` 重绘：绿色渐变圆角方块 + 两片白/薄荷树叶（带叶脉）+ 三道微风弧线，9 档 16–256 DIB+AND；生成脚本在 `C:/Users/37549/Tools/breezer_icon_gen.py`；256 预览 `docs/shots/m7-icon-256.png` |
+| 12.10 右键搜索选中 + 菜单边界 | ✅ | 右键菜单新增「搜索选中内容」（`ContextMenuTarget::get_SelectionText` 已有 selectedText；调用 `tb::searchUrl` 与 omnibox 同源）和「填充已保存的密码」；菜单按 `screenAvailableGeometry` clamp x/y、最大高度限制 + Flickable 滚动、↑↓/Enter/Esc 键盘选择；`imageLinkCandidate` 增加「另存到…」 |
+| 12.11 窗壳沉淀 | ✅ | 开/关/最小化淡入淡出、原生 snap 样式、`PopFade` 弹层动画均在 Breezer 侧沉淀（Tender 仓未改） |
+| 追加：标签加载动态图标 | ✅ | 加载中 favicon 位替换为旋转圆弧 Canvas（`RotationAnimator`，reduced motion 静态），底部进度条保留；`/slow` 实测 |
+| 追加：链接拖到标签栏开新 tab | ✅ | 主窗注册 OLE `IDropTarget`（`LinkDropTarget`），解析 `UniformResourceLocatorW`/`CF_UNICODETEXT`/`text/uri-list`/`text/html` href；仅在标签条区域（顶部 40 逻辑 px，物理按 DPR 换算）接受，拖过时 QML 显示「松开以在新标签页打开链接」；实测从页面拖 Page Two Link 到标签栏 → session 出现第二个 tab |
+| 追加：图片链接「另存到」 | ✅ | 右键「另存到…」→ Tender 风格选择器（文件名+后缀，保存目录/唯一化）→ `DownloadManager` 分段引擎下载（带 Cookie/Referer/UA/代理），即时写入下载列表与完成 Toast；实测保存 `saveout/pic.png` |
+| 追加：Ctrl+=/- 缩放持久化 | ✅ | 根因：WebView2 导航时按自身 per-origin 地图重置 ZoomFactor，旧逻辑直接覆盖 tab.zoom 且 `applySavedZoom` 提前 return。修复：`m_zoomApplyInProgress` 守卫内部调用；engine `zoomChanged` 回退时若 store 有非 1.0 偏好则重新 `setZoom`；`NavigationCompleted` 再调 `applySavedZoom`；实测 Ctrl+= 写 zoom(1.1)，重启后 `devicePixelRatio 1.5→1.65 / innerWidth 1268→1153` |
+| 追加：收藏夹弹层点击逐层 + 动效 | ✅ | 去掉 hover 自动展开（只点击展开一层，再次点击同层不重建）；弹窗整体 `PopFade` + 每列 150ms 淡入；实测宽度 420→816→1212 仅随点击变化，hover 不变；早帧（40ms）弹窗尚未显现证明动画生效 |
+| 追加：全应用弹层动效 | ✅ | 新增 `qml/PopFade.qml`（fade+scale 0.94→1，160ms，OutCubic，reduced motion=1ms）；已接：omnibox 建议、主菜单、收藏夹菜单、右键菜单、书签/权限/外部协议/关闭确认对话框、保存/文件选择器、statusToast、下载 Toast、snap 预览、Settings 清数据/密码管理覆盖层、书签文件夹管理覆盖层、历史清空覆盖层、路由规则对话框；收藏夹栏/查找条改为进度动画 |
+| 追加：清掉原生文件对话框 | ✅（临时方案，见 TODO） | `IFileOpenDialog`/`pickNativePath`/`pickNativeOpenFile` 全部删除；CSV/Cookie 导入、Ctrl+O、路由路径选择统一走 `openPicker` + `qml/SaveFileDialog.qml`（save/open/folder 三模式）；**用户已明确：不要再扩展 Breezer 自绘版本，用户将提供 Tender 选择器 API，届时替换**（见 §13.4 TODO） |
+| 追加：Cookie 导入生效修复 | ✅ | 两处根因：① Netscape/未指定 SameSite 被设成 `NONE` 且非 Secure，Chromium 拒收 → 未指定默认 `Lax`，None 仅 Secure 时用；② `AddOrUpdateCookie` 异步，pending 场景在 controller ready 时先加 cookie 再 `GetCookies` 走一个轮询确认后才导航 pendingUrl；实测 `/echo` 收到 `cookie=m7c=val123` |
+
+### 13.2 新增 / 改动文件
+
+```
+新增: qml/PopFade.qml                 弹层统一入场动画
+新增: qml/SaveFileDialog.qml          仿 Tender FilePicker 的选择器（save/open/folder；**临时占位，待 Tender API 替换**）
+新增: src/core/Crypto.{h,cpp}         DPAPI protect/unprotect、Chromium v10 AES-256-GCM (BCrypt)、generatePassword
+新增: src/core/EdgeImport.{h,cpp}     Edge Login Data/Cookies 读取（v10 解密、v20 跳过计数）、Netscape cookies.txt、密码 CSV 解析
+新增: assets/breezer.ico (重绘)       绿色树叶+微风 9 档 DIB+AND；docs/shots/m7-*.png 验证截图
+改动: src/core/BrowserStore.{h,cpp}   folder parent_id 迁移 + 树操作（childFolders/rename/move/remove/folderPath/depth/folderInSubtree）；passwords 表与 CRUD
+改动: src/core/Omnibox 不变            右键搜索复用 tb::searchUrl
+改动: src/engine/BrowserEngine.h      addCookies() 虚接口
+改动: src/engine/WebView2Engine.{h,cpp} addCookies(pendingCookies + SameSite 修复 + ready 时 cookie 轮询再导航)、fetchCookieHeader()、悬停/搜索/原生窗口侧不需要的接口未动
+改动: src/shell/ShellController.{h,cpp} 文件夹嵌套/管理、密码管理/Edge 导入/CSV、Cookie 导入、另存到+DownloadManager、link drop OLE target、缩放持久化修复、自动填充、窗口淡入淡出 close 流程、openPicker 通用选择器(临时)、路由 pickPathAsync/pathPicked
+改动: src/main.cpp 未改            CLI 不变
+改动: qml/WindowShell.qml             开/关/最小化/恢复淡入淡出、半屏 snap 状态检测、snap 预览 PopFade
+改动: qml/BrowserWindow.qml           压缩 chrome、书签栏 hover+动效、收藏夹多列点击树+动画、加载 spinner、所有弹窗 PopFade、另存到菜单、拖拽高亮、文件夹嵌套对话框、图片保存入口
+改动: qml/NewTabPage.qml              常用站点悬停删除（事件隔离）、QuickChip 垂直居中
+改动: qml/SettingsPage.qml            密码与 Cookie 区、密码管理覆盖层、清数据覆盖层动画
+改动: qml/BookmarksPage.qml           文件夹管理覆盖层（新建/重命名/移动/删除）、全路径 chip、覆盖层动画
+改动: qml/HistoryPage.qml             清空确认覆盖层动画
+改动: qml/RoutingPage.qml             pickPathAsync + pathPicked 回填、规则对话框 PopFade
+改动: qml/Expressive.qml / qml/DownloadsPage.qml / qml/InternalNav 等未动
+改动: CMakeLists.txt                  新源文件、QML、bcrypt/crypt32
+改动: tests/test_core.cpp             46 tests（+ nested folders/passwords/crypto/Edge CSV+Netcape 解析）
+```
+
+### 13.3 验证（2026-12-26，build/release 与 dist 同源）
+
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8` 通过；`BreezerTests.exe -platform offscreen` → **46 passed, 0 failed**（新增 `storesNestedFolders`、`storesPasswords`、`cryptoDpapiAndV10`、`edgeImportParsers`）。
+- 真机（150% DPI，隔离 `--config-dir` + 本地 `serve.py`；脚本在 `C:/tmp/scratch/breezer-m7`，已清理）：
+  - 压缩 chrome 截图（m7-newtab-topsites / 原 smoke）；查找条/书签栏出现均带动画（t43/t44）。
+  - 书签栏 hover 弹出/收起（`t2-bar-revealed`、`t43/t44`）；嵌套 `学习→英语→听力→Echo Cookies` 点击逐层（窗口宽 420→816→1212，hover 不变，早帧不可见=动画）并点击书签导航成功（`M7 Echo — Breezer`）。
+  - 密码自动填充：seed DPAPI 密码后 eval probe 读到 `u=alice, p=s3cretPass!`；`browser.db` Edge 导入 58 条 v10 → 去重落库 56 条；密码管理覆盖层列出并可用「生成密码」；设置页边固定显示已保存条数。
+  - 缩放持久化：Ctrl+= → `zoom('127.0.0.1', 1.1)`；重启 eval `dpr=1.65, iw=1153`（基线 1.5 / 1268）。
+  - 标签 spinner：`/slow` 加载中截到 tab 内旋转圆弧（`m7-tab-spinner.png`）。
+  - Cookie：Netscape 文件经选择器导入（pick 后窗口关闭；同进程新标签打开 `/echo` → 服务端日志 `cookie=m7c=val123`）。
+  - 另存到：右键图片链接 →「另存到…」→ 选择器（默认 `pic` / `png` / 上次保存目录）→ 确认 → `saveout/pic.png` 落地 + 下载 Toast。
+  - Win+Left/Right/Down/Up 原生贴靠全部生效（rect `(0,0,1140,1328)` / `(1100,0,1140,1328)` / 最小化 / 还原）；主窗样式位 `THICKFRAME|MAXBOX|MINBOX|SYSMENU` 均为真；窗口最小化按钮淡出后 `IsIconic=true`，SW_RESTORE 恢复 1920×1230。
+  - 链接拖到标签栏：从页面 Page Two Link 拖到标签条松开 → session.json tabs 增加 `M7 Page Two` 且激活，标题 `M7 Page Two — Breezer`。
+  - 关闭/最小化动画：多次自动化 WM_CLOSE 正常退出（无卡死）；正常关闭后 session clean=true。
+  - 全应用 QML 日志无 TypeError/ReferenceError。
+
+### 13.4 已知限制 / TODO（接手先看）
+
+- **TODO（用户明确要求暂停）：文件/文件夹选择器**。用户将自写/提供 Tender 选择器 API，届时把 `ShellController::openPicker` / `pickerConfirm` 及 `qml/SaveFileDialog.qml` 的入口改为调用该 API（预计替换 4 个调用点：图片另存到、导入密码 CSV、导入 Cookie 文件、Ctrl+O 打开本地文件、路由目的路径选择）。**不要继续扩展 Breezer 自绘 `SaveFileDialog.qml`**；当前实现仅作临时占位，保持可用直到 API 就绪。
+- TODO（用户新提，尚未实现，已评估可行）：下载队列参考 Tender 传输实现 → 优先级/pin/手动排序 + Tender 风格通知 + 任务栏/悬浮传输窗进度（`ITaskbarList3` 或移植 Tender 通知样式）+ 完成后自动撤销。
+- TODO（仅方案，未实现）：omnibox 关键词推断搜索，建议本地规则 + 搜索引擎 suggest 接口混合。
+- 弹层动画目前为**入场**动画；关闭仍多为即时隐藏（Qt.Popup 点外自动隐藏 / 属性直接变 false），如需退场动效需另做延迟隐藏状态机。
+- 密码管理器无"表单提交时抓取保存"提示；支持手动添加 / 密码生成 / DPAPI 加密存储 / 同源自动填充 / 右键填充；Edge 导入只解 v10（v20 App-Bound 跳过并计数，提示用 Edge 导出 CSV 再导入，CSV 导入已验证解析）。
+- Edge Cookie 直接读取受 Edge 运行中锁定数据库影响：失败时给明确提示，改用 Netscape cookies.txt 文件导入（已验证生效）；v20 跳过。
+- 原生 Snap Assist 候选列表仅依赖系统 snap 样式位（未逐项截图验证列表 UI）；Win+方向键与半屏状态已实测。
+- 拖拽链接只接受 http/https 且只在标签条区域（顶部 40 逻辑 px）；不处理文件拖放。
+- 书签文件夹管理覆盖层「移动」是按候选父目录轮换（防环/深度≤5 由 BrowserStore 校验），非拖放。
+- 右键菜单：键盘 ↑↓/Enter/Esc + 边界 clamp + 滚动已实现；菜单项较多时用 Flickable。
+
+
 

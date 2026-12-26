@@ -11,6 +11,53 @@ Item {
     readonly property int contentW: Math.min(880, width - 48)
     property var rows: []
     property bool filteredEmpty: false
+    // Folder manager overlay state (nested tree: create/rename/move/delete).
+    property bool folderDialogOpen: false
+    property int selectedFolderId: 0
+    property string newFolderName: ""
+    property string editFolderName: ""
+    property int moveIndex: 0
+    property bool deleteConfirm: false
+
+    function folderById(id) {
+        var fs = browser ? browser.folders : []
+        for (var i = 0; i < fs.length; ++i) {
+            if (fs[i].id === id)
+                return fs[i]
+        }
+        return null
+    }
+    function selectFolder(id) {
+        selectedFolderId = id
+        var f = folderById(id)
+        editFolderName = f ? f.name : ""
+        deleteConfirm = false
+    }
+    function openFolderDialog() {
+        folderDialogOpen = true
+        newFolderName = ""
+        var fs = browser ? browser.folders : []
+        selectFolder(fs.length > 0 ? fs[0].id : 0)
+    }
+    function folderParentName(id) {
+        var f = folderById(id)
+        if (!f)
+            return "书签栏"
+        if (f.parentId === 0)
+            return "书签栏"
+        var p = folderById(f.parentId)
+        return p ? p.path : "书签栏"
+    }
+    function cycleFolderParent() {
+        if (selectedFolderId <= 0)
+            return
+        var targets = browser.folderMoveTargets(selectedFolderId)
+        if (targets.length === 0)
+            return
+        moveIndex = (moveIndex + 1) % targets.length
+        browser.moveFolder(selectedFolderId, targets[moveIndex].id)
+        deleteConfirm = false
+    }
 
     Component.onCompleted: rebuild()
     Connections {
@@ -83,10 +130,18 @@ Item {
         }
 
         PrimaryButton {
+            id: addBookmarkBtn
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: "添加书签"
             onClicked: browser.newBookmark()
+        }
+        PrimaryButton {
+            anchors.right: addBookmarkBtn.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: "管理文件夹…"
+            onClicked: page.openFolderDialog()
         }
     }
 
@@ -314,6 +369,357 @@ Item {
                         browser.newTab(modelData.url)
                     else
                         browser.openUrl(modelData.url)
+                }
+            }
+        }
+    }
+
+    // ---- folder manager overlay: nested tree, rename / move / delete ----
+    Rectangle {
+        id: folderOverlay
+        visible: page.folderDialogOpen
+        anchors.fill: parent
+        z: 100
+        color: Expressive.scrim
+        onVisibleChanged: if (visible) folderOverlayPop.start()
+        ParallelAnimation {
+            id: folderOverlayPop
+            NumberAnimation {
+                target: folderOverlay
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: browser && browser.reducedMotion ? 1 : 160
+                easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: folderDialogCard
+                property: "scale"
+                from: 0.94
+                to: 1
+                duration: browser && browser.reducedMotion ? 1 : 180
+                easing.type: Easing.OutCubic
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: page.folderDialogOpen = false
+        }
+
+        Rectangle {
+            id: folderDialogCard
+            width: Math.min(600, page.width - 48)
+            height: Math.min(620, page.height - 64)
+            anchors.centerIn: parent
+            radius: Expressive.shapeXl
+            color: Expressive.surfaceContainer
+            border.width: 1
+            border.color: Expressive.glassBorder
+
+            MouseArea { anchors.fill: parent } // swallow clicks behind the card
+
+            Column {
+                id: fmCol
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 10
+
+                Row {
+                    width: parent.width
+                    Text {
+                        width: parent.width - 36
+                        text: "管理文件夹"
+                        color: Expressive.content
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 18
+                        font.weight: Font.Medium
+                    }
+                    Rectangle {
+                        width: 28
+                        height: 28
+                        radius: Expressive.shapeFull
+                        color: fmCloseMouse.containsMouse ? Expressive.hover : "transparent"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\uE8BB"
+                            color: Expressive.contentVariant
+                            font.family: "Segoe MDL2 Assets"
+                            font.pixelSize: 10
+                        }
+                        MouseArea {
+                            id: fmCloseMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: page.folderDialogOpen = false
+                        }
+                    }
+                }
+
+                // New folder under the selected folder (root when none selected).
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    Rectangle {
+                        width: parent.width - fmCreateBtn.width - 8
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: Expressive.surfaceContainerHigh
+                        border.width: 1
+                        border.color: fmNewInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                        TextInput {
+                            id: fmNewInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Expressive.content
+                            selectionColor: Expressive.primaryContainer
+                            selectedTextColor: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            clip: true
+                            text: page.newFolderName
+                            onTextEdited: page.newFolderName = text
+                            Keys.onReturnPressed: fmCreateBtn.create()
+                        }
+                        Text {
+                            visible: fmNewInput.text.length === 0
+                            anchors.left: parent.left
+                            anchors.leftMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "新文件夹名称（建在选中文件夹下）"
+                            color: Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                        }
+                    }
+                    Rectangle {
+                        id: fmCreateBtn
+                        width: 88
+                        height: 36
+                        radius: Expressive.shapeLg
+                        color: fmCreateMouse.containsMouse ? Expressive.primary : Expressive.primaryContainer
+                        function create() {
+                            var name = page.newFolderName.trim()
+                            if (name.length === 0)
+                                return
+                            var parentId = page.selectedFolderId > 0 ? page.selectedFolderId : 0
+                            var id = browser.createFolder(name, parentId)
+                            if (id > 0) {
+                                page.newFolderName = ""
+                                fmNewInput.text = ""
+                                page.selectFolder(id)
+                            }
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "新建"
+                            color: Expressive.contentPrimaryContainer
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: fmCreateMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: fmCreateBtn.create()
+                        }
+                    }
+                }
+
+                // Folder tree list.
+                Rectangle {
+                    width: parent.width
+                    height: parent.height - 240
+                    radius: Expressive.shapeLg
+                    color: Expressive.surfaceContainerLow
+                    border.width: 1
+                    border.color: Expressive.outlineVariant
+                    clip: true
+
+                    Text {
+                        visible: (!browser || browser.folders.length === 0)
+                        anchors.centerIn: parent
+                        text: "还没有文件夹"
+                        color: Expressive.contentVariant
+                        font.family: Expressive.fontFamily
+                        font.pixelSize: 13
+                    }
+
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        contentWidth: width
+                        contentHeight: fmFolderList.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Column {
+                            id: fmFolderList
+                            width: parent.width
+                            spacing: 2
+                            Repeater {
+                                model: browser ? browser.folders : []
+                                delegate: Rectangle {
+                                    width: fmFolderList.width
+                                    height: 34
+                                    radius: Expressive.shapeSm
+                                    color: page.selectedFolderId === modelData.id
+                                        ? Expressive.primaryContainer
+                                        : (fmRowMouse.containsMouse ? Expressive.hover : "transparent")
+                                    Text {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 10 + (modelData.depth || 0) * 16
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: modelData.name
+                                        color: page.selectedFolderId === modelData.id
+                                            ? Expressive.contentPrimaryContainer : Expressive.content
+                                        font.family: Expressive.fontFamily
+                                        font.pixelSize: 14
+                                        elide: Text.ElideRight
+                                    }
+                                    MouseArea {
+                                        id: fmRowMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        onClicked: page.selectFolder(modelData.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Selected folder actions: rename / move / delete.
+                Column {
+                    width: parent.width
+                    spacing: 8
+                    visible: page.selectedFolderId > 0
+
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        Rectangle {
+                            width: parent.width - fmActions.width - 8
+                            height: 36
+                            radius: Expressive.shapeLg
+                            color: Expressive.surfaceContainerHigh
+                            border.width: 1
+                            border.color: fmEditInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
+                            TextInput {
+                                id: fmEditInput
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: Expressive.content
+                                selectionColor: Expressive.primaryContainer
+                                selectedTextColor: Expressive.contentPrimaryContainer
+                                font.family: Expressive.fontFamily
+                                font.pixelSize: 13
+                                clip: true
+                                text: page.editFolderName
+                                onTextEdited: page.editFolderName = text
+                                Keys.onReturnPressed: browser.renameFolder(page.selectedFolderId, page.editFolderName)
+                            }
+                        }
+                        Row {
+                            id: fmActions
+                            spacing: 6
+                            Rectangle {
+                                width: 64
+                                height: 36
+                                radius: Expressive.shapeLg
+                                color: fmRenameMouse.containsMouse ? Expressive.primary : Expressive.primaryContainer
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "重命名"
+                                    color: Expressive.contentPrimaryContainer
+                                    font.family: Expressive.fontFamily
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
+                                MouseArea {
+                                    id: fmRenameMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: {
+                                        if (browser.renameFolder(page.selectedFolderId, page.editFolderName))
+                                            page.deleteConfirm = false
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                width: 48
+                                height: 36
+                                radius: Expressive.shapeLg
+                                color: fmDeleteMouse.containsMouse ? Expressive.error : Expressive.surfaceContainerHigh
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: page.deleteConfirm ? "确认" : "删除"
+                                    color: fmDeleteMouse.containsMouse || page.deleteConfirm
+                                        ? Expressive.contentError : Expressive.error
+                                    font.family: Expressive.fontFamily
+                                    font.pixelSize: 12
+                                }
+                                MouseArea {
+                                    id: fmDeleteMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: {
+                                        if (!page.deleteConfirm) {
+                                            page.deleteConfirm = true
+                                            return
+                                        }
+                                        var id = page.selectedFolderId
+                                        page.deleteConfirm = false
+                                        browser.deleteFolder(id)
+                                        var fs = browser.folders
+                                        page.selectFolder(fs.length > 0 ? fs[0].id : 0)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        Text {
+                            width: parent.width - fmMoveBtn.width - 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "当前位于：" + page.folderParentName(page.selectedFolderId)
+                            color: Expressive.contentVariant
+                            font.family: Expressive.fontFamily
+                            font.pixelSize: 12
+                            elide: Text.ElideMiddle
+                        }
+                        Rectangle {
+                            id: fmMoveBtn
+                            width: 96
+                            height: 32
+                            radius: Expressive.shapeLg
+                            color: fmMoveMouse.containsMouse ? Expressive.surfaceContainerHighest : Expressive.surfaceContainerHigh
+                            border.width: 1
+                            border.color: Expressive.outlineVariant
+                            Text {
+                                anchors.centerIn: parent
+                                text: "移到下一个…"
+                                color: Expressive.content
+                                font.family: Expressive.fontFamily
+                                font.pixelSize: 12
+                            }
+                            MouseArea {
+                                id: fmMoveMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: page.cycleFolderParent()
+                            }
+                        }
+                    }
                 }
             }
         }

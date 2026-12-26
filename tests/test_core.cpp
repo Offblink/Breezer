@@ -7,6 +7,7 @@
 #include <QHostAddress>
 #include <QNetworkProxy>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
 #include <QTimer>
@@ -14,7 +15,9 @@
 
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
+#include "core/Crypto.h"
 #include "core/DefaultBrowser.h"
+#include "core/EdgeImport.h"
 #include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
@@ -334,6 +337,10 @@ private slots:
     void storesFavicons();
     void defaultBrowserRegistrationAndProbe();
     void secondInstanceMessages();
+    void storesNestedFolders();
+    void storesPasswords();
+    void cryptoDpapiAndV10();
+    void edgeImportParsers();
     void omniboxSuggestionHelpers();
     void routesMatchAndValidate();
     void routeHandlerActions();
@@ -2238,6 +2245,176 @@ void TestCore::secondInstanceMessages()
     QVERIFY(a != b);
     QVERIFY(a.startsWith(QStringLiteral("Breezer.SingleInstance.")));
     QCOMPARE(a, tb::instanceServerName(QStringLiteral("C:/tmp/a"), false));
+}
+
+void TestCore::storesNestedFolders()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    BrowserStore store;
+    QVERIFY(store.open(dir.filePath(QStringLiteral("nested.db"))));
+
+    const int a = store.addFolder(QStringLiteral("学习"));
+    QVERIFY(a > 0);
+    const int b = store.addFolder(QStringLiteral("英语"), a);
+    QVERIFY(b > 0);
+    const int c = store.addFolder(QStringLiteral("听力"), b);
+    QVERIFY(c > 0);
+    QCOMPARE(store.childFolders(0).size(), 1);
+    QCOMPARE(store.childFolders(a).size(), 1);
+    QCOMPARE(store.childFolders(a).first().name, QStringLiteral("英语"));
+    QCOMPARE(store.folderPath(c), QStringLiteral("学习 / 英语 / 听力"));
+    QCOMPARE(store.folderDepth(c), 2);
+    QVERIFY(store.folderInSubtree(c, a));
+    QVERIFY(!store.folderInSubtree(a, c));
+
+    // Cycle and invalid moves are rejected.
+    QVERIFY(!store.moveFolder(a, c));
+    QVERIFY(!store.moveFolder(a, a));
+    QVERIFY(!store.moveFolder(a, 9999));
+    // Valid move re-parents the subtree.
+    QVERIFY(store.moveFolder(b, 0));
+    QCOMPARE(store.folderPath(c), QStringLiteral("英语 / 听力"));
+    QCOMPARE(store.childFolders(0).size(), 2);
+    QCOMPARE(store.folderDepth(c), 1);
+
+    // Rename keeps children attached.
+    QVERIFY(store.renameFolder(b, QStringLiteral("English")));
+    QCOMPARE(store.folderPath(c), QStringLiteral("English / 听力"));
+    QVERIFY(!store.renameFolder(b, QStringLiteral("   ")));
+
+    // Recursive delete removes bookmarks in the whole subtree.
+    store.upsertBookmark(QStringLiteral("Nested"), QStringLiteral("https://nested.test/"), c);
+    store.upsertBookmark(QStringLiteral("Root"), QStringLiteral("https://root.test/"), 0);
+    QCOMPARE(store.bookmarksInFolder(c).size(), 1);
+    QVERIFY(store.removeFolder(b));
+    QCOMPARE(store.bookmarksInFolder(c).size(), 0);
+    QVERIFY(store.childFolders(b).isEmpty());
+    QCOMPARE(store.childFolders(0).size(), 1); // sibling 学习 remains
+    QCOMPARE(store.childFolders(0).first().name, QStringLiteral("学习"));
+    QCOMPARE(store.bookmarksInFolder(0).size(), 1); // root bookmark untouched
+}
+
+void TestCore::storesPasswords()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    BrowserStore store;
+    QVERIFY(store.open(dir.filePath(QStringLiteral("password.db"))));
+
+    QVERIFY(store.upsertPassword(QStringLiteral("Example.COM"), QStringLiteral("alice"),
+                                 QStringLiteral("enc-1"), QStringLiteral("work")) > 0);
+    QList<PasswordEntry> list = store.passwords();
+    QCOMPARE(list.size(), 1);
+    QCOMPARE(list.first().host, QStringLiteral("example.com"));
+    QCOMPARE(list.first().username, QStringLiteral("alice"));
+    QCOMPARE(list.first().encryptedPassword, QStringLiteral("enc-1"));
+
+    // Same host+user updates in place (no duplicate row).
+    QVERIFY(store.upsertPassword(QStringLiteral("example.com"), QStringLiteral("alice"),
+                                 QStringLiteral("enc-2"), QStringLiteral("updated")) > 0);
+    list = store.passwords();
+    QCOMPARE(list.size(), 1);
+    QCOMPARE(list.first().encryptedPassword, QStringLiteral("enc-2"));
+    QCOMPARE(list.first().note, QStringLiteral("updated"));
+
+    // Second user on the same host.
+    QVERIFY(store.upsertPassword(QStringLiteral("example.com"), QStringLiteral("bob"),
+                                 QStringLiteral("enc-3")) > 0);
+    QCOMPARE(store.passwordsForHost(QStringLiteral("example.com")).size(), 2);
+    QCOMPARE(store.passwordsForHost(QStringLiteral("www.example.com")).size(), 2);
+    QCOMPARE(store.passwordsForHost(QStringLiteral("other.test")).size(), 0);
+    // Empty password / host are refused.
+    QCOMPARE(store.upsertPassword(QStringLiteral("x.test"), QStringLiteral("u"), QString()), 0);
+    QCOMPARE(store.upsertPassword(QString(), QStringLiteral("u"), QStringLiteral("enc")), 0);
+
+    QVERIFY(store.removePassword(list.first().id));
+    QCOMPARE(store.passwords().size(), 1);
+    store.clearPasswords();
+    QCOMPARE(store.passwords().size(), 0);
+}
+
+void TestCore::cryptoDpapiAndV10()
+{
+    const QByteArray plain = QByteArray("s3cret-") + QString::fromUtf8("密码").toUtf8() + "-123";
+    const QByteArray entropy("BreezerPasswords");
+    const QByteArray blob = tb::dpapiProtect(plain, entropy);
+    QVERIFY(!blob.isEmpty());
+    const auto back = tb::dpapiUnprotect(blob, entropy);
+    QVERIFY(back.has_value());
+    QCOMPARE(*back, plain);
+    // Wrong entropy must fail to decrypt.
+    QVERIFY(!tb::dpapiUnprotect(blob, QByteArray("other")).has_value());
+
+    // AES-256-GCM round trip with Chromium v10 framing.
+    QByteArray key(32, '\0');
+    QByteArray nonce(12, '\0');
+    for (int i = 0; i < 32; ++i)
+        key[i] = char(i * 7 + 1);
+    for (int i = 0; i < 12; ++i)
+        nonce[i] = char(i * 3 + 5);
+    const QByteArray secret("hunter2");
+    const QByteArray v10 = tb::aesGcmEncryptV10(secret, key, nonce);
+    QVERIFY(v10.startsWith("v10"));
+    QString err;
+    const auto dec = tb::decryptChromiumV10(v10, key, &err);
+    QVERIFY2(dec.has_value(), qPrintable(err));
+    QCOMPARE(*dec, secret);
+    // Tampered ciphertext / tag must be rejected.
+    QByteArray tampered = v10;
+    tampered[tampered.size() - 1] = char(tampered.at(tampered.size() - 1) ^ 0x01);
+    QVERIFY(!tb::decryptChromiumV10(tampered, key, &err).has_value());
+    // v20 (App-Bound) is explicitly unsupported.
+    QVERIFY(!tb::decryptChromiumV10(QByteArray("v20") + v10.mid(3), key, &err).has_value());
+    QVERIFY(err.contains(QStringLiteral("v20")));
+
+    const QString pw = tb::generatePassword(20);
+    QCOMPARE(pw.size(), 20);
+    QVERIFY(pw.contains(QRegularExpression(QStringLiteral("[a-z]"))));
+    QVERIFY(pw.contains(QRegularExpression(QStringLiteral("[A-Z]"))));
+    QVERIFY(pw.contains(QRegularExpression(QStringLiteral("[0-9]"))));
+    QVERIFY(pw.contains(QRegularExpression(QStringLiteral("[^A-Za-z0-9]"))));
+    QVERIFY(tb::generatePassword(20) != tb::generatePassword(20));
+    QCOMPARE(tb::generatePassword(4).size(), 8); // clamped to minimum 8
+}
+
+void TestCore::edgeImportParsers()
+{
+    // Netscape cookies.txt with HttpOnly marker, comment, session + persistent.
+    const QByteArray txt =
+        "# Netscape HTTP Cookie File\n"
+        "# comment line\n"
+        ".example.com\tTRUE\t/\tTRUE\t1893456000\tsid\tabc123\n"
+        "#HttpOnly_.example.com\tTRUE\t/\tFALSE\t0\ttoken\txyz\n"
+        "other.test\tFALSE\t/app\tFALSE\t1700000000\ta\tb=c\n";
+    const QList<tb::ImportedCookie> cookies = tb::parseNetscapeCookies(txt);
+    QCOMPARE(cookies.size(), 3);
+    QCOMPARE(cookies.at(0).domain, QStringLiteral(".example.com"));
+    QCOMPARE(cookies.at(0).path, QStringLiteral("/"));
+    QVERIFY(cookies.at(0).secure);
+    QVERIFY(!cookies.at(0).httpOnly);
+    QCOMPARE(cookies.at(0).expires, qint64(1893456000));
+    QCOMPARE(cookies.at(0).name, QStringLiteral("sid"));
+    QCOMPARE(cookies.at(0).value, QStringLiteral("abc123"));
+    QVERIFY(cookies.at(1).httpOnly);
+    QCOMPARE(cookies.at(1).expires, qint64(-1)); // session cookie
+    QCOMPARE(cookies.at(2).path, QStringLiteral("/app"));
+    QCOMPARE(cookies.at(2).value, QStringLiteral("b=c"));
+
+    // Edge/Chrome CSV export with quoted fields, embedded comma and header.
+    const QByteArray csv =
+        "name,url,username,password,note\n"
+        "\"My, Site\",https://example.com/login,alice,\"p,a\"\"ss\",n\n"
+        "Other,https://sub.other.test/,bob,secret,\n"
+        "Bad,,,nopass,\n";
+    const QList<tb::ImportedCredential> creds = tb::parsePasswordCsv(csv);
+    QCOMPARE(creds.size(), 2);
+    QCOMPARE(creds.at(0).host, QStringLiteral("example.com"));
+    QCOMPARE(creds.at(0).username, QStringLiteral("alice"));
+    QCOMPARE(creds.at(0).password, QStringLiteral("p,a\"ss"));
+    QCOMPARE(creds.at(1).host, QStringLiteral("sub.other.test"));
+    QCOMPARE(creds.at(1).username, QStringLiteral("bob"));
+    QCOMPARE(creds.at(1).password, QStringLiteral("secret"));
 }
 
 QTEST_MAIN(TestCore)

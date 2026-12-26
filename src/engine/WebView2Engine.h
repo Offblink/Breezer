@@ -57,6 +57,10 @@ public:
                        std::function<void(const QString &rawResult, bool ok)> callback) override;
     void clickAt(double x, double y, std::function<void(bool ok)> callback) override;
     void resolvePermission(int requestId, bool allow) override;
+    void addCookies(const QVariantList &cookies) override;
+    // Cookie header ("a=b; c=d") for a URL from the live WebView2 cookie jar;
+    // callback always runs (empty string when unavailable).
+    void fetchCookieHeader(const QString &url, std::function<void(const QString &)> callback);
     void close() override;
 
     // Destination directory for intercepted downloads. Empty = do not

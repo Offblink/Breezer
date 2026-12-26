@@ -41,6 +41,10 @@ Window {
     property bool reducedMotion: false
     property bool resizable: true
     property bool showWindowEdge: false
+    property bool openAnimating: false
+    property bool closeAnimating: false
+    property bool minimizeAnimating: false
+    property bool wasMinimized: false
     property int cornerRadius: Expressive.shapeXl
     property color surfaceColor: Expressive.surfaceContainer
 
@@ -67,15 +71,80 @@ Window {
         return Qt.rect(0, 0, 1920, 1080)
     }
 
+    function animationsAllowed() {
+        return !shell.reducedMotion && !(shell.host && shell.host.windowAnimationsEnabled === false)
+    }
+
+    function playOpenAnimation() {
+        openOpacityAnim.stop()
+        closeOpacityAnim.stop()
+        minimizeOpacityAnim.stop()
+        if (!animationsAllowed() || shell.visibility === Window.Minimized) {
+            shell.opacity = 1
+            return
+        }
+        shell.openAnimating = true
+        shell.opacity = 0
+        openOpacityAnim.from = 0
+        openOpacityAnim.to = 1
+        openOpacityAnim.restart()
+    }
+
+    function playCloseAnimation() {
+        if (shell.closeAnimating)
+            return
+        if (!animationsAllowed()) {
+            completeCloseNow()
+            return
+        }
+        openOpacityAnim.stop()
+        minimizeOpacityAnim.stop()
+        shell.closeAnimating = true
+        closeOpacityAnim.from = shell.opacity
+        closeOpacityAnim.to = 0
+        closeOpacityAnim.restart()
+    }
+
+    function completeCloseNow() {
+        shell.closeAnimating = false
+        if (shell.host && shell.host.completeClose)
+            shell.host.completeClose()
+    }
+
+    function minimizeWindow() {
+        if (shell.minimizeAnimating || shell.closeAnimating)
+            return
+        if (!animationsAllowed() || shell.visibility !== Window.Windowed) {
+            shell.showMinimized()
+            return
+        }
+        shell.minimizeAnimating = true
+        minimizeOpacityAnim.from = shell.opacity
+        minimizeOpacityAnim.to = 0
+        minimizeOpacityAnim.restart()
+    }
+
     function syncGeometryState() {
         if (shell.visibility === Window.Minimized
                 || shell.visibility === Window.Maximized
                 || shell.visibility === Window.FullScreen)
             return
-        if (shell.maximized || shell.snapped || shell.maxAnimating
+        if (shell.maximized || shell.maxAnimating
                 || shell.geometrySyncSuppressed || shell.fullscreen)
             return
         var cur = Qt.rect(shell.x, shell.y, shell.width, shell.height)
+        // Native Win+Arrow snapping moves/resizes the window without touching
+        // our QML properties; detect a half-screen geometry and mirror the
+        // snapped state so corners/square + restore bookkeeping stay aligned.
+        var avail = shell.availableGeometry(cur.x + cur.width / 2, cur.y + cur.height / 2)
+        var side = shell.horizontalSnapSide(avail, cur)
+        if (side.length > 0) {
+            if (!shell.snapped)
+                shell.snapped = true
+            return
+        }
+        if (shell.snapped)
+            shell.snapped = false
         if (cur.width >= shell.minimumWidth && cur.height >= shell.minimumHeight)
             shell.normalGeometry = cur
     }
@@ -281,14 +350,68 @@ Window {
         onTriggered: shell.syncGeometryState()
     }
 
+    // Unified open/close/minimize/restore fade. Window.opacity maps to the
+    // platform window (layered alpha on Windows) so it also fades the native
+    // WebView2 child HWND, unlike a QML item opacity.
+    NumberAnimation {
+        id: openOpacityAnim
+        target: shell
+        property: "opacity"
+        duration: shell.reducedMotion ? 1 : 180
+        easing.type: Easing.OutCubic
+        onFinished: shell.openAnimating = false
+    }
+    NumberAnimation {
+        id: closeOpacityAnim
+        target: shell
+        property: "opacity"
+        duration: shell.reducedMotion ? 1 : 160
+        easing.type: Easing.InCubic
+        onFinished: shell.completeCloseNow()
+    }
+    NumberAnimation {
+        id: minimizeOpacityAnim
+        target: shell
+        property: "opacity"
+        duration: shell.reducedMotion ? 1 : 140
+        easing.type: Easing.InCubic
+        onFinished: {
+            shell.minimizeAnimating = false
+            shell.opacity = 1
+            shell.showMinimized()
+        }
+    }
+    // Safety net: never leave a window stuck transparent if the host never
+    // calls playOpenAnimation() (probe/standalone shells).
+    Timer {
+        id: openSafetyTimer
+        interval: 1200
+        repeat: false
+        onTriggered: {
+            if (!shell.openAnimating && !shell.closeAnimating && !shell.minimizeAnimating
+                    && shell.opacity < 0.99 && shell.visible)
+                shell.opacity = 1
+        }
+    }
+    Component.onCompleted: {
+        if (animationsAllowed())
+            shell.opacity = 0
+        openSafetyTimer.start()
+    }
+
     onXChanged: shell.scheduleGeometrySync()
     onYChanged: shell.scheduleGeometrySync()
     onWidthChanged: shell.scheduleGeometrySync()
     onHeightChanged: shell.scheduleGeometrySync()
     onWindowStateChanged: shell.scheduleGeometrySync()
     onVisibilityChanged: {
-        if (shell.visibility === Window.Minimized)
+        if (shell.visibility === Window.Minimized) {
+            shell.wasMinimized = true
             shell.hideSnapPreview()
+        } else if (shell.wasMinimized && shell.visibility === Window.Windowed) {
+            shell.wasMinimized = false
+            shell.playOpenAnimation()
+        }
     }
     onMaximizedChanged: if (shell.host && shell.host.refreshWindowFrame) shell.host.refreshWindowFrame()
     onSnappedChanged: if (shell.host && shell.host.refreshWindowFrame) shell.host.refreshWindowFrame()
@@ -469,8 +592,17 @@ Window {
         color: "transparent"
         visible: false
         transientParent: shell
+        onVisibleChanged: if (visible) snapPop.start()
+        PopFade {
+            id: snapPop
+            target: snapCard
+            reduced: shell.reducedMotion
+            duration: 120
+            fromScale: 0.98
+        }
 
         Rectangle {
+            id: snapCard
             anchors.fill: parent
             radius: Expressive.shapeLgInc
             color: Expressive.withAlpha(Expressive.primary, 0.18)

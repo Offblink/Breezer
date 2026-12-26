@@ -342,10 +342,31 @@ Item {
 
     // Confirm clear dialog (page overlay)
     Rectangle {
+        id: clearConfirmOverlay
         visible: page.clearConfirm
         anchors.fill: parent
         z: 100
         color: Expressive.scrim
+        onVisibleChanged: if (visible) clearConfirmPop.start()
+        ParallelAnimation {
+            id: clearConfirmPop
+            NumberAnimation {
+                target: clearConfirmOverlay
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: browser && browser.reducedMotion ? 1 : 160
+                easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: clearConfirmCard
+                property: "scale"
+                from: 0.94
+                to: 1
+                duration: browser && browser.reducedMotion ? 1 : 180
+                easing.type: Easing.OutCubic
+            }
+        }
 
         MouseArea {
             anchors.fill: parent
@@ -353,6 +374,7 @@ Item {
         }
 
         Rectangle {
+            id: clearConfirmCard
             width: 360
             height: confirmCol.implicitHeight + 44
             anchors.centerIn: parent

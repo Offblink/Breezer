@@ -123,11 +123,16 @@ Item {
             Repeater {
                 model: page.sites
                 delegate: Rectangle {
+                    id: topSiteTile
                     width: 120
                     height: 84
                     radius: Expressive.shapeLgInc
-                    color: tileMouse.containsMouse ? Expressive.surfaceContainerHighest
-                                                   : Expressive.surfaceContainerLow
+                    color: tileHover.hovered ? Expressive.surfaceContainerHighest
+                                             : Expressive.surfaceContainerLow
+
+                    // HoverHandler tracks the whole tile (including the delete
+                    // button) so the corner button doesn't make hover flicker.
+                    HoverHandler { id: tileHover }
 
                     FaviconBadge {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -155,8 +160,42 @@ Item {
                     MouseArea {
                         id: tileMouse
                         anchors.fill: parent
-                        hoverEnabled: true
                         onClicked: browser.openUrl(modelData.url)
+                    }
+                    // Declared last so it sits above tileMouse and consumes the
+                    // click entirely (no event passthrough to the tile).
+                    Rectangle {
+                        id: tileDeleteBtn
+                        width: 22
+                        height: 22
+                        radius: Expressive.shapeFull
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.top: parent.top
+                        anchors.topMargin: 4
+                        z: 10
+                        visible: tileHover.hovered || delHover.hovered
+                        color: delHover.hovered ? Expressive.error : Expressive.surfaceContainerHigh
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\uE8BB"
+                            color: delHover.hovered ? Expressive.contentError : Expressive.contentVariant
+                            font.family: "Segoe MDL2 Assets"
+                            font.pixelSize: 9
+                        }
+                        MouseArea {
+                            id: tileDeleteMouse
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton
+                            hoverEnabled: true
+                            onPressed: (mouse) => mouse.accepted = true
+                            onClicked: (mouse) => {
+                                mouse.accepted = true
+                                browser.removeTopSite(modelData.host)
+                            }
+                        }
+                        HoverHandler { id: delHover }
                     }
                 }
             }
@@ -202,9 +241,12 @@ Item {
         Row {
             id: chipRow
             anchors.centerIn: parent
+            height: 18
             spacing: 6
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                height: 18
+                verticalAlignment: Text.AlignVCenter
                 text: parent.parent.glyph
                 color: Expressive.contentVariant
                 font.family: "Segoe MDL2 Assets"
@@ -212,6 +254,8 @@ Item {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                height: 18
+                verticalAlignment: Text.AlignVCenter
                 text: parent.parent.text
                 color: Expressive.content
                 font.family: Expressive.fontFamily

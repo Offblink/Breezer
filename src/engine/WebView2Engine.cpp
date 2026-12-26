@@ -449,6 +449,8 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
 
     void wireEvents();
     void onControllerCreated(HRESULT hr, ICoreWebView2Controller *ctrl);
+    bool applyCookies(const QVariantList &cookies);
+    QVariantList pendingCookies;
     void ensureRouteWired();
     void handleRouteRequest(ICoreWebView2WebResourceRequestedEventArgs *args);
     void completeRouteRequest(ICoreWebView2WebResourceRequestedEventArgs *args,
@@ -571,13 +573,39 @@ void WebView2Engine::Impl::onControllerCreated(HRESULT hr, ICoreWebView2Controll
     if (q)
         emit q->ready();
 
-    if (!visible)
-        scheduleSuspend();
-
-    const QString url = pendingUrl;
-    pendingUrl.clear();
-    if (!url.isEmpty() && q)
-        q->navigate(url);
+    auto self = shared_from_this();
+    auto finishInit = [self]() {
+        if (self->closed)
+            return;
+        if (!self->visible)
+            self->scheduleSuspend();
+        const QString url = self->pendingUrl;
+        self->pendingUrl.clear();
+        if (!url.isEmpty() && self->q)
+            self->q->navigate(url);
+    };
+    if (!pendingCookies.isEmpty()) {
+        const QVariantList queued = pendingCookies;
+        pendingCookies.clear();
+        const bool added = applyCookies(queued);
+        // AddOrUpdateCookie is fire-and-forget; wait for one cookie-manager
+        // round trip so imported cookies exist before the pending URL loads.
+        ComPtr<ICoreWebView2_2> w2;
+        ComPtr<ICoreWebView2CookieManager> cm;
+        if (added && webview && SUCCEEDED(webview.As(&w2)) && w2)
+            w2->get_CookieManager(&cm);
+        if (cm) {
+            cm->GetCookies(
+                L"http://localhost/",
+                Callback<ICoreWebView2GetCookiesCompletedHandler>(
+                    [finishInit](HRESULT, ICoreWebView2CookieList *) -> HRESULT {
+                        finishInit();
+                        return S_OK;
+                    }).Get());
+            return;
+        }
+    }
+    finishInit();
 }
 
 void WebView2Engine::Impl::wireEvents()
@@ -1820,6 +1848,117 @@ void WebView2Engine::resolvePermission(int requestId, bool allow)
     }
     if (pending.deferral)
         pending.deferral->Complete();
+}
+
+bool WebView2Engine::Impl::applyCookies(const QVariantList &cookies)
+{
+    if (closed || !webview || !q)
+        return false;
+    ComPtr<ICoreWebView2_2> w2;
+    ComPtr<ICoreWebView2CookieManager> cm;
+    if (SUCCEEDED(webview.As(&w2)) && w2)
+        w2->get_CookieManager(&cm);
+    if (!cm)
+        return false;
+    int added = 0;
+    for (const QVariant &v : cookies) {
+        const QVariantMap m = v.toMap();
+        const QString name = m.value(QStringLiteral("name")).toString();
+        const QString value = m.value(QStringLiteral("value")).toString();
+        const QString domain = m.value(QStringLiteral("domain")).toString();
+        QString path = m.value(QStringLiteral("path")).toString();
+        if (path.isEmpty())
+            path = QStringLiteral("/");
+        if (name.isEmpty() || domain.isEmpty())
+            continue;
+        const std::wstring wn = name.toStdWString();
+        const std::wstring wv = value.toStdWString();
+        const std::wstring wd = domain.toStdWString();
+        const std::wstring wp = path.toStdWString();
+        ComPtr<ICoreWebView2Cookie> cookie;
+        if (FAILED(cm->CreateCookie(wn.c_str(), wv.c_str(), wd.c_str(), wp.c_str(), &cookie))
+            || !cookie)
+            continue;
+        const bool secure = m.value(QStringLiteral("secure")).toBool();
+        cookie->put_IsSecure(secure ? TRUE : FALSE);
+        cookie->put_IsHttpOnly(m.value(QStringLiteral("httpOnly")).toBool() ? TRUE : FALSE);
+        // Chromium rejects SameSite=None without Secure; unspecified defaults
+        // to Lax (modern browser default).
+        const int sameSite = m.value(QStringLiteral("sameSite"), -1).toInt();
+        if (sameSite == 2)
+            cookie->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT);
+        else if (sameSite == 0 && secure)
+            cookie->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE);
+        else
+            cookie->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX);
+        const double expires = m.value(QStringLiteral("expires"), -1.0).toDouble();
+        cookie->put_Expires(expires > 0 ? expires : -1.0);
+        if (SUCCEEDED(cm->AddOrUpdateCookie(cookie.Get())))
+            ++added;
+    }
+    return added > 0;
+}
+
+void WebView2Engine::addCookies(const QVariantList &cookies)
+{
+    auto impl = m_impl;
+    if (!impl || impl->closed || cookies.isEmpty())
+        return;
+    if (!impl->ready || !impl->webview) {
+        impl->pendingCookies.append(cookies);
+        return;
+    }
+    impl->applyCookies(cookies);
+}
+
+void WebView2Engine::fetchCookieHeader(const QString &url,
+                                       std::function<void(const QString &)> callback)
+{
+    auto impl = m_impl;
+    auto done = std::make_shared<std::function<void(const QString &)>>(std::move(callback));
+    if (!impl || impl->closed || !impl->webview) {
+        if (done && *done)
+            (*done)(QString());
+        return;
+    }
+    ComPtr<ICoreWebView2_2> w2;
+    ComPtr<ICoreWebView2CookieManager> cm;
+    if (SUCCEEDED(impl->webview.As(&w2)) && w2)
+        w2->get_CookieManager(&cm);
+    if (!cm) {
+        if (done && *done)
+            (*done)(QString());
+        return;
+    }
+    const std::wstring wUrl = url.toStdWString();
+    cm->GetCookies(
+        wUrl.c_str(),
+        Callback<ICoreWebView2GetCookiesCompletedHandler>(
+            [done](HRESULT hr, ICoreWebView2CookieList *list) -> HRESULT {
+                QString header;
+                if (SUCCEEDED(hr) && list) {
+                    UINT count = 0;
+                    list->get_Count(&count);
+                    QStringList parts;
+                    for (UINT i = 0; i < count; ++i) {
+                        ComPtr<ICoreWebView2Cookie> c;
+                        if (FAILED(list->GetValueAtIndex(i, &c)) || !c)
+                            continue;
+                        LPWSTR n = nullptr;
+                        LPWSTR v = nullptr;
+                        c->get_Name(&n);
+                        c->get_Value(&v);
+                        const QString name = n ? takeCoString(n) : QString();
+                        const QString value = v ? takeCoString(v) : QString();
+                        if (!name.isEmpty())
+                            parts << (name + QLatin1Char('=') + value);
+                    }
+                    header = parts.join(QStringLiteral("; "));
+                }
+                if (done && *done)
+                    (*done)(header);
+                return S_OK;
+            }).Get());
 }
 
 void WebView2Engine::executeScript(const QString &script,

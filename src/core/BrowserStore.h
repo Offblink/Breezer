@@ -12,6 +12,16 @@ struct BookmarkFolder {
     int id = 0;
     QString name;
     int position = 0;
+    int parentId = 0; // 0 = root (shown on the bookmarks bar)
+};
+
+struct PasswordEntry {
+    int id = 0;
+    QString host;
+    QString username;
+    QString encryptedPassword; // DPAPI-protected base64
+    QString note;
+    qint64 updatedAt = 0;
 };
 
 struct Bookmark {
@@ -52,13 +62,28 @@ public:
     bool isOpen() const;
 
     QList<BookmarkFolder> folders() const;
+    QList<BookmarkFolder> childFolders(int parentId) const;
     QList<Bookmark> bookmarks() const;
     QList<Bookmark> bookmarksInFolder(int folderId) const;
     std::optional<Bookmark> bookmarkForUrl(const QString &url) const;
-    int addFolder(const QString &name);
+    int addFolder(const QString &name, int parentId = 0);
+    bool renameFolder(int id, const QString &name);
+    bool moveFolder(int id, int newParentId);
+    bool removeFolder(int id);
+    bool folderInSubtree(int folderId, int ancestorId) const; // folderId is ancestorId or below it
+    int folderDepth(int id) const;
+    QString folderPath(int id, const QString &separator = QStringLiteral(" / ")) const;
     int upsertBookmark(const QString &title, const QString &url, int folderId);
     bool updateBookmark(int id, const QString &title, const QString &url, int folderId);
     bool removeBookmark(int id);
+
+    // Password manager (DPAPI-encrypted values; the store only sees ciphertext).
+    QList<PasswordEntry> passwords() const;
+    QList<PasswordEntry> passwordsForHost(const QString &host) const;
+    int upsertPassword(const QString &host, const QString &username,
+                       const QString &encryptedPassword, const QString &note = QString());
+    bool removePassword(int id);
+    void clearPasswords();
 
     qreal zoomForHost(const QString &host) const;
     void setZoomForHost(const QString &host, qreal factor);

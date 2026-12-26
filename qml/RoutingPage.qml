@@ -505,6 +505,14 @@ Item {
         }
     }
 
+    Connections {
+        target: browser
+        function onPathPicked(path, directory) {
+            if (ruleDialog.visible)
+                targetInput.text = path
+        }
+    }
+
     // ---- rule editor dialog ----
     Window {
         id: ruleDialog
@@ -515,6 +523,13 @@ Item {
         width: 520
         height: dialogCol.implicitHeight + 40
         visible: false
+        onVisibleChanged: if (visible) rulePop.start()
+        PopFade {
+            id: rulePop
+            target: ruleCard
+            reduced: browser ? browser.reducedMotion : false
+            duration: 160
+        }
 
         property string editingId: ""
         property bool editingEnabled: true
@@ -551,6 +566,7 @@ Item {
         }
 
         Rectangle {
+            id: ruleCard
             anchors.fill: parent
             radius: Expressive.shapeXl
             color: Expressive.surfaceContainer
@@ -726,11 +742,8 @@ Item {
                             id: pickButton
                             visible: ruleDialog.actionType !== "redirect"
                             text: ruleDialog.actionType === "localSite" ? "选择目录…" : "选择文件…"
-                            onClicked: {
-                                var p = browser.pickPath(ruleDialog.actionType === "localSite", targetInput.text)
-                                if (p && p.length > 0)
-                                    targetInput.text = p
-                            }
+                            onClicked: browser.pickPathAsync(ruleDialog.actionType === "localSite",
+                                                             targetInput.text)
                         }
                     }
                 }

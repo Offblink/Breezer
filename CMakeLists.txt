@@ -26,6 +26,10 @@ set(APP_SOURCES
     src/core/NavigationRules.cpp
     src/core/BrowserStore.h
     src/core/BrowserStore.cpp
+    src/core/Crypto.h
+    src/core/Crypto.cpp
+    src/core/EdgeImport.h
+    src/core/EdgeImport.cpp
     src/core/DefaultBrowser.h
     src/core/DefaultBrowser.cpp
     src/core/route/RouteProbeHelpers.h
@@ -71,10 +75,12 @@ qt_add_qml_module(Breezer
     VERSION 1.0
     QML_FILES
         qml/Expressive.qml
+        qml/PopFade.qml
         qml/FaviconBadge.qml
         qml/InternalNav.qml
         qml/WindowShell.qml
         qml/WindowSnapDrag.qml
+        qml/SaveFileDialog.qml
         qml/BrowserWindow.qml
         qml/NewTabPage.qml
         qml/SettingsPage.qml
@@ -100,7 +106,7 @@ target_link_libraries(Breezer PRIVATE
     Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Network Qt6::Sql
     "${WEBVIEW2_ROOT}/x64/WebView2LoaderStatic.lib"
     dwmapi shell32 ole32 oleaut32 uuid shlwapi user32 gdi32 advapi32
-    version propsys windowsapp
+    version propsys windowsapp bcrypt crypt32
 )
 
 # ---- tests ----
@@ -115,6 +121,8 @@ if(BUILD_TESTING)
         src/core/Omnibox.h src/core/Omnibox.cpp
         src/core/NavigationRules.h src/core/NavigationRules.cpp
         src/core/BrowserStore.h src/core/BrowserStore.cpp
+        src/core/Crypto.h src/core/Crypto.cpp
+        src/core/EdgeImport.h src/core/EdgeImport.cpp
         src/core/DefaultBrowser.h src/core/DefaultBrowser.cpp
         src/core/route/RouteProbeHelpers.h src/core/route/RouteProbeHelpers.cpp
         src/core/route/RouteRules.h src/core/route/RouteRules.cpp
@@ -129,6 +137,6 @@ if(BUILD_TESTING)
     target_include_directories(BreezerTests PRIVATE src)
     target_compile_definitions(BreezerTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
     target_link_libraries(BreezerTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Test
-                          shell32 advapi32)
+                          shell32 advapi32 bcrypt crypt32)
     add_test(NAME BreezerTests COMMAND BreezerTests)
 endif()

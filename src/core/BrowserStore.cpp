@@ -45,6 +45,7 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
                        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
                        "name TEXT NOT NULL,"
                        "position INTEGER NOT NULL DEFAULT 0,"
+                       "parent_id INTEGER NOT NULL DEFAULT 0,"
                        "created_at INTEGER NOT NULL)"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS bookmarks("
                        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -84,7 +85,16 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
         QStringLiteral("CREATE TABLE IF NOT EXISTS favicons("
                        "host TEXT PRIMARY KEY,"
                        "data TEXT NOT NULL,"
-                       "updated_at INTEGER NOT NULL)")
+                       "updated_at INTEGER NOT NULL)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS passwords("
+                       "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                       "host TEXT NOT NULL,"
+                       "username TEXT NOT NULL DEFAULT '',"
+                       "password_enc TEXT NOT NULL,"
+                       "note TEXT NOT NULL DEFAULT '',"
+                       "created_at INTEGER NOT NULL,"
+                       "updated_at INTEGER NOT NULL,"
+                       "UNIQUE(host, username))")
     };
     for (const QString &sql : schema) {
         if (!q.exec(sql)) {
@@ -107,6 +117,21 @@ bool BrowserStore::open(const QString &dbPath, QString *error)
         if (!hasUpdatedAt)
             q.exec(QStringLiteral("ALTER TABLE permissions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0"));
     }
+    // Nested folders migration: pre-tree bookmark_folders lack parent_id.
+    {
+        bool hasParentId = false;
+        QSqlQuery info(db);
+        if (info.exec(QStringLiteral("PRAGMA table_info(bookmark_folders)"))) {
+            while (info.next()) {
+                if (info.value(1).toString() == QLatin1String("parent_id"))
+                    hasParentId = true;
+            }
+        }
+        if (!hasParentId)
+            q.exec(QStringLiteral("ALTER TABLE bookmark_folders ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0"));
+    }
+    q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_bookmark_folders_parent "
+                          "ON bookmark_folders(parent_id, position)"));
     m_open = true;
     return true;
 }
@@ -142,14 +167,38 @@ QList<BookmarkFolder> BrowserStore::folders() const
         return result;
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
     QSqlQuery q(db);
-    if (!q.exec(QStringLiteral("SELECT id, name, position FROM bookmark_folders "
-                               "ORDER BY position, id")))
+    if (!q.exec(QStringLiteral("SELECT id, name, position, parent_id FROM bookmark_folders "
+                               "ORDER BY parent_id, position, id")))
         return result;
     while (q.next()) {
         BookmarkFolder f;
         f.id = q.value(0).toInt();
         f.name = q.value(1).toString();
         f.position = q.value(2).toInt();
+        f.parentId = q.value(3).toInt();
+        result.append(f);
+    }
+    return result;
+}
+
+QList<BookmarkFolder> BrowserStore::childFolders(int parentId) const
+{
+    QList<BookmarkFolder> result;
+    if (!m_open)
+        return result;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT id, name, position, parent_id FROM bookmark_folders "
+                             "WHERE parent_id = ? ORDER BY position, id"));
+    q.addBindValue(parentId);
+    if (!q.exec())
+        return result;
+    while (q.next()) {
+        BookmarkFolder f;
+        f.id = q.value(0).toInt();
+        f.name = q.value(1).toString();
+        f.position = q.value(2).toInt();
+        f.parentId = q.value(3).toInt();
         result.append(f);
     }
     return result;
@@ -224,27 +273,214 @@ std::optional<Bookmark> BrowserStore::bookmarkForUrl(const QString &url) const
     return b;
 }
 
-int BrowserStore::addFolder(const QString &name)
+int BrowserStore::addFolder(const QString &name, int parentId)
 {
     if (!m_open)
         return 0;
     const QString trimmed = name.trimmed();
     if (trimmed.isEmpty())
         return 0;
+    if (parentId < 0)
+        parentId = 0;
+    if (parentId > 0) {
+        // Parent must exist and the new node must stay within the depth limit.
+        bool parentExists = false;
+        for (const BookmarkFolder &f : folders()) {
+            if (f.id == parentId)
+                parentExists = true;
+        }
+        if (!parentExists || folderDepth(parentId) >= 5)
+            return 0;
+    }
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
     QSqlQuery maxQ(db);
     int nextPos = 0;
-    if (maxQ.exec(QStringLiteral("SELECT COALESCE(MAX(position), -1) + 1 FROM bookmark_folders"))
-        && maxQ.next())
+    maxQ.prepare(QStringLiteral("SELECT COALESCE(MAX(position), -1) + 1 FROM bookmark_folders "
+                                "WHERE parent_id = ?"));
+    maxQ.addBindValue(parentId);
+    if (maxQ.exec() && maxQ.next())
         nextPos = maxQ.value(0).toInt();
     QSqlQuery q(db);
-    q.prepare(QStringLiteral("INSERT INTO bookmark_folders(name, position, created_at) VALUES(?,?,?)"));
+    q.prepare(QStringLiteral("INSERT INTO bookmark_folders(name, position, parent_id, created_at) "
+                             "VALUES(?,?,?,?)"));
     q.addBindValue(trimmed);
     q.addBindValue(nextPos);
+    q.addBindValue(parentId);
     q.addBindValue(QDateTime::currentMSecsSinceEpoch());
     if (!q.exec())
         return 0;
     return q.lastInsertId().toInt();
+}
+
+bool BrowserStore::renameFolder(int id, const QString &name)
+{
+    if (!m_open || id <= 0)
+        return false;
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("UPDATE bookmark_folders SET name = ? WHERE id = ?"));
+    q.addBindValue(trimmed);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool BrowserStore::moveFolder(int id, int newParentId)
+{
+    if (!m_open || id <= 0 || newParentId < 0 || newParentId == id)
+        return false;
+    const QList<BookmarkFolder> all = folders();
+    bool idExists = false;
+    bool parentExists = newParentId == 0;
+    for (const BookmarkFolder &f : all) {
+        if (f.id == id)
+            idExists = true;
+        if (f.id == newParentId)
+            parentExists = true;
+    }
+    if (!idExists || !parentExists)
+        return false;
+    if (newParentId > 0 && folderInSubtree(newParentId, id))
+        return false; // would create a cycle
+    // Depth check: depth(newParent) + 1 + height(subtree of id) must stay <= 5.
+    QHash<int, int> parentOf;
+    for (const BookmarkFolder &f : all)
+        parentOf.insert(f.id, f.parentId);
+    const auto depthOf = [&parentOf](int node) {
+        int d = 0;
+        int cur = node;
+        for (int guard = 0; guard < 32 && cur > 0; ++guard) {
+            cur = parentOf.value(cur, 0);
+            if (cur > 0)
+                ++d;
+        }
+        return d;
+    };
+    const auto heightOf = [&all](int root) {
+        int maxDepth = 0;
+        QList<QPair<int, int>> queue;
+        queue.append({root, 0});
+        while (!queue.isEmpty()) {
+            const auto item = queue.takeFirst();
+            if (item.second > maxDepth)
+                maxDepth = item.second;
+            for (const BookmarkFolder &f : all) {
+                if (f.parentId == item.first && item.second < 32)
+                    queue.append({f.id, item.second + 1});
+            }
+        }
+        return maxDepth;
+    };
+    const int subtreeHeight = heightOf(id);
+    const int newDepth = newParentId > 0 ? depthOf(newParentId) + 1 : 0;
+    if (newDepth + subtreeHeight > 5)
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery maxQ(db);
+    int nextPos = 0;
+    maxQ.prepare(QStringLiteral("SELECT COALESCE(MAX(position), -1) + 1 FROM bookmark_folders "
+                                "WHERE parent_id = ? AND id <> ?"));
+    maxQ.addBindValue(newParentId);
+    maxQ.addBindValue(id);
+    if (maxQ.exec() && maxQ.next())
+        nextPos = maxQ.value(0).toInt();
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("UPDATE bookmark_folders SET parent_id = ?, position = ? WHERE id = ?"));
+    q.addBindValue(newParentId);
+    q.addBindValue(nextPos);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+bool BrowserStore::folderInSubtree(int folderId, int ancestorId) const
+{
+    if (folderId <= 0 || ancestorId <= 0)
+        return false;
+    const QList<BookmarkFolder> all = folders();
+    QHash<int, int> parents;
+    for (const BookmarkFolder &f : all)
+        parents.insert(f.id, f.parentId);
+    int cur = folderId;
+    for (int guard = 0; guard < 32 && cur > 0; ++guard) {
+        if (cur == ancestorId)
+            return true;
+        const int next = parents.value(cur, 0);
+        if (next == cur)
+            break;
+        cur = next;
+    }
+    return false;
+}
+
+int BrowserStore::folderDepth(int id) const
+{
+    if (id <= 0)
+        return 0;
+    const QList<BookmarkFolder> all = folders();
+    QHash<int, int> parents;
+    for (const BookmarkFolder &f : all)
+        parents.insert(f.id, f.parentId);
+    int depth = 0;
+    int cur = id;
+    for (int guard = 0; guard < 32 && cur > 0; ++guard) {
+        if (!parents.contains(cur))
+            break;
+        cur = parents.value(cur);
+        if (cur > 0)
+            ++depth;
+    }
+    return depth;
+}
+
+QString BrowserStore::folderPath(int id, const QString &separator) const
+{
+    if (id <= 0)
+        return QString();
+    const QList<BookmarkFolder> all = folders();
+    QHash<int, BookmarkFolder> byId;
+    for (const BookmarkFolder &f : all)
+        byId.insert(f.id, f);
+    QStringList parts;
+    int cur = id;
+    for (int guard = 0; guard < 32 && cur > 0; ++guard) {
+        if (!byId.contains(cur))
+            break;
+        const BookmarkFolder f = byId.value(cur);
+        parts.prepend(f.name);
+        cur = f.parentId;
+    }
+    return parts.join(separator);
+}
+
+bool BrowserStore::removeFolder(int id)
+{
+    if (!m_open || id <= 0)
+        return false;
+    // Collect the subtree (guarded against corrupt cycles).
+    QList<int> ids{id};
+    for (int i = 0; i < ids.size() && i < 128; ++i) {
+        for (const BookmarkFolder &f : childFolders(ids.at(i))) {
+            if (!ids.contains(f.id))
+                ids.append(f.id);
+        }
+    }
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    bool ok = db.transaction();
+    for (int folderId : ids) {
+        QSqlQuery qb(db);
+        qb.prepare(QStringLiteral("DELETE FROM bookmarks WHERE folder_id = ?"));
+        qb.addBindValue(folderId);
+        ok = qb.exec() && ok;
+        QSqlQuery qf(db);
+        qf.prepare(QStringLiteral("DELETE FROM bookmark_folders WHERE id = ?"));
+        qf.addBindValue(folderId);
+        ok = qf.exec() && ok;
+    }
+    if (!db.commit())
+        ok = false;
+    return ok;
 }
 
 int BrowserStore::upsertBookmark(const QString &title, const QString &url, int folderId)
@@ -648,4 +884,98 @@ void BrowserStore::clearFavicons()
         return;
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
     QSqlQuery(db).exec(QStringLiteral("DELETE FROM favicons"));
+}
+
+// ---------------------------------------------------------------------------
+// Password manager (DPAPI ciphertext only; callers encrypt/decrypt)
+// ---------------------------------------------------------------------------
+
+QList<PasswordEntry> BrowserStore::passwords() const
+{
+    QList<PasswordEntry> out;
+    if (!m_open)
+        return out;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    if (!q.exec(QStringLiteral("SELECT id, host, username, password_enc, note, updated_at "
+                               "FROM passwords ORDER BY host, username")))
+        return out;
+    while (q.next()) {
+        PasswordEntry e;
+        e.id = q.value(0).toInt();
+        e.host = q.value(1).toString();
+        e.username = q.value(2).toString();
+        e.encryptedPassword = q.value(3).toString();
+        e.note = q.value(4).toString();
+        e.updatedAt = q.value(5).toLongLong();
+        out.append(e);
+    }
+    return out;
+}
+
+QList<PasswordEntry> BrowserStore::passwordsForHost(const QString &host) const
+{
+    QList<PasswordEntry> out;
+    if (!m_open || host.isEmpty())
+        return out;
+    const QString h = host.toLower();
+    for (const PasswordEntry &e : passwords()) {
+        if (e.host == h || (e.host.startsWith(QLatin1Char('.')) && h.endsWith(e.host))
+            || h.endsWith(QLatin1Char('.') + e.host))
+            out.append(e);
+    }
+    return out;
+}
+
+int BrowserStore::upsertPassword(const QString &host, const QString &username,
+                                 const QString &encryptedPassword, const QString &note)
+{
+    if (!m_open || host.isEmpty() || encryptedPassword.isEmpty())
+        return 0;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString safeUser = username.isNull() ? QStringLiteral("") : username;
+    const QString safeNote = note.isNull() ? QStringLiteral("") : note;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral(
+        "INSERT INTO passwords(host, username, password_enc, note, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT(host, username) DO UPDATE SET password_enc = excluded.password_enc, "
+        "note = excluded.note, updated_at = excluded.updated_at"));
+    q.addBindValue(host.toLower());
+    q.addBindValue(safeUser);
+    q.addBindValue(encryptedPassword);
+    q.addBindValue(safeNote);
+    q.addBindValue(now);
+    q.addBindValue(now);
+    if (!q.exec())
+        return 0;
+    if (q.numRowsAffected() > 0 && q.lastInsertId().isValid())
+        return q.lastInsertId().toInt();
+    QSqlQuery find(db);
+    find.prepare(QStringLiteral("SELECT id FROM passwords WHERE host = ? AND username = ?"));
+    find.addBindValue(host.toLower());
+    find.addBindValue(safeUser);
+    if (find.exec() && find.next())
+        return find.value(0).toInt();
+    return 0;
+}
+
+bool BrowserStore::removePassword(int id)
+{
+    if (!m_open || id <= 0)
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("DELETE FROM passwords WHERE id = ?"));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() > 0;
+}
+
+void BrowserStore::clearPasswords()
+{
+    if (!m_open)
+        return;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery(db).exec(QStringLiteral("DELETE FROM passwords"));
 }
