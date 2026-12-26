@@ -1082,6 +1082,7 @@ Tender:
   - `snapWindow("down")` 改调 `minimizeWindow()`。
   - `ShellController.cpp` 的 `CloseEventFilter` 拦截主窗 `WM_SYSCOMMAND SC_MINIMIZE`（`wParam & 0xFFF0 == SC_MINIMIZE`），转调 QML `minimizeWindow()` 并消费消息，Win+Down / 任务栏点击 / 系统谓词全部走同一淡出。
   - `WindowShell.qml` 头部注释写清宿主约定：原生最小化入口必须转调 `minimizeWindow()`。
+  - 后续补充：用户反馈「最小化又没动效」的第二个来源在 Tender 侧——自绘任务栏点击外部窗口按钮和 Win+D 显示桌面走的是 `WindowTracker::minimizeWindow(hwnd)` → `ShowWindow(SW_MINIMIZE)`，不会经过 Breezer 的 `WM_SYSCOMMAND SC_MINIMIZE` 拦截；已把 Tender 的 `WindowTracker::minimizeWindow` 改为 `PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0)`（失败才回退 `ShowWindow`），并在任务栏点击/显示桌面后延迟 260ms 刷新 tracker。Tender 提交 `a4e2e3e`；重新构建/ctest 2/2/部署 `dist/Tender.exe`（pid 重启）。
 - 实测（scratch dist 副本 + 新 exe，150% DPI，窗口 alpha 采样，`docs/shots/m10-minimize-animation.json`）：
   - 普通窗口原生 `SC_MINIMIZE`：IsIconic 168.1ms，alpha 255→…→49→0，dip 后最高 49（无回弹 255）：无闪。
   - 最大化窗口点 QML 最小化按钮：IsIconic 127.1ms，alpha 到 0 后保持，dip 后最高 49。
