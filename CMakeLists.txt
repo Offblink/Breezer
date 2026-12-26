@@ -87,6 +87,7 @@ qt_add_qml_module(Breezer
         qml/InternalNav.qml
         qml/WindowShell.qml
         qml/WindowSnapDrag.qml
+        qml/SnapAssistWindow.qml
         qml/SaveFileDialog.qml
         qml/BrowserWindow.qml
         qml/NewTabPage.qml

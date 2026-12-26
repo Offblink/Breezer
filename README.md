@@ -17,7 +17,7 @@ Breezer 是一个独立的 Windows 11 浏览器：页面由 **WebView2** 渲染�
 - **密码与 Cookie**：DPAPI 加密密码库、同源自动填充、密码生成、Edge Login Data（v10）与 CSV 导入；Edge Cookie（v10）与 Netscape `cookies.txt` 导入。
 - **网页文件选择器**：`<input type=file>`（含 `<label for>` 与手势内 `input.click()`）通过 **Tender Picker API**（`Tender.Picker.v1`）弹出 Tender 选择器，支持单选与多选回填 `File` 对象；Tender 不可用时回退内置选择器。
 - **系统集成**：默认浏览器能力注册与 `ms-settings:defaultapps` 跳转、`.pdf` 处理程序注册（`Breezer.pdf` 写入 Capabilities / OpenWith，设置页提供「设为默认 PDF…」入口；Windows 11 的 UCPD 保护下默认程序仍需在系统设置确认）、单实例转发（`--open-url` / `--new-tab` / `--new-window`）、`--open` 打开本地文件（HTML / PDF 等）、AUMID 与多尺寸 ICO、`tools/install.ps1` 安装脚本、`--assoc-probe` / `--register-assoc` / `--uninstall-cleanup`。
-- **窗口壳**：`qml/WindowShell.qml` 统一提供圆角无边框、8 向 resize、最大化/还原/贴靠 120ms 几何动画、Win+方向键原生贴靠、打开/关闭/最小化/还原淡入淡出（平台层 `Window.opacity`，覆盖 WebView2 子窗口）。
+- **窗口壳**：`qml/WindowShell.qml` 统一提供圆角无边框、8 向 resize、最大化/还原/贴靠 120ms 几何动画、Win+方向键原生贴靠、鼠标拖边贴靠后的「贴靠到另一侧」候选框（`SnapAssistWindow`，DWM 缩略图 + ↑↓/Enter/Esc）、打开/关闭/最小化/还原淡入淡出（平台层 `Window.opacity`，覆盖 WebView2 子窗口）；窗口在标题/几何/初始标签就绪后才显示。
 
 ![新标签页](docs/shots/m1-02-newtab.png)
 

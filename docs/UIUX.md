@@ -461,6 +461,7 @@
 - 记忆上次位置/大小/最大化；启动时若窗口完全在屏外 → 收回到最近屏幕。
 - 圆角：normal 28；maximized/snapped 0；过渡 180ms OutCubic。
 - 8 向 resize 热区 6px；最大化时不可 resize；拖边贴靠仅左右半屏（与 SPEC 一致）。
+- 左右贴靠后（鼠标拖边或 `WindowShell.snapWindow`）在对面半屏居中弹出「贴靠到另一侧」候选框：列出其它 Breezer 窗口与外部应用窗口（最多 8 项，DWM 实时缩略图）；↑↓ 选择、Enter/点击确认、Esc 取消，4s 超时或失焦自动收起；Esc 恢复源窗口前台。
 - DPI：全部逻辑像素；WebView2 bounds 用物理像素（`QRect * devicePixelRatio`）；150% 下内容区、菜单定位、tooltip 不得错位（`--grab-window` 截图 + `--probe` 断言）。
 - 多显示器：窗口跨屏时以所在屏可用区计算最大化/贴靠与内部页居中。
 

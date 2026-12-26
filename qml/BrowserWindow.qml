@@ -12,7 +12,6 @@ WindowShell {
     height: 820
     minimumWidth: 760
     minimumHeight: 480
-    visible: true
     title: (browser && browser.title.length > 0 ? browser.title + " — " : "") + "Breezer"
 
     Binding {

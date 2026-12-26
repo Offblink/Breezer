@@ -184,6 +184,9 @@ MouseArea {
                 targetWindow.toggleMaximize()
         } else if (targetWindow.applySnapGeometry) {
             targetWindow.applySnapGeometry(target)
+            if ((kind === "left" || kind === "right")
+                    && targetWindow.requestSnapAssist)
+                targetWindow.requestSnapAssist(kind)
         }
         // Dragging a snapped/maximized window out and straight into another
         // snap target must keep its original restore rect (not the pointer

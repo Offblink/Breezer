@@ -20,6 +20,9 @@ import Breezer
 //     hooks fall back to plain shell.close().
 //   * edge-snap drag contract used by WindowSnapDrag (preview + half/quarter
 //     targets + top-edge maximize)
+//   * snap-assist candidate panel: after a left/right edge snap the base asks
+//     the host for it (`host.showSnapAssist(shell, side)`), so every window
+//     built on this shell gets Tender's "贴靠到另一侧" candidate panel
 //   * normal/snapped/maximized geometry bookkeeping
 //
 // A window "inherits" this shell by making WindowShell its QML root and
@@ -27,6 +30,9 @@ import Breezer
 // Breezer ShellController does). Windows that host a native child HWND
 // (WebView2) must leave a small `frameInset` around that child so the edge
 // grips receive mouse input; see BrowserWindow.qml.
+//
+// The shell starts hidden: the host sets geometry/title/tab state and then
+// calls show(), so the window never flashes at (0,0) while QML constructs.
 Window {
     id: shell
     objectName: "windowShell"
@@ -36,7 +42,7 @@ Window {
     height: 820
     minimumWidth: 760
     minimumHeight: 480
-    visible: true
+    visible: false
 
     // Optional host object (QC++ backend) providing screenAvailableGeometry.
     property var host: null
@@ -259,6 +265,16 @@ Window {
         shell.animateGeometryTo(target, "restore")
     }
 
+    // Tender-family base behaviour: a left/right snap offers the other open
+    // windows on the opposite half. Host implements showSnapAssist(source,
+    // direction); derived windows inherit this by using WindowShell.
+    function requestSnapAssist(direction) {
+        if (direction !== "left" && direction !== "right")
+            return
+        if (shell.host && shell.host.showSnapAssist)
+            shell.host.showSnapAssist(shell, direction)
+    }
+
     function horizontalSnapSide(avail, cur) {
         var tol = 6
         var w = Math.max(shell.minimumWidth, Math.floor(avail.width / 2))
@@ -294,6 +310,7 @@ Window {
             shell.applySnapGeometry(Qt.rect(snapSide === "left" ? avail.x
                                                                : avail.x + avail.width - w,
                                             avail.y, w, avail.height))
+            shell.requestSnapAssist(snapSide)
             return snapSide
         } else if (direction === "up") {
             if (!shell.maximized)

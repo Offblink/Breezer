@@ -428,6 +428,198 @@ void enableNativeSnapStyles(HWND hwnd)
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
+QString hwndToString(HWND hwnd)
+{
+    return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(hwnd), 0, 16);
+}
+
+HWND stringToHwnd(const QString &value)
+{
+    QString v = value.trimmed();
+    if (v.startsWith(QStringLiteral("0x")) || v.startsWith(QStringLiteral("0X")))
+        v = v.mid(2);
+    bool ok = false;
+    const qulonglong id = v.toULongLong(&ok, 16);
+    return ok ? reinterpret_cast<HWND>(static_cast<quintptr>(id)) : nullptr;
+}
+
+QString windowTitleFor(HWND hwnd)
+{
+    wchar_t buf[512]{};
+    const int n = GetWindowTextW(hwnd, buf, 511);
+    return QString::fromWCharArray(buf, n).trimmed();
+}
+
+void raiseWindowEx(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd))
+        return;
+    if (IsIconic(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    if (!IsWindowVisible(hwnd))
+        ShowWindow(hwnd, SW_SHOW);
+    AllowSetForegroundWindow(ASFW_ANY);
+
+    const HWND fg = GetForegroundWindow();
+    if (fg == hwnd) {
+        BringWindowToTop(hwnd);
+        return;
+    }
+    const DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD targetThread = GetWindowThreadProcessId(hwnd, nullptr);
+    const DWORD curThread = GetCurrentThreadId();
+    const bool attachFg = fgThread && fgThread != curThread
+        && AttachThreadInput(curThread, fgThread, TRUE);
+    const bool attachTarget = targetThread && targetThread != curThread
+        && targetThread != fgThread && AttachThreadInput(curThread, targetThread, TRUE);
+
+    if (IsIconic(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    SetActiveWindow(hwnd);
+    if (GetForegroundWindow() != hwnd) {
+        // Topmost round-trip is the reliable fallback when the foreground lock
+        // denies SetForegroundWindow even with thread input attached.
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetForegroundWindow(hwnd);
+    }
+    if (GetForegroundWindow() != hwnd)
+        SwitchToThisWindow(hwnd, TRUE);
+
+    if (attachTarget)
+        AttachThreadInput(curThread, targetThread, FALSE);
+    if (attachFg)
+        AttachThreadInput(curThread, fgThread, FALSE);
+}
+
+void forceForegroundQWindow(QWindow *window)
+{
+    if (!window)
+        return;
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (!hwnd)
+        return;
+    if (IsIconic(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    else
+        ShowWindow(hwnd, SW_SHOW);
+    const HWND fg = GetForegroundWindow();
+    const DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD curThread = GetCurrentThreadId();
+    const bool attached = fgThread && fgThread != curThread
+        && AttachThreadInput(curThread, fgThread, TRUE);
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    if (GetForegroundWindow() != hwnd)
+        SwitchToThisWindow(hwnd, TRUE);
+    if (attached)
+        AttachThreadInput(curThread, fgThread, FALSE);
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!(exStyle & WS_EX_TOPMOST)) {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetForegroundWindow(hwnd);
+    }
+    window->requestActivate();
+}
+
+bool sendTaggedKey(int vk, bool down)
+{
+    UINT mapped = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC_EX);
+    const bool extended = ((mapped & 0xFF00) == 0xE000);
+    WORD scan = static_cast<WORD>(mapped & 0xFF);
+    if (scan == 0)
+        scan = static_cast<WORD>(MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC));
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = 0;
+    input.ki.wScan = scan;
+    DWORD flags = KEYEVENTF_SCANCODE;
+    if (extended)
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    if (!down)
+        flags |= KEYEVENTF_KEYUP;
+    input.ki.dwFlags = flags;
+    input.ki.dwExtraInfo = static_cast<ULONG_PTR>(0x42524545); // "BREE"
+    return SendInput(1, &input, sizeof(input)) == 1;
+}
+
+bool synthesizeWinArrow(bool right)
+{
+    const int arrow = right ? VK_RIGHT : VK_LEFT;
+    const bool winDown = sendTaggedKey(VK_LWIN, true);
+    const bool arrowDown = sendTaggedKey(arrow, true);
+    const bool arrowUp = sendTaggedKey(arrow, false);
+    const bool winUp = sendTaggedKey(VK_LWIN, false);
+    return winDown && arrowDown && arrowUp && winUp;
+}
+
+bool foregroundIsWindow(HWND target)
+{
+    const HWND fg = GetForegroundWindow();
+    return fg && (fg == target || GetAncestor(fg, GA_ROOT) == target);
+}
+
+bool isSnapAssistCandidate(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd))
+        return false;
+    if (GetAncestor(hwnd, GA_ROOT) != hwnd)
+        return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId())
+        return false;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))
+        && cloaked)
+        return false;
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    const bool tool = (ex & WS_EX_TOOLWINDOW) != 0;
+    const bool app = (ex & WS_EX_APPWINDOW) != 0;
+    if (tool && !app)
+        return false;
+    if ((ex & WS_EX_NOACTIVATE) != 0)
+        return false;
+    if (GetWindow(hwnd, GW_OWNER) && !app)
+        return false;
+    wchar_t clsBuf[128]{};
+    const int clsLen = GetClassNameW(hwnd, clsBuf, 127);
+    const QString cls = QString::fromWCharArray(clsBuf, clsLen);
+    static const QStringList kShellClasses = {
+        QStringLiteral("Progman"),
+        QStringLiteral("WorkerW"),
+        QStringLiteral("Shell_TrayWnd"),
+        QStringLiteral("Shell_SecondaryTrayWnd"),
+        QStringLiteral("Windows.UI.Core.CoreWindow"),
+        QStringLiteral("TaskListThumbnailWnd"),
+        QStringLiteral("ForegroundStaging"),
+        QStringLiteral("MultitaskingViewFrame"),
+        QStringLiteral("XamlExplorerHostIslandWindow"),
+        QStringLiteral("SysShadow"),
+        QStringLiteral("IME"),
+        QStringLiteral("MSCTFIME UI")
+    };
+    if (kShellClasses.contains(cls))
+        return false;
+    if (windowTitleFor(hwnd).isEmpty())
+        return false;
+    RECT rc{};
+    if (!GetWindowRect(hwnd, &rc))
+        return false;
+    if (rc.right - rc.left < 40 || rc.bottom - rc.top < 40)
+        return false;
+    return true;
+}
+
 bool urlLooksLikeImage(const QString &url)
 {
     QString s = url.trimmed().toLower();
@@ -738,6 +930,7 @@ private:
 QPointer<WebView2Env> g_env;
 QPointer<BrowserStore> g_store;
 QVector<QPointer<ShellController>> g_windows;
+QPointer<ShellController> g_snapAssistHost;
 QSharedPointer<tb::RouteRules> g_routeRules;
 QVector<QJsonObject> g_routeHits;
 QPointer<tb::DownloadManager> g_downloadManager;
@@ -1034,14 +1227,12 @@ bool ShellController::start()
         if (!localUrl.isEmpty())
             m_options.initialUrl = localUrl;
     }
-
     // Restore the previous session when launching fresh (not probes, no URL).
     QVector<QJsonObject> otherWindows;
     if (!m_isChild && m_options.initialUrl.isEmpty() && m_options.restoreUrls.isEmpty()
         && m_options.extraTabs.isEmpty() && !probeMode && m_restoreSession) {
         loadSessionInto(&m_options, &otherWindows);
     }
-
     m_qml = new QQmlApplicationEngine(this);
     m_qml->rootContext()->setContextProperty(QStringLiteral("browser"), this);
     m_qml->loadFromModule(QStringLiteral("Breezer"), QStringLiteral("BrowserWindow"));
@@ -1049,7 +1240,15 @@ bool ShellController::start()
         qWarning() << "Breezer: failed to load BrowserWindow.qml";
         return false;
     }
-    m_window = qobject_cast<QQuickWindow *>(m_qml->rootObjects().constFirst());
+    for (QObject *obj : m_qml->rootObjects()) {
+        auto *w = qobject_cast<QQuickWindow *>(obj);
+        if (w && w->objectName() == QStringLiteral("browserWindow")) {
+            m_window = w;
+            break;
+        }
+    }
+    if (!m_window)
+        m_window = qobject_cast<QQuickWindow *>(m_qml->rootObjects().constFirst());
     if (!m_window) {
         qWarning() << "Breezer: root object is not a QQuickWindow";
         return false;
@@ -1090,8 +1289,6 @@ bool ShellController::start()
         m_window->setGeometry(avail);
         m_window->setProperty("maximized", true);
     }
-    m_window->show();
-
     const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
     // QML surface draws the 28px corner (same as Tender FileWindow); disable
     // DWM's own 8px rounding and border so no second outline appears.
@@ -1111,14 +1308,6 @@ bool ShellController::start()
         else
             dropTarget->Release();
     }
-    if (windowAnimationsEnabled() && !m_reducedMotion) {
-        QPointer<QQuickWindow> winPtr = m_window;
-        QTimer::singleShot(0, this, [winPtr]() {
-            if (winPtr)
-                QMetaObject::invokeMethod(winPtr, "playOpenAnimation");
-        });
-    }
-
     connect(m_window, &QQuickWindow::screenChanged, this, [this](QScreen *) {
         applyBounds();
         applyWindowRegion();
@@ -1165,28 +1354,6 @@ bool ShellController::start()
                 if (m_themeMode == QLatin1String("system"))
                     emit settingsChanged();
             });
-
-    // ---- shared WebView2 environment ----
-    if (!g_env) {
-        g_env = new WebView2Env(qApp);
-        QStringList envArgs = m_options.browserArguments;
-        if (!hasCliProxyArgs(envArgs))
-            envArgs << m_proxy.browserArguments();
-        g_env->initialize(m_options.userDataDir, envArgs);
-    }
-    m_env = g_env;
-    connect(m_env, &WebView2Env::ready, this, [this]() {
-        m_webView2Version = m_env->runtimeVersion();
-        emit webView2VersionChanged();
-        applyBounds();
-    });
-    connect(m_env, &WebView2Env::failed, this, [this](const QString &message) {
-        qWarning().noquote() << "Breezer engine error:" << message;
-    });
-    if (m_env->isReady()) {
-        m_webView2Version = m_env->runtimeVersion();
-        emit webView2VersionChanged();
-    }
 
     g_windows.append(this);
     if (!g_closeFilter) {
@@ -1255,6 +1422,22 @@ bool ShellController::start()
     for (const QString &extra : m_options.extraTabs)
         newTab(extra);
 
+    // The QML root starts hidden so geometry, title and initial tab state are
+    // ready before the window first appears (no 0,0 blank flash while QML
+    // constructs, which used to take ~1s on this box).
+    m_window->show();
+    if (windowAnimationsEnabled() && !m_reducedMotion) {
+        QPointer<QQuickWindow> winPtr = m_window;
+        QTimer::singleShot(0, this, [winPtr]() {
+            if (winPtr)
+                QMetaObject::invokeMethod(winPtr, "playOpenAnimation");
+        });
+    }
+    const Tab *initialTab = activeTab();
+    if (initialTab && (initialTab->internal == QLatin1String("settings")
+                       || initialTab->internal == QLatin1String("diagnostics")))
+        ensureWebView2Env();
+
     // Additional windows from session restore.
     for (const QJsonObject &w : otherWindows) {
         QStringList urls;
@@ -1294,6 +1477,7 @@ void ShellController::shutdown()
     if (m_shutdown)
         return;
     m_shutdown = true;
+    hideSnapAssist(false);
     if (m_suggestProvider)
         m_suggestProvider->cancel();
     if (m_pickerPending) {
@@ -1341,6 +1525,35 @@ const ShellController::Tab *ShellController::activeTab() const
     return &m_tabs[m_activeIndex];
 }
 
+bool ShellController::ensureWebView2Env()
+{
+    if (!g_env) {
+        g_env = new WebView2Env(qApp);
+        QStringList envArgs = m_options.browserArguments;
+        if (!hasCliProxyArgs(envArgs))
+            envArgs << m_proxy.browserArguments();
+        g_env->initialize(m_options.userDataDir, envArgs);
+    }
+    if (m_env != g_env) {
+        m_env = g_env;
+        connect(m_env, &WebView2Env::ready, this, [this]() {
+            if (!m_env)
+                return;
+            m_webView2Version = m_env->runtimeVersion();
+            emit webView2VersionChanged();
+            applyBounds();
+        });
+        connect(m_env, &WebView2Env::failed, this, [this](const QString &message) {
+            qWarning().noquote() << "Breezer engine error:" << message;
+        });
+        if (m_env->isReady()) {
+            m_webView2Version = m_env->runtimeVersion();
+            emit webView2VersionChanged();
+        }
+    }
+    return m_env != nullptr;
+}
+
 ShellController::Tab *ShellController::tabById(int id)
 {
     for (Tab &t : m_tabs) {
@@ -1360,7 +1573,7 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
 {
     if (tab.engine)
         return tab.engine;
-    if (!m_env || !m_window)
+    if (!ensureWebView2Env() || !m_window)
         return nullptr;
 
     auto *engine = new WebView2Engine(m_env, this);
@@ -2084,8 +2297,12 @@ void ShellController::openInternal(const QString &page)
     t->url = p == QLatin1String("newtab") ? QString() : tb::internalUrlForPage(p);
     t->title = pageTitle(p);
     t->loading = false;
-    if (p == QLatin1String("settings"))
+    if (p == QLatin1String("settings")) {
         refreshDefaultBrowser();
+        ensureWebView2Env();
+    } else if (p == QLatin1String("diagnostics")) {
+        ensureWebView2Env();
+    }
     t->canGoBack = false;
     t->canGoForward = false;
     updateVisibility();
@@ -2654,6 +2871,8 @@ void ShellController::clearBrowsingData(bool history, bool cache, bool cookies, 
         flags |= tb::ClearBrowsingCache;
     if (cookies)
         flags |= tb::ClearBrowsingCookies;
+    if (flags != 0)
+        ensureWebView2Env();
     if (flags != 0 && m_env) {
         m_env->clearBrowsingData(flags, [this](bool ok, const QString &error) {
             showStatus(ok ? QStringLiteral("已清除浏览数据")
@@ -2692,6 +2911,8 @@ void ShellController::runDiagnostics()
             }
         }
     }
+    if (!engine)
+        ensureWebView2Env();
     if (!engine && m_env && m_window) {
         if (!m_diagEngine) {
             m_diagEngine = new WebView2Engine(m_env, this);
@@ -5945,6 +6166,366 @@ void ShellController::activateWindow()
         SetForegroundWindow(hwnd);
 }
 
+bool ShellController::ensureSnapAssistWindow()
+{
+    if (m_snapAssistWindow)
+        return true;
+    if (!m_qml)
+        return false;
+    // Lazy: loaded on the first edge snap instead of at process start, so a
+    // plain launch does not construct a second hidden QML window.
+    m_qml->loadFromModule(QStringLiteral("Breezer"), QStringLiteral("SnapAssistWindow"));
+    for (QObject *obj : m_qml->rootObjects()) {
+        auto *w = qobject_cast<QQuickWindow *>(obj);
+        if (w && w->objectName() == QStringLiteral("snapAssistWindow"))
+            m_snapAssistWindow = w;
+    }
+    if (!m_snapAssistWindow)
+        return false;
+    m_snapAssistTimer = new QTimer(this);
+    m_snapAssistTimer->setSingleShot(true);
+    m_snapAssistTimer->setInterval(4000);
+    connect(m_snapAssistTimer, &QTimer::timeout, this, [this]() {
+        if (m_snapAssistWindow && m_snapAssistWindow->isVisible())
+            hideSnapAssist(true);
+    });
+    m_snapAssistFocusTimer = new QTimer(this);
+    m_snapAssistFocusTimer->setSingleShot(true);
+    m_snapAssistFocusTimer->setInterval(160);
+    connect(m_snapAssistFocusTimer, &QTimer::timeout, this, [this]() {
+        if (!m_snapAssistWindow || !m_snapAssistWindow->isVisible())
+            return;
+        if (m_snapAssistWindow->isActive()) {
+            m_snapAssistHadFocus = true;
+            return;
+        }
+        if (!m_snapAssistHadFocus && m_snapAssistFocusRetries < 4) {
+            ++m_snapAssistFocusRetries;
+            forceForegroundQWindow(m_snapAssistWindow);
+            m_snapAssistFocusTimer->start();
+            return;
+        }
+        if (m_snapAssistHadFocus && m_snapAssistFocusRetries >= 2) {
+            hideSnapAssist(true);
+            return;
+        }
+        if (m_snapAssistFocusRetries < 4) {
+            ++m_snapAssistFocusRetries;
+            m_snapAssistFocusTimer->start();
+        }
+    });
+    connect(m_snapAssistWindow, &QWindow::activeChanged, this, [this]() {
+        if (!m_snapAssistWindow || !m_snapAssistWindow->isVisible())
+            return;
+        if (m_snapAssistWindow->isActive()) {
+            m_snapAssistHadFocus = true;
+            m_snapAssistFocusTimer->stop();
+        } else {
+            m_snapAssistFocusTimer->start();
+        }
+    });
+    return true;
+}
+
+void ShellController::showSnapAssist(QObject *sourceObject, const QString &direction)
+{
+    if (!ensureSnapAssistWindow())
+        return;
+    auto *source = qobject_cast<QQuickWindow *>(sourceObject);
+    if (!source || !source->isVisible())
+        return;
+    if (direction != QStringLiteral("left") && direction != QStringLiteral("right"))
+        return;
+    if (source->windowState() & Qt::WindowMinimized)
+        return;
+
+    if (g_snapAssistHost && g_snapAssistHost != this)
+        g_snapAssistHost->hideSnapAssist(false);
+    if (m_snapAssistWindow->isVisible())
+        hideSnapAssist(false);
+
+    const HWND sourceHwnd = reinterpret_cast<HWND>(source->winId());
+    if (!sourceHwnd)
+        return;
+
+    const QRect avail = screenAvailableGeometry(source->x() + source->width() / 2,
+                                                source->y() + source->height() / 2);
+    const int minW = source->minimumWidth() > 0 ? source->minimumWidth() : 760;
+    const int halfW = qMax(minW, avail.width() / 2);
+    const QRect opposite = direction == QStringLiteral("left")
+        ? QRect(avail.x() + avail.width() - halfW, avail.y(), halfW, avail.height())
+        : QRect(avail.x(), avail.y(), halfW, avail.height());
+
+    QVariantList items;
+    QSet<HWND> seen;
+    // Breezer windows first (minimized windows are valid targets: commit
+    // restores them before applying the snapped rect).
+    for (const QPointer<ShellController> &w : g_windows) {
+        if (items.size() >= 8)
+            break;
+        if (!w || w == this || !w->m_window)
+            continue;
+        QQuickWindow *win = w->m_window;
+        const bool min = (win->windowState() & Qt::WindowMinimized) != 0
+            || win->visibility() == QWindow::Minimized;
+        if (!win->isVisible() && !min)
+            continue;
+        const HWND h = reinterpret_cast<HWND>(win->winId());
+        if (!h || h == sourceHwnd || seen.contains(h))
+            continue;
+        seen.insert(h);
+        QVariantMap item;
+        item.insert(QStringLiteral("hwnd"), hwndToString(h));
+        item.insert(QStringLiteral("title"), win->title());
+        item.insert(QStringLiteral("breezer"), true);
+        items.append(item);
+    }
+    // Then other top-level app windows in z-order (EnumWindows order).
+    struct ExtCtx {
+        HWND source;
+        QSet<HWND> *seen;
+        QVariantList *items;
+    };
+    ExtCtx ctx{sourceHwnd, &seen, &items};
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto *c = reinterpret_cast<ExtCtx *>(lp);
+            if (c->items->size() >= 8)
+                return FALSE;
+            if (h == c->source || c->seen->contains(h))
+                return TRUE;
+            if (!isSnapAssistCandidate(h))
+                return TRUE;
+            c->seen->insert(h);
+            QVariantMap item;
+            item.insert(QStringLiteral("hwnd"), hwndToString(h));
+            item.insert(QStringLiteral("title"), windowTitleFor(h));
+            item.insert(QStringLiteral("breezer"), false);
+            c->items->append(item);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+
+    const int panelW = qMin(384, qMax(300, opposite.width() - 48));
+    int panelH = 52 + items.size() * 114 + 12;
+    if (items.isEmpty())
+        panelH = 116;
+    panelH = qMin(panelH, qMax(160, opposite.height() - 48));
+    const int panelX = opposite.x() + (opposite.width() - panelW) / 2;
+    const int panelY = opposite.y() + (opposite.height() - panelH) / 2;
+
+    m_snapAssistSourceHwnd = reinterpret_cast<quintptr>(sourceHwnd);
+    m_snapAssistOppositeRect = opposite;
+    m_snapAssistItems = items;
+    m_snapAssistIndex = 0;
+    m_snapAssistHadFocus = false;
+    m_snapAssistFocusRetries = 0;
+    emit snapAssistChanged();
+
+    m_snapAssistWindow->setGeometry(panelX, panelY, panelW, panelH);
+    m_snapAssistWindow->show();
+    m_snapAssistWindow->raise();
+    forceForegroundQWindow(m_snapAssistWindow);
+    updateSnapAssistThumbnails();
+    m_snapAssistFocusTimer->stop();
+    m_snapAssistFocusTimer->start();
+    m_snapAssistTimer->start();
+    g_snapAssistHost = this;
+}
+
+void ShellController::snapAssistMove(int delta)
+{
+    const int n = m_snapAssistItems.size();
+    if (n <= 0)
+        return;
+    m_snapAssistIndex = ((m_snapAssistIndex + delta) % n + n) % n;
+    emit snapAssistChanged();
+}
+
+void ShellController::snapAssistSelect(int index)
+{
+    if (index < 0 || index >= m_snapAssistItems.size())
+        return;
+    if (index == m_snapAssistIndex)
+        return;
+    m_snapAssistIndex = index;
+    emit snapAssistChanged();
+}
+
+void ShellController::snapAssistCommit()
+{
+    const int n = m_snapAssistItems.size();
+    if (n <= 0 || m_snapAssistIndex < 0 || m_snapAssistIndex >= n) {
+        hideSnapAssist(true);
+        return;
+    }
+    const QVariantMap item = m_snapAssistItems.at(m_snapAssistIndex).toMap();
+    const HWND target = stringToHwnd(item.value(QStringLiteral("hwnd")).toString());
+    const bool isBreezer = item.value(QStringLiteral("breezer")).toBool();
+    const QRect targetRect = m_snapAssistOppositeRect;
+    hideSnapAssist(false);
+    if (!target || !IsWindow(target))
+        return;
+
+    if (isBreezer) {
+        for (const QPointer<ShellController> &w : g_windows) {
+            if (!w || !w->m_window)
+                continue;
+            QQuickWindow *win = w->m_window;
+            if (reinterpret_cast<HWND>(win->winId()) != target)
+                continue;
+            if ((win->windowState() & Qt::WindowMinimized)
+                || win->visibility() == QWindow::Minimized)
+                win->showNormal();
+            QVariantMap rect;
+            rect.insert(QStringLiteral("x"), targetRect.x());
+            rect.insert(QStringLiteral("y"), targetRect.y());
+            rect.insert(QStringLiteral("width"), targetRect.width());
+            rect.insert(QStringLiteral("height"), targetRect.height());
+            QMetaObject::invokeMethod(win, "applySnapGeometry", Q_ARG(QVariant, rect));
+            forceForegroundQWindow(win);
+            return;
+        }
+        return;
+    }
+
+    // External target: ask Windows itself to snap the window (Win+Left/Right)
+    // so the OS owns native restore state; fall back to direct placement when
+    // the target cannot be activated.
+    const QScreen *screen = QGuiApplication::screenAt(targetRect.center());
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+    const QRect avail = screen ? screen->availableGeometry() : targetRect;
+    const bool snapRight = targetRect.center().x() > avail.center().x();
+    auto fallbackPlace = [target, targetRect]() {
+        if (!IsWindow(target))
+            return;
+        if (IsIconic(target))
+            ShowWindow(target, SW_RESTORE);
+        QScreen *scr = QGuiApplication::screenAt(targetRect.center());
+        if (!scr)
+            scr = QGuiApplication::primaryScreen();
+        const qreal dpr = scr ? scr->devicePixelRatio() : 1.0;
+        SetWindowPos(target, nullptr,
+                     qRound(targetRect.x() * dpr), qRound(targetRect.y() * dpr),
+                     qRound(targetRect.width() * dpr), qRound(targetRect.height() * dpr),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    raiseWindowEx(target);
+    QTimer::singleShot(60, this, [target, snapRight, fallbackPlace]() {
+        if (!IsWindow(target))
+            return;
+        if (foregroundIsWindow(target)) {
+            if (synthesizeWinArrow(snapRight))
+                return;
+        }
+        raiseWindowEx(target);
+        QTimer::singleShot(90, qApp, [target, snapRight, fallbackPlace]() {
+            if (!IsWindow(target))
+                return;
+            if (foregroundIsWindow(target)) {
+                if (synthesizeWinArrow(snapRight))
+                    return;
+            }
+            fallbackPlace();
+        });
+    });
+}
+
+void ShellController::snapAssistCancel()
+{
+    hideSnapAssist(true);
+}
+
+void ShellController::hideSnapAssist(bool restoreSource)
+{
+    if (m_snapAssistTimer)
+        m_snapAssistTimer->stop();
+    if (m_snapAssistFocusTimer)
+        m_snapAssistFocusTimer->stop();
+    unregisterSnapAssistThumbnails();
+    if (m_snapAssistWindow && m_snapAssistWindow->isVisible())
+        m_snapAssistWindow->hide();
+    const quintptr sourceKey = m_snapAssistSourceHwnd;
+    const bool hadSource = sourceKey != 0;
+    const bool hadItems = !m_snapAssistItems.isEmpty();
+    m_snapAssistItems.clear();
+    m_snapAssistIndex = 0;
+    m_snapAssistSourceHwnd = 0;
+    m_snapAssistOppositeRect = QRect();
+    m_snapAssistHadFocus = false;
+    m_snapAssistFocusRetries = 0;
+    if (g_snapAssistHost == this)
+        g_snapAssistHost.clear();
+    if (hadItems || hadSource)
+        emit snapAssistChanged();
+    if (restoreSource && hadSource) {
+        for (const QPointer<ShellController> &w : g_windows) {
+            if (!w || !w->m_window)
+                continue;
+            if (reinterpret_cast<HWND>(w->m_window->winId())
+                == reinterpret_cast<HWND>(sourceKey)) {
+                forceForegroundQWindow(w->m_window);
+                return;
+            }
+        }
+        if (HWND source = reinterpret_cast<HWND>(sourceKey)) {
+            if (IsWindow(source))
+                raiseWindowEx(source);
+        }
+    }
+}
+
+void ShellController::unregisterSnapAssistThumbnails()
+{
+    for (quintptr thumb : m_snapAssistThumbnails) {
+        if (thumb)
+            DwmUnregisterThumbnail(reinterpret_cast<HTHUMBNAIL>(thumb));
+    }
+    m_snapAssistThumbnails.clear();
+}
+
+void ShellController::updateSnapAssistThumbnails()
+{
+    unregisterSnapAssistThumbnails();
+    if (!m_snapAssistWindow || !m_snapAssistWindow->isVisible())
+        return;
+    const int n = m_snapAssistItems.size();
+    if (n <= 0)
+        return;
+    const HWND dest = reinterpret_cast<HWND>(m_snapAssistWindow->winId());
+    if (!dest)
+        return;
+    const qreal dpr = m_snapAssistWindow->screen()
+        ? m_snapAssistWindow->screen()->devicePixelRatio()
+        : 1.0;
+    for (int i = 0; i < n && i < 8; ++i) {
+        const HWND source = stringToHwnd(
+            m_snapAssistItems.at(i).toMap().value(QStringLiteral("hwnd")).toString());
+        if (!source || !IsWindow(source))
+            continue;
+        HTHUMBNAIL thumb = nullptr;
+        if (SUCCEEDED(DwmRegisterThumbnail(dest, source, &thumb)) && thumb) {
+            DWM_THUMBNAIL_PROPERTIES props{};
+            props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY
+                | DWM_TNP_SOURCECLIENTAREAONLY;
+            // Card i sits at (12, 52 + i*114); its thumbnail placeholder is
+            // card-local (12, 6) size 172x96 — keep in sync with SnapAssistWindow.qml.
+            const int xLogical = 24;
+            const int yLogical = 52 + i * 114 + 6;
+            props.rcDestination.left = qRound(xLogical * dpr);
+            props.rcDestination.top = qRound(yLogical * dpr);
+            props.rcDestination.right = props.rcDestination.left + qRound(172 * dpr);
+            props.rcDestination.bottom = props.rcDestination.top + qRound(96 * dpr);
+            props.fVisible = TRUE;
+            props.opacity = 255;
+            props.fSourceClientAreaOnly = TRUE;
+            DwmUpdateThumbnailProperties(thumb, &props);
+            m_snapAssistThumbnails.append(reinterpret_cast<quintptr>(thumb));
+        }
+    }
+}
+
 void ShellController::handleSecondInstance(const QString &message)
 {
     const QList<tb::SecondInstanceMessage> msgs = tb::parseSecondInstanceMessages(message);
@@ -6828,6 +7409,22 @@ void ShellController::onWindowClosing()
     if (m_closing)
         return;
     m_closing = true;
+    const HWND closingHwnd = m_window ? reinterpret_cast<HWND>(m_window->winId()) : nullptr;
+    if (closingHwnd && g_snapAssistHost) {
+        ShellController *host = g_snapAssistHost;
+        bool involved = host == this;
+        if (!involved) {
+            for (const QVariant &v : host->m_snapAssistItems) {
+                if (stringToHwnd(v.toMap().value(QStringLiteral("hwnd")).toString())
+                    == closingHwnd) {
+                    involved = true;
+                    break;
+                }
+            }
+        }
+        if (involved)
+            host->hideSnapAssist(false);
+    }
     saveWindowGeometry();
     g_windows.removeAll(this);
     if (!g_windows.isEmpty()) {

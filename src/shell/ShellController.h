@@ -141,6 +141,8 @@ class ShellController : public QObject
     Q_PROPERTY(QVariantList passwords READ passwords NOTIFY passwordsChanged)
     Q_PROPERTY(bool passwordAutofill READ passwordAutofill NOTIFY settingsChanged)
     Q_PROPERTY(bool windowAnimationsEnabled READ windowAnimationsEnabled CONSTANT)
+    Q_PROPERTY(QVariantList snapAssistItems READ snapAssistItems NOTIFY snapAssistChanged)
+    Q_PROPERTY(int snapAssistIndex READ snapAssistIndex NOTIFY snapAssistChanged)
     // Link drag-over-tab-strip highlight + Tender-style save dialog.
     Q_PROPERTY(bool linkDropHover READ linkDropHover NOTIFY linkDropHoverChanged)
     Q_PROPERTY(bool saveDialogVisible READ saveDialogVisible NOTIFY saveDialogChanged)
@@ -266,6 +268,8 @@ public:
     QVariantList passwords() const;
     bool passwordAutofill() const { return m_passwordAutofill; }
     bool windowAnimationsEnabled() const { return !m_probeMode && m_options.quitAfterMs <= 0; }
+    QVariantList snapAssistItems() const { return m_snapAssistItems; }
+    int snapAssistIndex() const { return m_snapAssistIndex; }
     bool linkDropHover() const { return m_linkDropHover; }
     bool saveDialogVisible() const { return m_saveDialogVisible; }
     QString saveDialogDir() const { return m_saveDialogDir; }
@@ -452,6 +456,12 @@ public:
     Q_INVOKABLE void completeClose();
     void handleSecondInstance(const QString &message);
     void activateWindow();
+    // ---- snap assist (Tender-family candidate panel) ----
+    Q_INVOKABLE void showSnapAssist(QObject *sourceWindow, const QString &direction);
+    Q_INVOKABLE void snapAssistMove(int delta);
+    Q_INVOKABLE void snapAssistSelect(int index);
+    Q_INVOKABLE void snapAssistCommit();
+    Q_INVOKABLE void snapAssistCancel();
     // ---- context menu ----
     Q_INVOKABLE void closeContextMenu();
     Q_INVOKABLE void inspectFromContextMenu();
@@ -545,6 +555,7 @@ signals:
     void closeConfirmChanged();
     void passwordsChanged();
     void windowCloseRequested();
+    void snapAssistChanged();
     void linkDropHoverChanged();
     void saveDialogChanged();
     void pathPicked(const QString &path, bool directory);
@@ -661,6 +672,11 @@ private:
                                int sessionActive = 0);
     void placeWindow(int x, int y, int w, int h);
     void saveWindowGeometry();
+    bool ensureSnapAssistWindow();
+    bool ensureWebView2Env();
+    void hideSnapAssist(bool restoreSource);
+    void updateSnapAssistThumbnails();
+    void unregisterSnapAssistThumbnails();
     bool hasProxyConfigured() const;
     // M3 routing / proxy / local static server helpers.
     QVariantList routingRulesList() const;
@@ -853,4 +869,16 @@ private:
     QString m_pendingRouteDir;
     bool m_pendingDownloadProbe = false;
     QString m_pendingDownloadOutDir;
+
+    // Snap assist candidate panel (base WindowShell contract).
+    QQuickWindow *m_snapAssistWindow = nullptr;
+    QVariantList m_snapAssistItems;
+    int m_snapAssistIndex = 0;
+    quintptr m_snapAssistSourceHwnd = 0;
+    QRect m_snapAssistOppositeRect;
+    QTimer *m_snapAssistTimer = nullptr;
+    QTimer *m_snapAssistFocusTimer = nullptr;
+    bool m_snapAssistHadFocus = false;
+    int m_snapAssistFocusRetries = 0;
+    QVector<quintptr> m_snapAssistThumbnails;
 };

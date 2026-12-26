@@ -1243,3 +1243,53 @@ Tender:
 - `WM_CLOSE`：仍然淡出（255→…→0，约 160ms），rc=0。
 - 标题栏 × + 进行中下载 + `browser.confirmCloseWithDownloads=true`：弹出关闭确认（630×240 物理，居中）；Esc 取消后主窗 alpha 255、进程存活；再次 × →「仍要关闭」→ 淡出（约 200ms alpha 到 0）→ 暂停下载后进程退出（约 1.4s）。
 - `dist/Breezer.exe` 已重新打包，SHA256 `9e1c592b0cae0c91be94a6650d26884fc3714842f17527a7b38863077af0ebb0`（与 `build/release/Release/Breezer.exe` 一致）。
+
+---
+
+## 26. 2026-12-26：鼠标拖边贴靠弹出 SnapAssist 候选框（沉淀到 WindowShell / WindowSnapDrag 基类）
+
+### 26.1 需求与实现
+
+- 用户口径：Tender 风格窗口在鼠标拖边贴靠时必须弹出「贴靠到另一侧」候选框，属于基类必须性质，不能在 BrowserWindow 单写。
+- `qml/WindowShell.qml`：新增 `requestSnapAssist(direction)`（左右方向调用 `host.showSnapAssist(shell, direction)`）；`snapWindow()` 左右贴靠后同步调用；顶部契约注释补充候选框说明。
+- `qml/WindowSnapDrag.qml`：`onReleased` 在 `left`/`right` 贴靠 `applySnapGeometry` 后调用 `targetWindow.requestSnapAssist(kind)`。
+- `qml/SnapAssistWindow.qml`（新增，CMake `QML_FILES`）：`objectName: snapAssistWindow`，`title: "贴靠候选 — Breezer"`，`Qt.Tool|FramelessWindowHint|WindowStaysOnTopHint|NoDropShadowWindowHint`，`visibility: Hidden` + `PopFade` 入场；头部 52、卡片 x=12 / y=index*114 / h=108、缩略图占位卡内 (12,6) 172×96（面板逻辑坐标 (24, 52+i*114+6) 与 DWM 目标一致）；Keys ↑↓/Enter/Space/Esc、点击卡片确认。
+- `ShellController`：`snapAssistItems` / `snapAssistIndex` 属性 + `showSnapAssist/move/select/commit/cancel`；每个窗口的 `QQmlApplicationEngine` 在首次贴靠时**懒加载** `SnapAssistWindow`（`ensureSnapAssistWindow()`），不在启动时创建隐藏面板；全局 `g_snapAssistHost` 保证同时只有一份面板；`shutdown` / 相关窗口关闭时 `hideSnapAssist(false)`。
+- 候选顺序：其它 Breezer 窗口（含最小化，提交前 `showNormal()` 再 `applySnapGeometry`）→ `EnumWindows` 外部窗口（排除自身 PID、源窗口、不可见/cloaked/tool/owned/无标题/过小/shell 类；最多 8 项）。
+- 外部窗口提交：`raiseWindowEx` → 60ms 后 `synthesizeWinArrow(true/false)`（`SendInput` SCANCODE + `dwExtraInfo=0x42524545`）让 Windows 持有原生贴靠/还原状态，失败重试 90ms 后回退 `SetWindowPos`（逻辑 × dpr）。
+- 面板定时：4s 超时、160ms 焦点重试（同 Tender）；`Esc` 恢复源窗口前台。
+
+### 26.2 验证（150% DPI，物理 2240×1400）
+
+- 单测 `BreezerTests -platform offscreen`：**51 passed, 0 failed**。
+- 真机（scratch `--config-dir`，两窗 + 外部 Tk 窗口）：
+  - 标题条左拖：源窗贴左 `(0,0,1140,1340)`，面板出现在右半屏 `(1382,450,1958,888)` 且为前台；Enter 后第二 Breezer 窗贴右 `(1100,0,2240,1340)`、面板隐藏、目标前台。
+  - 右拖：面板在左半屏 `(282,450,858,888)`；Esc 收面板且源窗保持右半屏并前台。
+  - 外部 Tk 窗口为候选：Enter 后经注入 Win+Arrow 原生贴右 `(1110,0,2252,1338)`。
+- 懒加载改动后复验（`snapcheck.py`）：初始窗 `(159,54,2079,1284)`；拖左 → 面板 `(1382,279,1958,1059)` 前台 → Enter 后目标贴右 `(1100,0,2240,1340)`、面板消失。
+
+---
+
+## 27. 2026-12-27：启动优化（隐藏期间构建 + 懒加载 SnapAssist / WebView2）
+
+### 27.1 实测诊断
+
+- `start()` 进入前（Qt 初始化/单实例探测）约 84–168ms；`start()` 内 settings/DB/路由/下载/会话加载合计仅 ~30–50ms；**主要耗时在首次 QML 加载（约 0.9–1.4s）与首帧前渲染（约 0.4–0.7s）**。
+- 拆分解剖（Breezer 模块内临时探针，已移除）：`Item` 13ms、`Item+Text` 4ms、隐藏空 `Window` 57ms、首个 `Window+Text`（`SnapAssistWindow`）~540–1100ms；随后 `BrowserWindow` 仅 +50ms。`QFontDatabase::families()` 3–10ms、`QFontMetrics` 6–57ms、`QRawFont` 0ms；最小 `qml.exe` 对照：`Window+Rectangle` ~1.1–1.3s、`Window+Text` ~2.0–2.5s，说明剩余下限是 Qt Quick 在本机首次 Text/窗口初始化（Qt 自身行为，不是 Breezer 业务代码或隐藏对话框创建）。
+- 原行为：QML 根 `visible: true`，窗口在 `loadFromModule` 期间就以 `(0,0,1920,1230)`、标题 `Breezer` 空窗口出现；约 1.5–1.7s 才设好几何/标题，约 2.1–2.3s 首帧真正可见（用户感知 3s+）。
+
+### 27.2 改动
+
+- `qml/WindowShell.qml` 基类默认 `visible: false`，`qml/BrowserWindow.qml` 移除 `visible: true`；`ShellController::start()` 在几何、标题、初始标签与 `extraTabs` 都设置完成后才 `m_window->show()`，并把 `playOpenAnimation` 的 `QTimer::singleShot(0)` 移到 show 之后。窗口出现即带最终标题与几何，不再闪 `(0,0)` 空窗。
+- `SnapAssistWindow` 懒加载：`start()` 不再加载第二个 QML 根；新增 `ensureSnapAssistWindow()` 在首次 `showSnapAssist()` 时加载并建立定时器与 `activeChanged` 连接。
+- WebView2 环境懒初始化：新增 `ensureWebView2Env()`；移除 `start()` 中的 `CreateCoreWebView2EnvironmentWithOptions` 调用；在 `ensureEngine()`、`runDiagnostics()`、`clearBrowsingData()`、打开 settings/diagnostics 内部页时按需创建。纯新标签页启动不再拉起 `msedgewebview2.exe`；`webView2Version` 在环境 ready 后补齐。
+- `m_window` 按 `objectName == "browserWindow"` 查找（不再假设 `rootObjects().constFirst()`）。
+- 期间临时探针 QML/日志已全部移除。
+
+### 27.3 验证
+
+- 单测：`BreezerTests -platform offscreen` → **51 passed, 0 failed**。
+- 懒加载 WebView2：本地 HTTP 页面 `--eval-file` 探针输出 `navigation.success=true`、`title=LazyEnvOK`、`text=ok`。
+- 懒加载 SnapAssist：见 §26.2 复验。
+- 桌面快捷方式启动（清空 standby 后采样窗口矩形与屏幕像素）：窗口出现时即带 `新标签页 — Breezer` 与保存的 `(284,132,1870,1163)`（此前先出现 `(0,0,1920,1230)` 空白 `Breezer`）；安静条件下窗口约 1.0–1.5s 出现、首帧约 1.7–2.2s 可见。注意本机 Tender 待机层会遮挡屏幕采样；测量前需先唤醒，且系统负载会让绝对毫秒有较大抖动（用 `PrintWindow` 可绕过遮挡取证）。
+- `dist/Breezer.exe` 已更新：SHA256 `ae364a873b0252a84db961c9bfdecf9b0a0834a72659c7ac1f12cc3e704b5912`（与 `build/release/Release/Breezer.exe` 一致）。
