@@ -4,7 +4,7 @@
 
 namespace tb {
 
-// Turns omnibox text into a navigable URL (or a tenderbrowser:// internal URL
+// Turns omnibox text into a navigable URL (or a breezer:// internal URL
 // or search URL). Accepts explicit schemes, localhost/IP/host-with-dot, file
 // paths, and otherwise falls back to the selected search engine. A leading '?'
 // forces a search.

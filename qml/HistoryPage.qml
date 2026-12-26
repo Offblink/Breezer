@@ -1,5 +1,5 @@
 import QtQuick
-import TenderBrowser
+import Breezer
 
 Item {
     id: page
@@ -71,6 +71,12 @@ Item {
     Rectangle {
         anchors.fill: parent
         color: Expressive.surface
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.AllButtons
+        onPressed: searchInput.focus = false
     }
 
     Item {

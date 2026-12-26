@@ -1,5 +1,5 @@
 import QtQuick
-import TenderBrowser
+import Breezer
 
 Item {
     id: page
@@ -197,7 +197,7 @@ Item {
                 SettingRow {
                     width: parent.width
                     label: "启动恢复会话"
-                    desc: "启动时恢复上次窗口与标签；异常退出同样恢复"
+                    desc: "仅异常退出（崩溃、强制结束、断电）后恢复上次窗口与标签；正常关闭不恢复"
                     ToggleSwitch {
                         checked: browser.restoreSession
                         onToggled: (value) => browser.setRestoreSession(value)
@@ -222,7 +222,7 @@ Item {
                 SettingRow {
                     width: parent.width
                     label: browser.defaultBrowser ? "当前是默认浏览器" : "当前不是默认浏览器"
-                    desc: "注册 http/https 能力后，在 Windows 设置中把 TenderBrowser 设为默认（不修改 HKLM）"
+                    desc: "注册 http/https 能力后，在 Windows 设置中把 Breezer 设为默认（不修改 HKLM）"
                     DialogButton {
                         text: "设为默认…"
                         onClicked: browser.openDefaultAppsSettings()
@@ -231,7 +231,7 @@ Item {
                 SettingRow {
                     width: parent.width
                     label: "接管 .html / .htm 文件"
-                    desc: "在「打开方式」中声明 TenderBrowser（默认关闭；不改变当前默认浏览器）"
+                    desc: "在「打开方式」中声明 Breezer（默认关闭；不改变当前默认浏览器）"
                     ToggleSwitch {
                         checked: browser.takeoverHtml
                         onToggled: (value) => browser.setTakeoverHtml(value)
@@ -241,7 +241,7 @@ Item {
                     width: parent.width
                     leftPadding: 4
                     bottomPadding: 8
-                    text: "点击「设为默认…」会打开系统设置页面：找到 TenderBrowser（Tender 浏览器）并设为默认。"
+                    text: "点击「设为默认…」会打开系统设置页面：找到 Breezer 并设为默认。"
                     color: Expressive.contentVariant
                     font.family: Expressive.fontFamily
                     font.pixelSize: 12
@@ -451,7 +451,7 @@ Item {
                 InfoRow {
                     width: parent.width
                     label: "版本"
-                    value: "TenderBrowser " + browser.appVersion
+                    value: "Breezer " + browser.appVersion
                 }
                 InfoRow {
                     width: parent.width

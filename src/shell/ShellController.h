@@ -406,6 +406,9 @@ public:
     Q_INVOKABLE QString localFilePath(const QString &url) const;
     // ---- geometry ----
     Q_INVOKABLE void updateContentGeometry(qreal x, qreal y, qreal w, qreal h);
+    Q_INVOKABLE void refreshWindowFrame();
+    Q_INVOKABLE QRect screenAvailableGeometry(int x, int y) const;
+    Q_INVOKABLE void dismissChrome() { emit chromeDismissRequested(); }
 
 signals:
     void urlChanged();
@@ -424,6 +427,7 @@ signals:
     void bookmarkDialogChanged();
     void contextMenuChanged();
     void focusOmniboxRequested();
+    void chromeDismissRequested();
     void findChanged();
     void focusFindRequested();
     void errorChanged();

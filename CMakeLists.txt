@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(TenderBrowser VERSION 0.2.0 LANGUAGES CXX RC)
+project(Breezer VERSION 0.2.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,26 +53,28 @@ set(APP_SOURCES
     src/shell/ShellController.cpp
 )
 
-qt_add_executable(TenderBrowser WIN32 src/main.cpp assets/tenderbrowser.rc ${APP_SOURCES})
-set_source_files_properties(assets/tenderbrowser.rc PROPERTIES
+qt_add_executable(Breezer WIN32 src/main.cpp assets/breezer.rc ${APP_SOURCES})
+set_source_files_properties(assets/breezer.rc PROPERTIES
     COMPILE_FLAGS "/I \"${CMAKE_CURRENT_SOURCE_DIR}/assets\"")
-set_target_properties(TenderBrowser PROPERTIES OUTPUT_NAME "TenderBrowser")
+set_target_properties(Breezer PROPERTIES OUTPUT_NAME "Breezer")
 
-qt_add_resources(TenderBrowser "tenderbrowser_icons"
+qt_add_resources(Breezer "breezer_icons"
     PREFIX "/icons"
     BASE "assets"
-    FILES assets/tenderbrowser.ico
+    FILES assets/breezer.ico
 )
 
 set_source_files_properties(qml/Expressive.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
-qt_add_qml_module(TenderBrowser
-    URI TenderBrowser
+qt_add_qml_module(Breezer
+    URI Breezer
     VERSION 1.0
     QML_FILES
         qml/Expressive.qml
         qml/FaviconBadge.qml
         qml/InternalNav.qml
+        qml/WindowShell.qml
+        qml/WindowSnapDrag.qml
         qml/BrowserWindow.qml
         qml/NewTabPage.qml
         qml/SettingsPage.qml
@@ -86,15 +88,15 @@ qt_add_qml_module(TenderBrowser
     SOURCES ${APP_SOURCES}
 )
 
-target_include_directories(TenderBrowser PRIVATE src "${WEBVIEW2_ROOT}/include")
-target_compile_definitions(TenderBrowser PRIVATE
+target_include_directories(Breezer PRIVATE src "${WEBVIEW2_ROOT}/include")
+target_compile_definitions(Breezer PRIVATE
     _WIN32_WINNT=0x0A00
     NOMINMAX
     WIN32_LEAN_AND_MEAN
     UNICODE
     _UNICODE
 )
-target_link_libraries(TenderBrowser PRIVATE
+target_link_libraries(Breezer PRIVATE
     Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Network Qt6::Sql
     "${WEBVIEW2_ROOT}/x64/WebView2LoaderStatic.lib"
     dwmapi shell32 ole32 oleaut32 uuid shlwapi user32 gdi32 advapi32
@@ -106,7 +108,7 @@ option(BUILD_TESTING "Build tests" ON)
 if(BUILD_TESTING)
     enable_testing()
     find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
-    qt_add_executable(TenderBrowserTests
+    qt_add_executable(BreezerTests
         tests/test_core.cpp
         src/core/CompatProbe.h src/core/CompatProbe.cpp
         src/core/ProbeParse.h src/core/ProbeParse.cpp
@@ -124,9 +126,9 @@ if(BUILD_TESTING)
         src/core/download/DownloadEngine.h src/core/download/DownloadEngine.cpp
         src/core/download/DownloadManager.h src/core/download/DownloadManager.cpp
     )
-    target_include_directories(TenderBrowserTests PRIVATE src)
-    target_compile_definitions(TenderBrowserTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
-    target_link_libraries(TenderBrowserTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Test
+    target_include_directories(BreezerTests PRIVATE src)
+    target_compile_definitions(BreezerTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
+    target_link_libraries(BreezerTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Test
                           shell32 advapi32)
-    add_test(NAME TenderBrowserTests COMMAND TenderBrowserTests)
+    add_test(NAME BreezerTests COMMAND BreezerTests)
 endif()

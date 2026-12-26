@@ -53,10 +53,10 @@ struct DefaultBrowserProbe {
 };
 
 /// Per-user default-browser registration (HKCU only; never HKLM, never
-/// overwrites the user's UserChoice). Registration creates the TenderBrowser
+/// overwrites the user's UserChoice). Registration creates the Breezer
 /// URL/HTML ProgIDs + Capabilities + RegisteredApplications entry; making
-/// TenderBrowser the default is done through the Windows Settings deep link
-/// (ms-settings:defaultapps?registeredAppUser=TenderBrowser).
+/// Breezer the default is done through the Windows Settings deep link
+/// (ms-settings:defaultapps?registeredAppUser=Breezer).
 class DefaultBrowser
 {
 public:
@@ -85,7 +85,7 @@ public:
     /// Current UserChoice ProgId for "http"/"https" (empty when absent).
     QString defaultProgIdFor(const QString &protocol) const;
 
-    /// Opens Windows Settings on the default-apps page for TenderBrowser.
+    /// Opens Windows Settings on the default-apps page for Breezer.
     static bool openDefaultAppsSettings();
     /// ShellExecute an ms-settings: URI (falls back if the parameterized form
     /// is rejected by the OS).
@@ -105,7 +105,7 @@ struct SecondInstanceMessage {
 };
 
 /// URL allowed in single-instance forwarding / default-browser handoff:
-/// http(s), tenderbrowser:// internal pages. No other schemes.
+/// http(s), breezer:// internal pages. No other schemes.
 bool isAllowedForwardUrl(const QString &url);
 QString formatSecondInstanceLine(SecondInstanceMessage::Kind kind, const QString &value);
 QList<SecondInstanceMessage> parseSecondInstanceMessages(const QString &text);

@@ -11,7 +11,7 @@ QtObject {
     property bool dark: true
     // M5: accent name from Settings (20 Metro colors; default cobalt keeps the
     // original M3 palette). `accent` is bound by BrowserWindow to browser.accentName.
-    // TenderBrowser accent extension (local divergence from Tender's Expressive.qml;
+    // Breezer accent extension (local divergence from Tender's Expressive.qml;
     // tools/sync-tender-ui.ps1 preserves this file when the marker is present).
     property string accent: "cobalt"
     readonly property var accentTable: ({

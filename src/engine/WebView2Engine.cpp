@@ -634,7 +634,8 @@ void WebView2Engine::Impl::wireEvents()
                     if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                         const QString url = takeCoString(uri);
                         const QString scheme = QUrl(url).scheme().toLower();
-                        if (scheme == QLatin1String("tenderbrowser")) {
+                        if (scheme == QLatin1String("breezer")
+                            || scheme == QLatin1String("tenderbrowser")) {
                             args->put_Cancel(TRUE);
                             emit self->q->internalNavigationRequested(url);
                             return S_OK;
@@ -871,6 +872,15 @@ void WebView2Engine::Impl::wireEvents()
                 }).Get(),
             nullptr);
     }
+
+    controller->add_GotFocus(
+        Callback<ICoreWebView2FocusChangedEventHandler>(
+            [self](ICoreWebView2Controller *, IUnknown *) -> HRESULT {
+                if (!self->closed && self->q)
+                    emit self->q->contentFocused();
+                return S_OK;
+            }).Get(),
+        nullptr);
 
     controller->add_AcceleratorKeyPressed(
         Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(

@@ -1,4 +1,4 @@
-# TenderBrowser HANDOFF（M0-a / M0-b / M1 / M2 / M3 / M4 / M5 / M6 完成）
+# Breezer HANDOFF（M0-a / M0-b / M1 / M2 / M3 / M4 / M5 / M6 完成）
 
 - 日期：2026-12-25
 - 状态：M0-a、M0-b 探针已跑通并留存结果；G1–G5 全部通过（限制项见下）；**M1（简化版）已落地并验证**（见 §6）；**M2 引擎功能已落地并验证**（见 §7）；**M3 路由与代理已落地并验证**（见 §8）；**M4 分段下载引擎已落地并验证**（见 §9）；**M5 数据与诊断已落地并验证**（见 §10）；**M6 默认浏览器与发布 + M5 余项已落地并验证**（见 §11）；全部里程碑完成。
@@ -40,14 +40,14 @@ CLI（M0 当前）：`--open-url`、`--compat-probe <json>`、`--probe <json>`�
 
 ```powershell
 cmake --preset windows-msvc-release
-cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8
+cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8
 ctest --preset windows-msvc-release --output-on-failure
 powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windeployqt → dist/
 ```
 
 - 注意：本机 git-bash 里给 exe 传 `PATH=C:/Qt/...` 常触发 STATUS_DLL_NOT_FOUND（0xC0000135）；用 PowerShell 设置 `$env:PATH` 后启动。
-- 已部署 `dist/TenderBrowser.exe`（`windexployqt` 全量 Qt 运行时）；WebView2Loader 用 `WebView2LoaderStatic.lib` 静态链接，dist 无需 WebView2Loader.dll。
-- 测试：`TenderBrowserTests.exe` 9 passed（解码、像素换算、MIME、路径逃逸、Range 解析）。
+- 已部署 `dist/Breezer.exe`（`windexployqt` 全量 Qt 运行时）；WebView2Loader 用 `WebView2LoaderStatic.lib` 静态链接，dist 无需 WebView2Loader.dll。
+- 测试：`BreezerTests.exe` 9 passed（解码、像素换算、MIME、路径逃逸、Range 解析）。
 - 单元测试运行同样需 Qt bin 在 PATH（或打包后 dist 内运行）。
 
 ## 4. 实测踩到的坑与结论（必须带回后续里程碑）
@@ -93,12 +93,12 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 - **多标签**：`ShellController` 持有 `QVector<Tab>`；每标签独立 `WebView2Engine`（共享 `WebView2Env` 环境/用户数据）。支持新建/关闭/切换、中键关闭、末标签关闭后自动新标签、最近关闭栈（`Ctrl+Shift+T`）、`Ctrl+Tab`/`Ctrl+Shift+Tab`/`Ctrl+1..9`。内部页标签（新标签/设置/下载）不创建 controller。
 - **标签条/工具栏**：44 / 52 高；标签 168×36、favicon 首字母色块（站点 favicon 抓取留后续）、加载中底条；omnibox 聚焦全选并显示完整 URL、失焦省略 scheme、Enter 导航、Esc 还原；星标按钮（已收藏填充）。
-- **omnibox 解析**（`src/core/Omnibox.*`）：显式 scheme / 本地路径 / localhost / IP / host-with-dot → URL；空格/中文/`?` → 搜索（bing/baidu/google/duckduckgo，默认 bing）；`tenderbrowser://newtab|settings|downloads` → 内部页。
+- **omnibox 解析**（`src/core/Omnibox.*`）：显式 scheme / 本地路径 / localhost / IP / host-with-dot → URL；空格/中文/`?` → 搜索（bing/baidu/google/duckduckgo，默认 bing）；`breezer://newtab|settings|downloads` → 内部页。
 - **收藏夹（书签，带文件夹）**：SQLite `browser.db` 新增 `bookmark_folders` 与 `bookmarks.folder_id`（`BrowserStore`）；书签栏显示文件夹 + 根书签（`folder_id=0`）；点文件夹弹独立 `Qt.Popup` 窗口列出其中书签；星标/`Ctrl+D` 打开收藏编辑对话框（独立窗口）：标题、URL、保存到书签栏/文件夹、新建文件夹、移除；无收藏或设置关闭时书签栏不占高度。
 - **主菜单**（独立 popup 窗口）：缩放 `− 100% +`、全屏切换（F11）、下载（Ctrl+J → 下载页）、设置。缩放按站点持久化（`zoom` 表），步进 25–500%，主窗口与页面同步生效。
 - **右键菜单**（`ContextMenuRequested` + 独立 popup 窗口）：勾选 检查（F12）→ `OpenDevToolsWindow()`；`browser.devTools=false` 时置灰。注意：WebView2 只在 `AreDefaultContextMenusEnabled=true` 时抛 `ContextMenuRequested`（M0 曾设为 false），现在保持 true 并由 handler `put_Handled(TRUE)` 全部接管。
 - **下载**：每标签 engine 设置下载目录（默认 `%USERPROFILE%\Downloads`，`config.ini` 的 `browser.downloadDir` 可覆盖）→ `DownloadStarting`：可重放 http(s) GET 走 `SimpleDownload`（带 Cookie、`.part` 原子改名），blob/data 走原生回退（`.part` + 完成后改名）；`ShellController` 收集 `download-starting/progress/done/failed` 事件渲染下载页（进行中进度条、完成/失败、打开所在文件夹、清除已完成）。M0 `--download-test`/`--download-probe` 继续可用（事件字段保留）。
-- **设置页**（`tenderbrowser://settings`，QML）：主题（跟随系统/浅色/深色，实时生效）、显示书签栏、减少动效、允许开发者工具、下载目录（打开）、关于（版本/WebView2/配置目录）。QSettings INI 键为 `[General]` 下 `theme.mode`、`motion.reduced`、`browser.bookmarksBar`、`browser.devTools`、`browser.downloadDir`（点号是键名的一部分，不要写成 `[browser]` 段）。
+- **设置页**（`breezer://settings`，QML）：主题（跟随系统/浅色/深色，实时生效）、显示书签栏、减少动效、允许开发者工具、下载目录（打开）、关于（版本/WebView2/配置目录）。QSettings INI 键为 `[General]` 下 `theme.mode`、`motion.reduced`、`browser.bookmarksBar`、`browser.devTools`、`browser.downloadDir`（点号是键名的一部分，不要写成 `[browser]` 段）。
 - **新标签页**（QML）：Tender 标题 + 搜索框（Enter 导航）+ 设置/下载快捷入口。
 - **全屏**：F11 切全屏（隐藏 chrome，内容填满，Esc 退出）；HTML5 `ContainsFullScreenElementChanged` 也接同一开关。
 - **快捷键**：QML `Shortcut`（chrome 焦点）+ WebView2 `AcceleratorKeyPressed`（页面焦点）双通道，都进 `ShellController::processShortcut`：Ctrl+T/W/Shift+T/Tab/1..9、Ctrl+L/Alt+D、F5/Ctrl+R/Ctrl+Shift+R、Alt+←/→、Ctrl+=/-/0、Ctrl+D、Ctrl+J、F11、F12/Ctrl+Shift+I、Esc（菜单→对话框→全屏→停止）。
@@ -120,8 +120,8 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 ### 6.4 验证（2026-12-24）
 
-- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8` 通过；`tools/package.ps1` 部署 `dist/`。
-- 单测：`TenderBrowserTests.exe`（Qt bin 进 PATH）12 passed（含新增 Omnibox 解析 2 项、BrowserStore 书签/文件夹/zoom 1 项）。
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8` 通过；`tools/package.ps1` 部署 `dist/`。
+- 单测：`BreezerTests.exe`（Qt bin 进 PATH）12 passed（含新增 Omnibox 解析 2 项、BrowserStore 书签/文件夹/zoom 1 项）。
 - 探针回归：`--route-probe` 200 `/index.html` + 404 favicon；`--download-test` 事件 `download-starting → custom-start → download-progress → done`，文件 2,097,152 B，无 `.part` 残留。
 - 真机（150% DPI，隔离 `--config-dir` + 本地 `python -m http.server`）：
   - 网页 + 书签栏（6 文件夹 + 根书签）截图 `m1-01-web.png`；空配置无书签时书签栏隐藏 `m1-05-fresh-nobar.png`。
@@ -130,7 +130,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
   - 右键菜单 `m1-09-context-menu.png`：点 检查 → 打开 `DevTools - 127.0.0.1:8765/index.html` 窗口，Alt+F4 关闭。
   - 收藏对话框 `m1-10-bookmark-dialog.png`：把测试页从书签栏移入「学习」文件夹并保存 → 书签栏根书签消失、学习文件夹保留；点「学习」弹文件夹弹层 → 点书签导航成功，标签/窗口标题回到正确文档标题（顺带修掉"重导航同标题时标题停在主机名"的 bug：`NavigationCompleted` 时重读 `DocumentTitle`）。
   - 下载：点页内 `sample.bin` 链接 → `downloads/sample.bin` 2 MiB，sha256 与源一致，无 `.part`；下载页显示 `已完成 · 2.0 MB`（`m1-07-downloads-done.png`）。
-  - 多标签：`+` 新建新标签页 → 搜索框输入 `127.0.0.1:8765/index.html` 回车导航 → 两标签切换；`Ctrl+L`（页面焦点）聚焦 omnibox 全选 → 输入 `tenderbrowser://downloads` 回车；`Ctrl+W` 关当前标签回落另一标签。
+  - 多标签：`+` 新建新标签页 → 搜索框输入 `127.0.0.1:8765/index.html` 回车导航 → 两标签切换；`Ctrl+L`（页面焦点）聚焦 omnibox 全选 → 输入 `breezer://downloads` 回车；`Ctrl+W` 关当前标签回落另一标签。
   - `F11` 全屏 2240×1400（隐藏 chrome），`Esc` 还原 1920×1230。
 
 ### 6.5 已知限制（本次简化范围外，留给后续）
@@ -151,7 +151,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - **标签**：拖拽重排（拖到目标标签位置松手 → `moveTab`，拖拽中 0.6 透明 + 目标高亮）、拖出标签条下沿 >40px 或窗外 → `detachTab` 新建窗口、滚轮在标签条循环切换；后台标签懒加载（恢复/后台创建不建 controller，切到才建）；隐藏超过 5 分钟（`--suspend-delay` 可覆盖）且未播放音频/无下载 → `ICoreWebView2_3::TrySuspend`（`--tabs-probe` 可读 `suspended`）；切回自动 `Resume`；`--tabs-probe <file> [--tabs-probe-delay ms]` 输出每标签状态。
 - **会话恢复与窗口几何**：`session.json`（config 目录）记录所有窗口 `geometry/maximized/active/tabs`；运行中 800ms 防抖保存（`clean=false`），最后窗口关闭时写 `clean=true`；启动且 `browser.restoreSession=true` 时恢复窗口与标签（后台标签懒加载）；正常/异常退出都恢复；窗口大小位置同时写 `window.geometry` / `window.maximized`。设置页新增「启动恢复会话」开关。
 - **页内查找**：布局内 `findBar`（44，推低内容区），`ICoreWebView2_28::get_Find` + `ICoreWebView2Environment15::CreateFindOptions`（高亮全部、屏蔽默认对话框）；150ms 防抖、`n/总数`、Enter/Shift+Enter、F3、Aa 区分大小写、Esc 关闭还焦点；无结果显示 error 色；切标签自动关查找条。
-- **错误页**：导航失败进入 `tenderbrowser://error` 的 QML 错误页（隐藏内容 HWND），标题/说明/URL/错误码 + 重试 / 返回 / 用 Edge 打开；代理配置时附加代理提示；`ProcessFailed` → 页面进程崩溃错误页（可重载）；`NavigationCompleted` 状态 0 的取消/初始导航延迟 650ms 确认，避免覆盖真实错误状态。
+- **错误页**：导航失败进入 `breezer://error` 的 QML 错误页（隐藏内容 HWND），标题/说明/URL/错误码 + 重试 / 返回 / 用 Edge 打开；代理配置时附加代理提示；`ProcessFailed` → 页面进程崩溃错误页（可重载）；`NavigationCompleted` 状态 0 的取消/初始导航延迟 650ms 确认，避免覆盖真实错误状态。
 - **查看源代码**：`Ctrl+U` / 菜单 / 右键 → CDP `Page.getFrameTree` + `Page.getResourceContent`（`ExecuteScript outerHTML` 兜底）→ `view-source` QML 页（等宽、行号、2MB 截断、复制全部）。
 - **打印 / PDF**：`Ctrl+P`/菜单/右键 → `ICoreWebView2_16::ShowPrintUI(SYSTEM)`（系统打印对话框）；PDF 由 WebView2 内置查看器渲染（本地 `doc.pdf` 实测渲染并显示「Tender PDF Test」）。
 - **右键菜单（完整版）**：链接（新标签/新窗口打开、复制地址、复制链接文字）、图片（新标签打开、图片另存为、复制图片地址）、选区/编辑（剪切/复制/粘贴/全选）、页面（后退/前进/刷新/打印/查看源代码/检查/用 Edge 打开此页）；按 `ContextMenuTarget` 的 `IsEditable/HasSelection/HasLinkUri/LinkUri/LinkText/SourceUri/PageUri/Kind` 与 `CanGoBack/Forward` 条件显示；编辑命令走 `execCommand`，粘贴走 CDP `Input.insertText`。
@@ -176,10 +176,10 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 改动: tests/test_core.cpp               15 tests（+ scheme/错误/权限/权限存储）
 ```
 
-### 7.3 验证（2026-12-24，`dist/TenderBrowser.exe` 部署后复验）
+### 7.3 验证（2026-12-24，`dist/Breezer.exe` 部署后复验）
 
-- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8` 通过；`tools/package.ps1` 部署 `dist/`（17:37 产物）。
-- 单测：`TenderBrowserTests.exe -platform offscreen` → **15 passed**（含 `NavigationRules` 3 组新用例、`permissions` 表读写）。
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8` 通过；`tools/package.ps1` 部署 `dist/`（17:37 产物）。
+- 单测：`BreezerTests.exe -platform offscreen` → **15 passed**（含 `NavigationRules` 3 组新用例、`permissions` 表读写）。
 - M0 探针回归：`--compat-probe` msAvc/msAac/msAvcHigh=true；`--route-probe --route-host route.test` 日志 `index.html 200 / pixel.svg 200 / favicon 404`（`m2-compat.json`、`m2-route.json`）。
 - **查找条**：真机 `Ctrl+F` → 输入 `alpha` → 显示 `2/4`、页面 4 处高亮（`m2-01-findbar.png`）。
 - **权限**：`request geolocation` → 权限框（`m2-02-permission.png`）→ 始终允许 → 页面 `geo ok 39.07…,117.11…`；`browser.db` 落 `('http://127.0.0.1:8766', 3, 1)`。
@@ -242,13 +242,13 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - **本地静态服务**（`src/core/route/LocalStaticServer.*`）：`127.0.0.1:0` 随机端口 + 32 hex 一次性 token 路径前缀 `/t/<token>/<id>/`；`--open`/Ctrl+O/`file://` 按需启动；只读 GET/HEAD、Range、index.html、不列目录、拒 token 不符/越界/符号链接（403）。
 - **代理**（`src/core/route/ProxyConfig.*`）：`proxy.mode=system|direct|custom`、host/port/bypass；`browserArguments()` 生成 `--no-proxy-server` 或 `--proxy-server=http://host:port` + `--proxy-bypass-list`（localhost/127.0.0.1 恒在列表）；`proxyForUrl()` 给下载引擎（system 走 `systemProxyForQuery`）；保存后提示重启生效；错误页代理不可达时给「改代理设置 / 切直连」。
 - **引擎接入**（`WebView2Engine`）：仅在 `routing.enabled && 有启用规则` 时懒挂 `AddWebResourceRequestedFilter(L"*", ALL)` + handler（无规则零开销）；命中后 `GetDeferral()` → 线程池 `RouteHandler::handle` + 调 `CreateWebResourceResponse` 回 GUI 线程 `Complete()`；`< 512MB` 整读 body，大文件流式 `IStream`（`filePath/fileLength`）；`routeHit` 环形日志 200 条（去查询串）→ 路由页展示最近 100。
-- **设置页**（`qml/RoutingPage.qml` + Settings「路由与代理」入口）：规则列表（开关/徽标/编辑/删除/上移下移/新建）、新建/编辑对话框（匹配类型/模式/作用域/动作/目标/fallback/占位符提示/路径选择）、测试条（URL → 命中规则与动作，不发请求）、命中日志 + 清空、代理区（跟随系统/直连/自定义 + host/port/bypass + 校验 + 保存重启提示）。主窗口「编辑规则」链接经 `internalNavigationRequested` 回到 `tenderbrowser://routing`。
+- **设置页**（`qml/RoutingPage.qml` + Settings「路由与代理」入口）：规则列表（开关/徽标/编辑/删除/上移下移/新建）、新建/编辑对话框（匹配类型/模式/作用域/动作/目标/fallback/占位符提示/路径选择）、测试条（URL → 命中规则与动作，不发请求）、命中日志 + 清空、代理区（跟随系统/直连/自定义 + host/port/bypass + 校验 + 保存重启提示）。主窗口「编辑规则」链接经 `internalNavigationRequested` 回到 `breezer://routing`。
 - **热重载**：`QFileSystemWatcher` 监视 config 目录与 `routing.json`（原子替换后自动重挂），150ms 防抖；仅当内容变化才替换规则并同步所有窗口引擎；解析失败保留当前规则并提示。
 - **CLI**：`--route-test <url> [--route-test-out <json>]` 输出 `matched/routingEnabled/ruleId/match/scope/action/target/fallback` 并退出。
 
-### 8.2 验证（2026-12-25，`TenderBrowser.exe` 构建后实测）
+### 8.2 验证（2026-12-25，`Breezer.exe` 构建后实测）
 
-- 构建通过；单测 `TenderBrowserTests.exe -platform offscreen` → **20 passed, 0 failed**（M3 新增：RouteRules 匹配/校验、RouteHandler block/localPage/localSite Range/HEAD/403、ProxyConfig 参数/校验/持久化、LocalStaticServer GET/206/403/404）。
+- 构建通过；单测 `BreezerTests.exe -platform offscreen` → **20 passed, 0 failed**（M3 新增：RouteRules 匹配/校验、RouteHandler block/localPage/localSite Range/HEAD/403、ProxyConfig 参数/校验/持久化、LocalStaticServer GET/206/403/404）。
 - `--route-test`：`docs/shots/m3-route-test.json`（`http://site.test/index.html` → `r-site localSite`）；block 命中 `r-block`；`a.old.test` 命中 `r-redir` 且 target 展开；空配置 `docs/shots/m3-route-test-norules.json` → `matched:false`（无规则零影响）。
 - 本地站点真机（`r-site` localSite → `site.test` 保留原 origin）：`docs/shots/m3-local-site.json` —— ES module `app.mjs` 执行（`mjs:true`、`text/javascript; charset=utf-8`）、`mod.wasm` fetch 200 + `WebAssembly.instantiate` 成功（`application/wasm`）、`clip.mp4` HEAD 200 `video/mp4` 300000、`Range: bytes=0-99` → 206 `bytes 0-99/300000`、长度 100、全量 GET 200/300000。
 - 热重载：运行中把 `r-hot`（keyword `hotblock`, subresource, block）写入 `routing.json`，页面随后 `fetch('/hotblock.txt')` → 403（`docs/shots/m3-hot-reload.json`）。
@@ -277,10 +277,10 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - **UI**：`DownloadsPage.qml` 状态文案扩展（进行中：已收/总量/速度/流数、排队中、已暂停·已保存 X（可续传）、已取消、失败原因）；进度条 paused 用 `outline`；按钮 暂停/继续/重试/取消/打开所在文件夹；`SettingsPage.qml` 下载区新增 分段下载引擎 Toggle、单任务流数上限 −/＋、并发下载任务 −/＋。
 - **CLI**：`--download-probe <url> --download-out <dir> --download-probe-json <file> [--sha256 HEX] [--streams N] [--no-proxy|--proxy URL]` 改走 `SegmentedDownload`：报告含 `probe/stats/sha256/expectedSha256/events/path/exitCode`；退出码 `0 成功 / 1 失败 / 2 校验不符 / 130 停止`、超 300s 记 `timedOut`。`--download-test` 汇总全局下载事件（segmented + native）。
 
-### 9.2 验证（2026-12-25，`dist/TenderBrowser.exe` 最终构建复验）
+### 9.2 验证（2026-12-25，`dist/Breezer.exe` 最终构建复验）
 
-- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8`；`dist/` 已更新（`windexployqt` 资产未变）。
-- 单测：`TenderBrowserTests.exe -platform offscreen` → **36 passed, 0 failed**（新增 16 个：`downloadWindowsAndPieces`、`downloadNames`、`downloadProbeHosts`、`spansAndLandingCommit`、`landingRecordsAndLocks`、`downloadDroppedPieceResumesFromFrontier`、`downloadServerIgnoresRangeUsedAsSingleStream`、`downloadPauseResumeAndCancel`、`downloadDeadProcessResume`、`downloadStallRetiresAndHealthyGrows`、`downloadPauseBeforeStart`、`downloadRefusedRangeReprobe`、`downloadShaMismatchExitCode2`、`downloadProxyErrorNoDirect`、`downloadManagerQueueAndStates`、`storeDownloadRecords`；Fake HTTP 服务器移植自 Flower `fake_server.py`，覆盖 206/忽略 Range 200/半截断/416/慢滴流/请求记录）。
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8`；`dist/` 已更新（`windexployqt` 资产未变）。
+- 单测：`BreezerTests.exe -platform offscreen` → **36 passed, 0 failed**（新增 16 个：`downloadWindowsAndPieces`、`downloadNames`、`downloadProbeHosts`、`spansAndLandingCommit`、`landingRecordsAndLocks`、`downloadDroppedPieceResumesFromFrontier`、`downloadServerIgnoresRangeUsedAsSingleStream`、`downloadPauseResumeAndCancel`、`downloadDeadProcessResume`、`downloadStallRetiresAndHealthyGrows`、`downloadPauseBeforeStart`、`downloadRefusedRangeReprobe`、`downloadShaMismatchExitCode2`、`downloadProxyErrorNoDirect`、`downloadManagerQueueAndStates`、`storeDownloadRecords`；Fake HTTP 服务器移植自 Flower `fake_server.py`，覆盖 206/忽略 Range 200/半截断/416/慢滴流/请求记录）。
 - **120MB 多流**：`docs/shots/m4-download-probe.json` —— `http://127.0.0.1:8791/big.bin`（125,829,120 B），`--streams 4 --sha256 55dbdf26…99dc` → exit 0，`sha256` 一致，`stats={peakStreams:2, additions:2, stalls:0}`，无 `.part*` 残留。
 - **sha256 不符**：`docs/shots/m4-download-sha-mismatch.json` → exit 2，`error=sha256 mismatch`，文件保留在真名 `big.bin`，事件尾 `failed`（含 expected/actual）。
 - **杀进程续传**：先 `timeout 3.5s` 杀 `--slow/big.bin` 运行（留下 `big.bin.<tag>.part` 31,588,352 B + `.part.json` spans `[[0,15594812],[15728640,31326208]]` + `.part.lock`）→ 同 URL 重跑 → `docs/shots/m4-download-resume.json`：`resumed.done=31981568`、exit 0、sha 一致、耗时 17.6s，完成后仅剩 `big.bin`（无 `.part/.part.json/.part.lock`）。
@@ -288,7 +288,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - **小文件单流**：`docs/shots/m4-download-small.json`（1 MiB）→ exit 0，`peakStreams:1, additions:0`，不带 sidecar。
 - **GUI 拦截（分段）**：`--download-test http://127.0.0.1:8791/dl.html`（页面 link `download` 指向 120MB，`--eval-file` 程序化点击）→ `docs/shots/m4-download-test.json`：`download-starting engine=segmented probeStatus=200 ranges=true size=125829120` → 27 条 progress → `done via=segmented sha256=55dbdf26…99dc`（与源一致）；`files` 125,829,120 B，`leftoverParts=[]`。
 - **原生回退**：404 链接 `docs/shots/m4-download-native-fallback.json`（`engine=native probeStatus=404` → `failed via=native interruptReason=19`，无文件）；blob `docs/shots/m4-download-native-blob.json`（`engine=native` → `blob.txt` 10 B，sha `e997afd1…`，无 `.part`）。
-- **下载历史跨重启**：GUI 拦截后 `browser.db downloads` 行保存；重新启动打开 `tenderbrowser://downloads` 显示 `big.bin 已完成 · 120.0 MB`（`docs/shots/m4-02-downloads.png`）。
+- **下载历史跨重启**：GUI 拦截后 `browser.db downloads` 行保存；重新启动打开 `breezer://downloads` 显示 `big.bin 已完成 · 120.0 MB`（`docs/shots/m4-02-downloads.png`）。
 - **UI**：`docs/shots/m4-01-settings.png`（设置页上部）、`docs/shots/m4-01-settings-download.png`（下载区：分段下载引擎开关、单任务流数上限 4 ±、并发下载任务 3 ±）、`docs/shots/m4-02-downloads.png`（下载页历史行 + 打开所在文件夹）。
 
 ### 9.3 已知限制
@@ -313,12 +313,12 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 ### 10.1 已实现
 
-- **历史**：`history(url PK, title, visit_count, first_visit, last_visit)` 表 + 索引（`BrowserStore::addHistoryVisit/history/removeHistory/clearHistory/historyCount/trimHistory`）。`NavigationCompleted` 成功且非内部页（http/https/file）时 upsert（空标题不覆盖旧标题，`visit_count+1`），按 `history.maxItems`（默认 5000）裁剪。`tenderbrowser://history` QML 页（`HistoryPage.qml`）：搜索框过滤、按天分组（今天/昨天/YYYY-MM-DD）、行（favicon/标题/主机+访问次数/时间/悬停删除）、点击当前标签打开、中键新标签、清空历史二次确认 overlay。
-- **书签管理页**：`tenderbrowser://bookmarks`（`BookmarksPage.qml`）：全部书签（含文件夹名 chip）、搜索、悬停编辑/删除、点击打开/中键新标签、右上「添加书签」；编辑/新建复用 `bookmarkDialog`（新增 `openBookmarkEditor(id)`/`newBookmark()`，编辑时标题/URL/文件夹预填；`Ctrl+D` 仍按当前页打开）。收藏栏/文件夹逻辑不变。
+- **历史**：`history(url PK, title, visit_count, first_visit, last_visit)` 表 + 索引（`BrowserStore::addHistoryVisit/history/removeHistory/clearHistory/historyCount/trimHistory`）。`NavigationCompleted` 成功且非内部页（http/https/file）时 upsert（空标题不覆盖旧标题，`visit_count+1`），按 `history.maxItems`（默认 5000）裁剪。`breezer://history` QML 页（`HistoryPage.qml`）：搜索框过滤、按天分组（今天/昨天/YYYY-MM-DD）、行（favicon/标题/主机+访问次数/时间/悬停删除）、点击当前标签打开、中键新标签、清空历史二次确认 overlay。
+- **书签管理页**：`breezer://bookmarks`（`BookmarksPage.qml`）：全部书签（含文件夹名 chip）、搜索、悬停编辑/删除、点击打开/中键新标签、右上「添加书签」；编辑/新建复用 `bookmarkDialog`（新增 `openBookmarkEditor(id)`/`newBookmark()`，编辑时标题/URL/文件夹预填；`Ctrl+D` 仍按当前页打开）。收藏栏/文件夹逻辑不变。
 - **omnibox 本地建议**：`ShellController::omniboxSuggestions(text)` + `Omnibox::historyFrecency/omniboxTextMatches`（visit_count × 最近衰减：<1d 1.0 / <7d 0.7 / <30d 0.4 / 更早 0.15）；有输入：首行搜索/访问 + 标签页≤3 + 书签≤2 + 历史≤5（frecency 排序，按 URL 去重）；空输入：最近关闭≤3 + 历史前 6。**独立非聚焦 tool 窗口** `omniboxPopup`（`Qt.Tool | FramelessWindowHint | WindowDoesNotAcceptFocus | WindowStaysOnTopHint`，`omnibox.mapToGlobal` 定位，宽 max(omnibox,420)≤640、高≤420）；键盘 ↑↓ 循环、Enter 当前、Alt+Enter 新标签、Tab 补全并保持焦点、Esc 关闭并还焦点；点击行同 Enter；150ms 防抖。
 - **favicon 抓取**：`WebView2Engine` 挂 `ICoreWebView2_15::add_FaviconChanged` + `GetFavicon(PNG)`，`IStream` 读成 `data:image/png;base64,…` 经 `BrowserEngine::faviconChanged` 发出；`ShellController` 写到 `Tab.favicon` 并按 host 缓存（历史/书签/常用站点行共享），`FaviconBadge.qml` 有图显示图、无图回退首字母色块（标签条 16、历史/书签 20、常用站点 32）。
 - **清浏览数据**：设置页「数据」→「清除浏览数据…」overlay 对话框（历史记录 / 缓存 / Cookie 与站点数据 / 下载记录，可勾选）→ `clearBrowsingData(...)`：历史清 `history` 表；下载记录只清已完成/失败/取消（不删文件）；WebView2 经 `WebView2Env::clearBrowsingData(flags)` 调 `ICoreWebView2Profile2::ClearBrowsingData`（profile 由首个 controller 捕获并保留到 env 状态）：history→`BROWSING_HISTORY`、cache→`DISK_CACHE|CACHE_STORAGE`、cookies→`COOKIES|ALL_DOM_STORAGE`；完成后状态条提示。
-- **诊断页**：`tenderbrowser://diagnostics`（`DiagnosticsPage.qml`）：版本/WebView2/Qt/配置目录/UA 信息卡 + 编解码/MSE/Web API 两列 ✓/✗ 清单 + 缺 H.264/AAC 红条 + 运行自检/复制报告；`runDiagnostics()` 用当前引擎，若无则懒建隐藏 `m_diagEngine`，执行 `compatProbeScript()` 并把结果存 `m_diagResult`；`copyDiagnosticsReport()` 拼文本到剪贴板。
+- **诊断页**：`breezer://diagnostics`（`DiagnosticsPage.qml`）：版本/WebView2/Qt/配置目录/UA 信息卡 + 编解码/MSE/Web API 两列 ✓/✗ 清单 + 缺 H.264/AAC 红条 + 运行自检/复制报告；`runDiagnostics()` 用当前引擎，若无则懒建隐藏 `m_diagEngine`，执行 `compatProbeScript()` 并把结果存 `m_diagResult`；`copyDiagnosticsReport()` 拼文本到剪贴板。
 - **强调色 / 搜索引擎**：`config.ini` `accent`（20 色，默认 cobalt）+ `browser.searchEngine`（bing/baidu/google/duckduckgo）；设置页外观加 20 色圆点（选中外圈、实时生效）、浏览器加搜索引擎分段按钮。`qml/Expressive.qml` 在原 Tender 复制基础上追加 `accent/accentTable/accentColor/onAccentColor/customAccent` 并让 `primary/contentPrimary/primaryContainer/contentPrimaryContainer` 随 accent 派生（cobalt 保持原 M3 色值）；`BrowserWindow` 以 Binding 写入 `Expressive.accent`。**注意：`Expressive.qml` 自此有意偏离 Tender 原文件**，`qml/tender-ui.sha256` 已更新为本文件哈希；重跑 `sync-tender-ui.ps1` 会覆盖掉 accent 段，届时需重新应用本段或把同步脚本改为排除该文件。
 - **站点权限管理**：设置页「站点权限」列出 `permissions` 表（origin · 权限名、当前允许/阻止），允许/阻止/移除（写 1/2/0）；`permissions` 表补 `updated_at`（旧库 `PRAGMA table_info` + `ALTER TABLE` 迁移）。
 - **下载**：下载页每行新增「打开」（已完成，`openDownloadFile`）、已完成/失败/取消行「移除记录」（`removeDownloadRecord` 只删列表行与 downloads 记录，不删磁盘文件）；下载完成/失败触发右下角 `toastWindow`（独立 `Qt.Tool` 非聚焦窗口，420×64，标题+副标题+「打开所在文件夹」/「查看」+关闭；4s 自动消失，点击主体进下载页）。
@@ -343,10 +343,10 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 改动: CMakeLists.txt / tests/test_core.cpp (39 tests)
 ```
 
-### 10.3 验证（2026-12-25，`dist/TenderBrowser.exe` 最终构建复验）
+### 10.3 验证（2026-12-25，`dist/Breezer.exe` 最终构建复验）
 
-- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8`；部署 `dist/TenderBrowser.exe`。
-- 单测：`TenderBrowserTests.exe -platform offscreen` → **39 passed, 0 failed**（新增 `storesHistoryVisits`、`storesPermissionListAndDownloadRemoval`、`omniboxSuggestionHelpers`，并扩展内部页映射断言；覆盖空标题不覆盖旧标题、trim、按 host/权限删除、frecency 单调性）。
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8`；部署 `dist/Breezer.exe`。
+- 单测：`BreezerTests.exe -platform offscreen` → **39 passed, 0 failed**（新增 `storesHistoryVisits`、`storesPermissionListAndDownloadRemoval`、`omniboxSuggestionHelpers`，并扩展内部页映射断言；覆盖空标题不覆盖旧标题、trim、按 host/权限删除、frecency 单调性）。
 - **历史落库**（隔离配置 `cfg2` + 本地 8801 站点，4 次启动访问 index/page2/index/page3）：`history` 三行，`index.html` `visit_count=2` 且 `first_visit < last_visit`，标题为页面 `<title>`（M5 Alpha/Gamma/Beta）。
 - **截图**（`docs/shots/m5-*.png`）：`m5-01-history.png`（按天分组、访问 2 次、搜索框、清空按钮、内部页 chips）、`m5-02-bookmarks.png`（3 书签 + 文件夹 chip + 编辑/删除）、`m5-03-diagnostics.png`（版本/Qt 6.8.3/WebView2 159.0.4402.78/UA + 编解码/MSE 全 ✓）、`m5-04-settings.png`（20 色强调色 + 搜索引擎）、`m5-05-newtab.png`（常用站点）、`m5-12-toast.png`（`download (5).bin 下载完成` + 打开所在文件夹，420×64 logical）。
 - **favicon**：带 `<link rel="icon" href="/fav.png">` 的页面加载后，标签条显示真实 16×16 图标（`m5-06-favicon-tab.png`），不再是首字母色块。
@@ -362,7 +362,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 2. **favicon 只对有合法图标的站点出现**：`FaviconChanged` 仅在 Chromium 成功解码图标后触发；测试用的手写 base64 PNG 是坏文件（PIL `broken data stream`），浏览器能 GET 但图标为空，表现为“事件不走”——先 `Image.open(...).load()` 验证素材。
 3. **history 的 `title` 是 NOT NULL**：`addHistoryVisit` 传空 `QString()` 绑成 NULL，`excluded.title` 在 `CASE` 里判空不报错但 `INSERT` 会因该行 NOT NULL 失败（整个 upsert 静默不执行、visit_count 不增）；绑定前转成非 null 空串。
 4. **旧库 `permissions` 无 `updated_at`**：`CREATE TABLE IF NOT EXISTS` 不会补列；在 `open()` 里查 `PRAGMA table_info`，缺列时 `ALTER TABLE ADD COLUMN`。
-5. **`onDownloadEvent` 的 done 分支要等事件到达再弹 toast**：实测分段 1 MiB 下载约在点击后 ~0.5–1s 完成；用短固定等待截不到 toast，需轮询窗口列表找 360/420×64 的独立 `TenderBrowser` tool 窗再截图。
+5. **`onDownloadEvent` 的 done 分支要等事件到达再弹 toast**：实测分段 1 MiB 下载约在点击后 ~0.5–1s 完成；用短固定等待截不到 toast，需轮询窗口列表找 360/420×64 的独立 `Breezer` tool 窗再截图。
 6. **真机点击/滚动的测试驱动**：`computer` 工具对含 Chromium 子窗口的顶层窗会在背景路由拒绝 click/drag/wheel/chord（提示 renderer 只吃系统输入队列），且 `takeover` 被 Windows 拒绝；用自写 PowerShell P/Invoke（`AttachThreadInput` 前后台线程 → `SetForegroundWindow` + `SetWindowPos(HWND_TOPMOST)` → **先 `SetProcessDPIAware()`** → `SetCursorPos`/`mouse_event`/`keybd_event`）才能命中网页与 QML。非 DPI-aware 进程的 `SetCursorPos(318,466)` 会被虚拟化到物理 (477,699)，点空链接。
 
 ### 10.5 已知限制
@@ -371,31 +371,31 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - omnibox 建议仅本地（标签/书签/历史/最近关闭），无远程搜索建议（按 SPEC v1）；输入 URL 时会显示「搜索/访问」首行，按 Enter 默认走首行（搜索或访问由 `normalizeOmniboxInput` 决定），选历史/书签需 ↓ 或点击。
 - Toast 同时只显示最近一条（未做多条堆叠/悬停暂停计时）；`browser.confirmCloseWithDownloads` 未接（Qt 6 `QQuickWindow::closing` 不可取消，需另做关闭拦截）。
 - 清除浏览数据不清理 WebView2 自动填充/密码/WebAuthn 等其它 profile 数据（仅 history/cache/cookies/站点数据）；清 Cookie 后已打开页面不会即时刷新登录态。
-- 权限管理是 TenderBrowser 自身 `permissions` 表（实际 WebView2 设置仍由每次 `PermissionRequested` 查表决定），未写回 WebView2 profile 默认权限。
+- 权限管理是 Breezer 自身 `permissions` 表（实际 WebView2 设置仍由每次 `PermissionRequested` 查表决定），未写回 WebView2 profile 默认权限。
 - 历史页搜索/书签页搜索为前端过滤（最多取最近 500 条历史）；`history.maxItems` 未在设置页暴露（仅 config.ini）。
-- `qml/Expressive.qml` 已偏离 Tender 源；`tools/sync-tender-ui.ps1` 已改为检测 `TenderBrowser accent extension` 标记并保留本地文件（`-Force` 才覆盖），manifest 记本地哈希。
+- `qml/Expressive.qml` 已偏离 Tender 源；`tools/sync-tender-ui.ps1` 已改为检测 `Breezer accent extension` 标记并保留本地文件（`-Force` 才覆盖），manifest 记本地哈希。
 
 ## 11. M6 默认浏览器与发布 + M5 余项实现与验证（2026-12-25）
 
 ### 11.1 已实现
 
 - **默认浏览器注册与检测**（`src/core/DefaultBrowser.{h,cpp}`，HKCU only，幂等，从不改 UserChoice）：
-  - ProgID：`TenderBrowser.URL`（`URL Protocol` 空值、`DefaultIcon=<exe>,0`、`shell\open\command="<exe>" --open-url "%1"`）与 `TenderBrowser.html`（`"<exe>" --open "%1"`）。
-  - `HKCU\Software\TenderBrowser\Capabilities`（ApplicationName/Description/Icon、`URLAssociations\http|https=TenderBrowser.URL`、可选 `FileAssociations\.html|.htm=TenderBrowser.html`）+ `RegisteredApplications` 的 `TenderBrowser` 项。
-  - 默认检测读 `UrlAssociations\http|https\UserChoice\ProgId`（与 `TenderBrowser.URL` 比对）；`.html/.htm` 读 `FileExts\.html\UserChoice\ProgId` 仅用于探测展示。
-  - 「设为默认…」打开 `ms-settings:defaultapps?registeredAppUser=TenderBrowser`（失败退 `ms-settings:defaultapps`），不在程序内强写 `UserChoice`。
+  - ProgID：`Breezer.URL`（`URL Protocol` 空值、`DefaultIcon=<exe>,0`、`shell\open\command="<exe>" --open-url "%1"`）与 `Breezer.html`（`"<exe>" --open "%1"`）。
+  - `HKCU\Software\Breezer\Capabilities`（ApplicationName/Description/Icon、`URLAssociations\http|https=Breezer.URL`、可选 `FileAssociations\.html|.htm=Breezer.html`）+ `RegisteredApplications` 的 `Breezer` 项。
+  - 默认检测读 `UrlAssociations\http|https\UserChoice\ProgId`（与 `Breezer.URL` 比对）；`.html/.htm` 读 `FileExts\.html\UserChoice\ProgId` 仅用于探测展示。
+  - 「设为默认…」打开 `ms-settings:defaultapps?registeredAppUser=Breezer`（失败退 `ms-settings:defaultapps`），不在程序内强写 `UserChoice`。
   - `--assoc-probe <file>`（只读 JSON）、`--register-assoc`（写入后输出 JSON）、`--uninstall-cleanup [--purge]`（删自建键/值，绝不删除用户 UserChoice；`--purge` 额外删配置目录）。
-  - 常规启动（仅默认配置目录、非探针、非子窗口）幂等补齐缺失/不匹配的能力键；`--config-dir` / `TENDER_BROWSER_CONFIG_DIR` 的隔离配置不碰注册表。
+  - 常规启动（仅默认配置目录、非探针、非子窗口）幂等补齐缺失/不匹配的能力键；`--config-dir` / `BREEZER_CONFIG_DIR` 的隔离配置不碰注册表。
 - **单实例与转发**（`src/main.cpp` + `ShellController::handleSecondInstance`）：
-  - `QLocalServer` 名字：默认配置 `TenderBrowser.SingleInstance`；显式配置目录用 `TenderBrowser.SingleInstance.<sha1(configDir)前10位>`（scratch/测试不并入真实实例）。
-  - 消息：`open-url:<url>`、`new-tab:<url>`、`new-window:<url>`、`open:<path>`、`settings`、`activate`；URL 只接受 http/https/tenderbrowser（`javascript:`/`file:`/控制字符一律拒绝）；`open` 校验路径存在；无参启动发 `activate`；探针/`--allow-multiple` 跳过单实例。
+  - `QLocalServer` 名字：默认配置 `Breezer.SingleInstance`；显式配置目录用 `Breezer.SingleInstance.<sha1(configDir)前10位>`（scratch/测试不并入真实实例）。
+  - 消息：`open-url:<url>`、`new-tab:<url>`、`new-window:<url>`、`open:<path>`、`settings`、`activate`；URL 只接受 http/https/breezer（`javascript:`/`file:`/控制字符一律拒绝）；`open` 校验路径存在；无参启动发 `activate`；探针/`--allow-multiple` 跳过单实例。
   - `open-url` 转发到已有实例开新标签；`new-window` 开新窗口（同进程）；`settings` 打开设置页；`activate` 恢复最小化/置前（发送端 `AllowSetForegroundWindow`）。
   - 转发失败（显式请求但无法构造合法消息/路径不存在）按启动新实例处理。
 - **AUMID 与图标**：
-  - `SetCurrentProcessExplicitAppUserModelID(L"TenderBrowser")`；`QGuiApplication::setWindowIcon` + 主窗 `setIcon` 使用 `:/icons/tenderbrowser.ico`。
-  - `assets/tenderbrowser.ico`（9 档 16–256，手写 DIB + AND 掩码，cobalt 圆角方块 + 白色地球）与 `assets/tenderbrowser.rc`（`1 ICON`）；CMake 启用 `RC` 并 `qt_add_resources` 打进 Qt 资源。
+  - `SetCurrentProcessExplicitAppUserModelID(L"Breezer")`；`QGuiApplication::setWindowIcon` + 主窗 `setIcon` 使用 `:/icons/breezer.ico`。
+  - `assets/breezer.ico`（9 档 16–256，手写 DIB + AND 掩码，cobalt 圆角方块 + 白色地球）与 `assets/breezer.rc`（`1 ICON`）；CMake 启用 `RC` 并 `qt_add_resources` 打进 Qt 资源。
 - **设置页**：新增「默认浏览器」卡片（当前是否默认、设为默认按钮、接管 `.html/.htm` 开关、说明文案）与「关闭前确认进行中的下载」开关；「数据」区新增历史记录条数上限（−/+ 500，100–100000，立即裁剪）。
-- **安装脚本**：`tools/install.ps1`（照 Tender 模式：固定 `%LOCALAPPDATA%\Programs\TenderBrowser`、停目标路径实例、复制、SHA256 校验、启动；`-Check` / `-NoStart` / `-Source` / `-Target`）。
+- **安装脚本**：`tools/install.ps1`（照 Tender 模式：固定 `%LOCALAPPDATA%\Programs\Breezer`、停目标路径实例、复制、SHA256 校验、启动；`-Check` / `-NoStart` / `-Source` / `-Target`）。
 - **关闭确认**（`browser.confirmCloseWithDownloads`，默认开）：原生 `WM_CLOSE` 事件过滤器拦截主窗关闭 → 有 active/queued/probing 下载且开关开时弹独立 `closeConfirmDialog` 窗口；「仍要关闭」→ 先同步暂停所有下载（`DownloadManager::pauseAll()` + 最多 500ms `processEvents` 等 abort 回调落 sidecar/写 DB paused）→ 关闭窗口；正常无下载关闭直接关；探针 `--quit-after` 不弹。
 - **Toast 多队列 + 悬停暂停**：`m_toastQueue` 顺序展示（每条 4s，关闭/超时后自动展示下一条）；`HoverHandler` 覆盖整卡（含操作/关闭按钮）悬停暂停计时，离开后按剩余时间续跑。
 - **favicon 落库**：`favicons(host PK, data, updated_at)` 表；`faviconChanged` 写入（上限 64KB）；启动加载 500 条供历史/书签/新标签页复用；清浏览数据（history 或 cookies）一并清 favicons。
@@ -405,7 +405,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 ```
 新增: src/core/DefaultBrowser.{h,cpp}   HKCU 能力注册/默认检测/probe/unregister + 单实例消息解析/格式化/服务器名
-新增: assets/tenderbrowser.ico  assets/tenderbrowser.rc
+新增: assets/breezer.ico  assets/breezer.rc
 新增: tools/install.ps1
 改动: src/main.cpp                      0.2.0；AUMID/图标；--new-window/--settings/--assoc-probe/--register-assoc/--uninstall-cleanup/--purge/--allow-multiple；单实例 server/forward
 改动: src/core/BrowserStore.{h,cpp}     favicons 表 + setFavicon/favicons/clearFavicons
@@ -419,18 +419,18 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 改动: tests/test_core.cpp               42 tests（+storesFavicons、defaultBrowserRegistrationAndProbe、secondInstanceMessages）
 ```
 
-### 11.3 验证（2026-12-25，`dist/TenderBrowser.exe` 已更新，SHA256 与 build/install 一致）
+### 11.3 验证（2026-12-25，`dist/Breezer.exe` 已更新，SHA256 与 build/install 一致）
 
-- 构建：`cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8`；`tools/package.ps1` → `dist/`。
-- 单测：`TenderBrowserTests.exe -platform offscreen` → **42 passed, 0 failed**（新增 favicons 表；DefaultBrowser 注册/命令匹配/`.html` 开关/默认检测/清理不碰 UserChoice；单实例消息白名单/解析/分档服务器名）。
-- `--assoc-probe` / `--register-assoc` / `--uninstall-cleanup`：`docs/shots/m6-assoc-before.json`（未注册、default=http/https=MSEdgeHTM）→ register（urlProgIdExists/urlCommandMatches/capabilities/registeredApp 全 true）→ cleanup（自建键清零，UserChoice 仍 MSEdgeHTM）。`.html` 开关：config 置 `assoc.takeoverHtml=true` → register 后 `htmlAssociationDeclared=true`、`Classes\.html\OpenWithProgids` 有 `TenderBrowser.html`、`FileAssociations\.html/.htm` 写入；cleanup 后移除，`.html\UserChoice` 仍 MSEdgeHTM。
+- 构建：`cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8`；`tools/package.ps1` → `dist/`。
+- 单测：`BreezerTests.exe -platform offscreen` → **42 passed, 0 failed**（新增 favicons 表；DefaultBrowser 注册/命令匹配/`.html` 开关/默认检测/清理不碰 UserChoice；单实例消息白名单/解析/分档服务器名）。
+- `--assoc-probe` / `--register-assoc` / `--uninstall-cleanup`：`docs/shots/m6-assoc-before.json`（未注册、default=http/https=MSEdgeHTM）→ register（urlProgIdExists/urlCommandMatches/capabilities/registeredApp 全 true）→ cleanup（自建键清零，UserChoice 仍 MSEdgeHTM）。`.html` 开关：config 置 `assoc.takeoverHtml=true` → register 后 `htmlAssociationDeclared=true`、`Classes\.html\OpenWithProgids` 有 `Breezer.html`、`FileAssociations\.html/.htm` 写入；cleanup 后移除，`.html\UserChoice` 仍 MSEdgeHTM。
 - 单实例（隔离配置 `cfg-si`）：实例 A 打开 `index.html`（4s 后标题 SI Alpha）；实例 B `--open-url page2.html` 6ms 返回、A 单进程且 `session.json` 两标签（SI Alpha 标题 + SI Beta）；`--settings` 91ms 返回；`--new-window page2.html` 116ms 返回，同 PID，`session.json` 两个窗口。
 - 图标：PE 资源解析（RT_GROUP_ICON/RT_ICON）→ 9 档 DIB 全部满足 `40 + s*4*s + ((s+31)//32*4)*s`，9/9 含 AND 掩码；解码 256 存 `docs/shots/m6-06-icon-256.png`（视觉为 cobalt 圆角方块 + 白地球）。
-- 安装与干净目录：`tools/install.ps1 -Target C:/tmp/scratch/tb-m6/install-target -NoStart` → build/dist/installed SHA256 相同；从安装目录启动 `--version` = `TenderBrowser 0.2.0`、`--help` 68 行；安装目录起 GUI 抓设置页 `docs/shots/m6-08-installed-settings.png`；`--quit-after` 退出码 0；窗口 `WM_GETICON` (big/small) 非空、标题「新标签页 — TenderBrowser」。
+- 安装与干净目录：`tools/install.ps1 -Target C:/tmp/scratch/tb-m6/install-target -NoStart` → build/dist/installed SHA256 相同；从安装目录启动 `--version` = `Breezer 0.2.0`、`--help` 68 行；安装目录起 GUI 抓设置页 `docs/shots/m6-08-installed-settings.png`；`--quit-after` 退出码 0；窗口 `WM_GETICON` (big/small) 非空、标题「新标签页 — Breezer」。
 - 设置页：`docs/shots/m6-01-settings.png`（顶部）、`docs/shots/m6-02-default-browser.png`（滚轮下翻后：当前不是默认浏览器 / 设为默认… / 接管 .html / .htm 开关 / 关闭前确认进行中的下载开关）。
 - 关闭确认 + 优雅暂停（`confirmCloseWithDownloads=true`，慢速 Range 服务器 40MB）：点击下载 → 4.39MB part + sidecar + lock → `WM_CLOSE` → 进程存活、弹独立 630×240 物理（420×160 逻辑）「有下载正在进行」对话框（`docs/shots/m6-03-close-confirm.png`）→ 点「仍要关闭」→ 进程退出、`.part` 17MB + `slow.bin.part.json`（spans 两段）保留、`browser.db` downloads 行 `state=paused`、received=16,973,824。
 - Toast 队列 + 悬停暂停（两下载 a1/a2 依次点）：第一条 `a1.bin 下载完成`（`docs/shots/m6-04-toast-hover.png`：光标停在「打开所在文件夹」按钮上 4.7s 仍是 a1）；移开后第一条按剩余时间到期，第二条 `a2.bin 下载完成` 接续（`docs/shots/m6-05-toast-queue2.png`），再 4s 消失。
-- favicon 落库：访问带 `/fav.png` 的页后 `browser.db favicons` 行 `('127.0.0.1', 826, 'data:image/png;base64,iVBORw0K')`；重启打开 `tenderbrowser://history` 两行均显示真实图标（`docs/shots/m6-07-history-favicon.png`）。
+- favicon 落库：访问带 `/fav.png` 的页后 `browser.db favicons` 行 `('127.0.0.1', 826, 'data:image/png;base64,iVBORw0K')`；重启打开 `breezer://history` 两行均显示真实图标（`docs/shots/m6-07-history-favicon.png`）。
 - 真机窗口/安装/单实例/关闭确认/Toast 测试全部在隔离 `--config-dir` 下进行；注册表验证后已 cleanup，用户当前默认浏览器未改动（仍 MSEdgeHTM）。
 
 ### 11.4 M6 踩过的坑
@@ -447,7 +447,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 ### 11.5 已知限制
 
 - 默认浏览器切换仍需用户在 Windows 设置页确认（未启用/未验证 UserChoiceLatest 哈希写入）；程序内不会静默改用户默认。
-- 单实例转发 URL 仅接受 http/https/tenderbrowser（`file:` 走本地静态服务需 `--open` 路径，转发时校验存在）；显式 `--config-dir` 与默认实例互相隔离。
+- 单实例转发 URL 仅接受 http/https/breezer（`file:` 走本地静态服务需 `--open` 路径，转发时校验存在）；显式 `--config-dir` 与默认实例互相隔离。
 - `--uninstall-cleanup` 不删除用户 `UserChoice` 与 `%APPDATA%`（除非 `--purge`）；不自动删除安装目录（需用户/安装器删）。
 - 关闭确认只统计 segmented 的 active/queued/probing；原生回退下载（blob/4xx）不参与确认。
 - Toast 同时只显示一条（队列按到达顺序，无堆叠）；悬停暂停只在桌面指针悬停时生效。

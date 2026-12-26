@@ -1,10 +1,10 @@
-# Copies the Tender design tokens/components that TenderBrowser reuses and
+# Copies the Tender design tokens/components that Breezer reuses and
 # verifies the copy is byte-identical to the Tender source (hash-checked copy,
 # no cross-repo reference).
 #
-# qml/Expressive.qml intentionally diverges since M5 (TenderBrowser accent
+# qml/Expressive.qml intentionally diverges since M5 (Breezer accent
 # extension: 20 Metro accents + derived primary roles). When the local file
-# carries the "TenderBrowser accent extension" marker the script preserves it
+# carries the "Breezer accent extension" marker the script preserves it
 # and records the local hash in the manifest instead of overwriting it.
 param(
     [string]$TenderRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) "..\Tender"),
@@ -18,7 +18,7 @@ $files = @(
     @{ Src = "qml\Expressive.qml"; Dst = "qml\Expressive.qml" }
 )
 
-$marker = "TenderBrowser accent extension"
+$marker = "Breezer accent extension"
 $manifest = @()
 foreach ($entry in $files) {
     $src = Join-Path $TenderRoot $entry.Src

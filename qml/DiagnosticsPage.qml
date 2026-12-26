@@ -1,5 +1,5 @@
 import QtQuick
-import TenderBrowser
+import Breezer
 
 Item {
     id: page
@@ -151,7 +151,7 @@ Item {
                 InfoRow {
                     width: parent.width
                     label: "浏览器版本"
-                    value: "TenderBrowser " + (page.diag.appVersion || "")
+                    value: "Breezer " + (page.diag.appVersion || "")
                 }
                 InfoRow {
                     width: parent.width

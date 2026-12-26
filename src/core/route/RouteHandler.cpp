@@ -284,7 +284,7 @@ a.btn, button.btn {
   <p>此页面命中本地路由屏蔽规则，未向网络发出请求。</p>
   <div class="actions">
     <button class="btn secondary" onclick="history.back()">返回</button>
-    <a class="btn primary" href="tenderbrowser://routing">编辑规则</a>
+    <a class="btn primary" href="breezer://routing">编辑规则</a>
   </div>
   <div class="url">%3</div>
 </main>

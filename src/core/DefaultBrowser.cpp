@@ -162,12 +162,12 @@ QString DefaultBrowser::exePath()
 
 QString DefaultBrowser::urlProgId()
 {
-    return QStringLiteral("TenderBrowser.URL");
+    return QStringLiteral("Breezer.URL");
 }
 
 QString DefaultBrowser::htmlProgId()
 {
-    return QStringLiteral("TenderBrowser.html");
+    return QStringLiteral("Breezer.html");
 }
 
 QString DefaultBrowser::urlCommand(const QString &exePath)
@@ -188,12 +188,12 @@ QString DefaultBrowser::htmlCommand(const QString &exePath)
 
 QString DefaultBrowser::capabilitiesKey()
 {
-    return QStringLiteral("Software\\TenderBrowser\\Capabilities");
+    return QStringLiteral("Software\\Breezer\\Capabilities");
 }
 
 QString DefaultBrowser::registeredAppName()
 {
-    return QStringLiteral("TenderBrowser");
+    return QStringLiteral("Breezer");
 }
 
 QString DefaultBrowser::urlAssocKey(const QString &protocol)
@@ -206,7 +206,7 @@ bool DefaultBrowser::registerCapabilities(const QString &exePath, bool takeoverH
 {
     if (exePath.trimmed().isEmpty()) {
         if (error)
-            *error = QStringLiteral("无法确定 TenderBrowser.exe 路径");
+            *error = QStringLiteral("无法确定 Breezer.exe 路径");
         return false;
     }
     const QString nativeExe = QDir::toNativeSeparators(exePath);
@@ -214,18 +214,18 @@ bool DefaultBrowser::registerCapabilities(const QString &exePath, bool takeoverH
     const QString icon = quotedExe + QStringLiteral(",0");
     bool ok = true;
 
-    // TenderBrowser.URL
+    // Breezer.URL
     const QString urlKey = QStringLiteral("Software\\Classes\\") + urlProgId();
-    ok = m_registry->writeString(urlKey, QString(), QStringLiteral("Tender Browser 文档")) && ok;
+    ok = m_registry->writeString(urlKey, QString(), QStringLiteral("Breezer 文档")) && ok;
     ok = m_registry->writeString(urlKey, QStringLiteral("URL Protocol"), QString()) && ok;
     ok = m_registry->writeString(urlKey, QStringLiteral("DefaultIcon"), icon) && ok;
     ok = m_registry->writeString(urlKey + QStringLiteral("\\shell\\open\\command"), QString(),
                                  urlCommand(nativeExe)) && ok;
 
-    // TenderBrowser.html (ProgID exists even when .html takeover is off, so
+    // Breezer.html (ProgID exists even when .html takeover is off, so
     // opting in later never needs a separate registration pass).
     const QString htmlKey = QStringLiteral("Software\\Classes\\") + htmlProgId();
-    ok = m_registry->writeString(htmlKey, QString(), QStringLiteral("Tender Browser HTML 文档")) && ok;
+    ok = m_registry->writeString(htmlKey, QString(), QStringLiteral("Breezer HTML 文档")) && ok;
     ok = m_registry->writeString(htmlKey, QStringLiteral("DefaultIcon"), icon) && ok;
     ok = m_registry->writeString(htmlKey + QStringLiteral("\\shell\\open\\command"), QString(),
                                  htmlCommand(nativeExe)) && ok;
@@ -233,9 +233,9 @@ bool DefaultBrowser::registerCapabilities(const QString &exePath, bool takeoverH
     // Capabilities
     const QString cap = capabilitiesKey();
     ok = m_registry->writeString(cap, QStringLiteral("ApplicationName"),
-                                 QStringLiteral("Tender 浏览器")) && ok;
+                                 QStringLiteral("Breezer")) && ok;
     ok = m_registry->writeString(cap, QStringLiteral("ApplicationDescription"),
-                                 QStringLiteral("Tender 风格的 Windows 11 浏览器")) && ok;
+                                 QStringLiteral("清风般的 Windows 11 浏览器")) && ok;
     ok = m_registry->writeString(cap, QStringLiteral("ApplicationIcon"), icon) && ok;
     ok = m_registry->writeString(cap + QStringLiteral("\\URLAssociations"),
                                  QStringLiteral("http"), urlProgId()) && ok;
@@ -243,7 +243,7 @@ bool DefaultBrowser::registerCapabilities(const QString &exePath, bool takeoverH
                                  QStringLiteral("https"), urlProgId()) && ok;
     ok = m_registry->writeString(QStringLiteral("Software\\RegisteredApplications"),
                                  registeredAppName(),
-                                 QStringLiteral("Software\\TenderBrowser\\Capabilities")) && ok;
+                                 QStringLiteral("Software\\Breezer\\Capabilities")) && ok;
 
     // Optional .html/.htm FileAssociations + OpenWithProgids
     const bool htmlOk = setTakeoverHtml(takeoverHtml, nativeExe, error);
@@ -279,7 +279,7 @@ bool DefaultBrowser::unregisterAll(QString *error)
     bool ok = true;
     ok = m_registry->deleteTree(QStringLiteral("Software\\Classes\\") + urlProgId()) && ok;
     ok = m_registry->deleteTree(QStringLiteral("Software\\Classes\\") + htmlProgId()) && ok;
-    ok = m_registry->deleteTree(QStringLiteral("Software\\TenderBrowser")) && ok;
+    ok = m_registry->deleteTree(QStringLiteral("Software\\Breezer")) && ok;
     ok = m_registry->deleteValue(QStringLiteral("Software\\RegisteredApplications"),
                                  registeredAppName()) && ok;
     for (const QString &ext : {QStringLiteral(".html"), QStringLiteral(".htm")}) {
@@ -357,7 +357,7 @@ QString DefaultBrowser::defaultProgIdFor(const QString &protocol) const
 bool DefaultBrowser::openDefaultAppsSettings()
 {
     if (openSettingsUri(QStringLiteral(
-            "ms-settings:defaultapps?registeredAppUser=TenderBrowser")))
+            "ms-settings:defaultapps?registeredAppUser=Breezer")))
         return true;
     return openSettingsUri(QStringLiteral("ms-settings:defaultapps"));
 }
@@ -412,6 +412,8 @@ bool isAllowedForwardUrl(const QString &url)
     const QString scheme = u.scheme().toLower();
     if (scheme == QLatin1String("http") || scheme == QLatin1String("https"))
         return !u.host().isEmpty();
+    if (scheme == QLatin1String("breezer"))
+        return !trimmed.mid(QStringLiteral("breezer://").size()).isEmpty();
     if (scheme == QLatin1String("tenderbrowser"))
         return !trimmed.mid(QStringLiteral("tenderbrowser://").size()).isEmpty();
     return false;
@@ -493,10 +495,10 @@ QList<SecondInstanceMessage> parseSecondInstanceMessages(const QString &text)
 QString instanceServerName(const QString &configDir, bool defaultProfile)
 {
     if (defaultProfile)
-        return QStringLiteral("TenderBrowser.SingleInstance");
+        return QStringLiteral("Breezer.SingleInstance");
     const QByteArray digest = QCryptographicHash::hash(
         QDir::cleanPath(configDir).toLower().toUtf8(), QCryptographicHash::Sha1);
-    return QStringLiteral("TenderBrowser.SingleInstance.")
+    return QStringLiteral("Breezer.SingleInstance.")
         + QString::fromLatin1(digest.toHex().left(10));
 }
 

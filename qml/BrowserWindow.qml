@@ -1,18 +1,19 @@
 import QtQuick
 import QtQuick.Window
-import TenderBrowser
+import Breezer
 
-Window {
+WindowShell {
     id: win
     objectName: "browserWindow"
-    flags: Qt.Window | Qt.FramelessWindowHint
-    color: "transparent"
+    host: browser
+    reducedMotion: browser ? browser.reducedMotion : false
+    fullscreen: browser ? browser.fullScreen : false
     width: 1280
     height: 820
     minimumWidth: 760
     minimumHeight: 480
     visible: true
-    title: (browser && browser.title.length > 0 ? browser.title + " — " : "") + "TenderBrowser"
+    title: (browser && browser.title.length > 0 ? browser.title + " — " : "") + "Breezer"
 
     Binding {
         target: Expressive
@@ -25,13 +26,15 @@ Window {
         value: browser ? browser.accentName : "cobalt"
     }
 
-    readonly property bool isMaximized: visibility === Window.Maximized
     readonly property bool fullScreenMode: browser ? browser.fullScreen : false
     readonly property bool showChrome: !fullScreenMode
     readonly property int tabStripHeight: 44
     readonly property int toolbarHeight: 52
     readonly property int findBarHeight: 44
     readonly property int bookmarkBarHeight: 34
+    // Grips live in the 6px chrome-coloured frame around the WebView2 child
+    // HWND (which is above QML); maximized/snapped/fullscreen windows drop it.
+    readonly property int frameInset: (win.squareCorners || win.fullScreenMode) ? 0 : 6
     readonly property bool findBarVisible: showChrome && browser && browser.findVisible
     readonly property bool barVisible: showChrome && browser.bookmarksBarVisible
     readonly property int chromeHeight: showChrome
@@ -40,6 +43,8 @@ Window {
         : 0
     readonly property string internalPage: browser ? browser.internalPage : ""
     readonly property bool reduced: browser ? browser.reducedMotion : false
+
+    ListModel { id: tabModel }
 
     function displayUrl(u, full) {
         if (!u || u === "about:blank")
@@ -58,17 +63,92 @@ Window {
         return s
     }
 
-    function toggleMaximize() {
-        if (win.isMaximized || win.fullScreenMode)
-            win.showNormal()
-        else
-            win.showMaximized()
-    }
-
     function focusOmnibox() {
         win.requestActivate()
         omniboxInput.forceActiveFocus()
         omniboxInput.selectAll()
+    }
+
+    function blurChromeInputs(closeMenus) {
+        if (omniboxPopup.open || omniboxPopup.visible)
+            omniboxPopup.close(true)
+        if (omniboxInput.activeFocus)
+            omniboxInput.focus = false
+        if (closeMenus !== false) {
+            if (mainMenu.visible)
+                mainMenu.close()
+            if (folderMenu.visible)
+                folderMenu.close()
+        }
+        if (browser && browser.contextMenuVisible)
+            browser.closeContextMenu()
+    }
+
+    function syncTabs() {
+        var desired = browser ? browser.tabs : []
+        var wanted = {}
+        var i, j
+        for (i = 0; i < desired.length; ++i)
+            wanted[desired[i].id] = true
+        // A delegate can vanish while it is dragged (tab closed / detached).
+        if (tabStrip.dragIndex >= tabModel.count
+                || (tabStrip.dragIndex >= 0 && !wanted[tabModel.get(tabStrip.dragIndex).tabId])) {
+            tabStrip.shiftAnim = false
+            tabStrip.dragIndex = -1
+            tabStrip.targetIndex = -1
+        }
+        for (i = tabModel.count - 1; i >= 0; --i) {
+            if (!wanted[tabModel.get(i).tabId])
+                tabModel.remove(i)
+        }
+        for (i = 0; i < desired.length; ++i) {
+            var d = desired[i]
+            var found = -1
+            for (j = i; j < tabModel.count; ++j) {
+                if (tabModel.get(j).tabId === d.id) {
+                    found = j
+                    break
+                }
+            }
+            if (found < 0) {
+                tabModel.insert(i, {
+                    tabId: d.id,
+                    title: d.title || "",
+                    url: d.url || "",
+                    favicon: d.favicon || "",
+                    loading: !!d.loading,
+                    active: !!d.active,
+                    letter: d.letter || "·",
+                    internal: d.internal || "",
+                    error: !!d.error,
+                    suspended: !!d.suspended
+                })
+            } else {
+                if (found !== i)
+                    tabModel.move(found, i, 1)
+                var cur = tabModel.get(i)
+                if (cur.title !== (d.title || ""))
+                    tabModel.setProperty(i, "title", d.title || "")
+                if (cur.url !== (d.url || ""))
+                    tabModel.setProperty(i, "url", d.url || "")
+                if (cur.favicon !== (d.favicon || ""))
+                    tabModel.setProperty(i, "favicon", d.favicon || "")
+                if (cur.letter !== (d.letter || "·"))
+                    tabModel.setProperty(i, "letter", d.letter || "·")
+                if (cur.loading !== !!d.loading)
+                    tabModel.setProperty(i, "loading", !!d.loading)
+                if (cur.active !== !!d.active)
+                    tabModel.setProperty(i, "active", !!d.active)
+                if (cur.internal !== (d.internal || ""))
+                    tabModel.setProperty(i, "internal", d.internal || "")
+                if (cur.error !== !!d.error)
+                    tabModel.setProperty(i, "error", !!d.error)
+                if (cur.suspended !== !!d.suspended)
+                    tabModel.setProperty(i, "suspended", !!d.suspended)
+            }
+        }
+        while (tabModel.count > desired.length)
+            tabModel.remove(tabModel.count - 1)
     }
 
     function reportGeometry() {
@@ -94,14 +174,14 @@ Window {
 
         Rectangle {
             anchors.fill: parent
-            radius: win.isMaximized || win.fullScreenMode ? 0 : Expressive.shapeXl
+            radius: win.fullScreenMode ? 0 : win.shellRadius
             color: Expressive.surfaceContainer
         }
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: win.isMaximized || win.fullScreenMode ? parent.height : Math.max(0, parent.height - Expressive.shapeXl)
+            height: win.fullScreenMode ? parent.height : Math.max(0, parent.height - win.shellRadius)
             color: Expressive.surfaceContainer
         }
 
@@ -114,10 +194,13 @@ Window {
             anchors.top: parent.top
             height: win.tabStripHeight
             property int dragIndex: -1
-            property int dropIndex: -1
-            property bool dragging: false
+            property int targetIndex: -1
+            property bool shiftAnim: false
+            property bool dragMoved: false
+            property real pointerX: 0
+            property real dragOffset: 0
             property real pressX: 0
-            property real pressGlobalY: 0
+            property real dragWidth: 0
 
             WheelHandler {
                 acceptedDevices: PointerDevice.Mouse
@@ -130,202 +213,302 @@ Window {
                 }
             }
 
-            MouseArea {
+            // Title-bar drag with Tender-style edge snap preview / half / quarter / top-max.
+            WindowSnapDrag {
                 anchors.fill: parent
-                acceptedButtons: Qt.LeftButton
-                onPressed: (mouse) => {
-                    if (mouse.button === Qt.LeftButton)
-                        win.startSystemMove()
-                }
-                onDoubleClicked: win.toggleMaximize()
+                targetWindow: win
+                onDragPressed: win.blurChromeInputs()
             }
 
-            Row {
-                id: tabRow
+            Item {
+                id: tabArea
                 anchors.left: parent.left
                 anchors.leftMargin: 8
-                anchors.right: winControls.left
-                anchors.rightMargin: 8
+                anchors.right: newTabBtn.left
+                anchors.rightMargin: 4
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                spacing: 2
                 clip: true
 
-                Repeater {
-                    model: browser ? browser.tabs : []
-                    delegate: Rectangle {
-                        id: tabItem
+                ListView {
+                    id: tabList
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.topMargin: 4
+                    width: Math.max(tabArea.width, contentWidth)
+                    height: 36
+                    orientation: ListView.Horizontal
+                    spacing: 2
+                    clip: false
+                    interactive: false
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: tabModel
+                    // Same pattern as Tender's taskbar: drag previews shift
+                    // siblings via Behavior on x; drop snaps with empty move
+                    // transitions so nothing bounces, while close/add reflow
+                    // animates through displaced.
+                    move: Transition {}
+                    moveDisplaced: Transition {}
+                    displaced: Transition {
+                        NumberAnimation {
+                            property: "x"
+                            duration: win.reduced ? 1 : 220
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                    add: Transition {
+                        NumberAnimation {
+                            property: "opacity"
+                            from: 0
+                            to: 1
+                            duration: win.reduced ? 1 : 160
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                    remove: Transition {
+                        NumberAnimation {
+                            property: "opacity"
+                            to: 0
+                            duration: win.reduced ? 1 : 140
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                    populate: Transition {
+                        NumberAnimation {
+                            property: "opacity"
+                            from: 0
+                            to: 1
+                            duration: win.reduced ? 1 : 160
+                        }
+                    }
+
+                    delegate: Item {
+                        id: tabSlot
+                        property int delegateIndex: index
+                        property bool didDrag: false
+                        property bool isDragging: tabStrip.dragIndex === index && tabStrip.dragMoved
+                        property real shift: {
+                            var D = tabStrip.dragIndex
+                            var H = tabStrip.targetIndex
+                            if (D < 0 || H < 0 || index === D)
+                                return 0
+                            var w = tabStrip.dragWidth + tabList.spacing
+                            if (D < H && index > D && index <= H)
+                                return -w
+                            if (D > H && index >= H && index < D)
+                                return w
+                            return 0
+                        }
                         width: 168
                         height: 36
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: Expressive.shapeMd
-                        color: modelData.active ? Expressive.surfaceContainerHigh
-                             : (tabMouse.containsMouse ? Expressive.hover : "transparent")
-                        clip: true
-                        opacity: tabStrip.dragging && tabStrip.dragIndex === index ? 0.6 : 1.0
-                        scale: tabStrip.dragging && tabStrip.dragIndex === index ? 0.98 : 1.0
-                        border.width: tabStrip.dragging && tabStrip.dropIndex === index
-                            && tabStrip.dragIndex !== index ? 2 : 0
-                        border.color: Expressive.primary
-
-                        FaviconBadge {
-                            width: 16
-                            height: 16
-                            size: 16
-                            source: modelData.favicon || ""
-                            label: modelData.letter
-                            anchors.left: parent.left
-                            anchors.leftMargin: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-
-                        Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 34
-                            anchors.right: closeBtn.left
-                            anchors.rightMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: modelData.title.length > 0 ? modelData.title : "新标签页"
-                            color: modelData.active ? Expressive.content : Expressive.contentVariant
-                            font.family: Expressive.fontFamily
-                            font.pixelSize: 13
-                            font.weight: modelData.active ? Font.Medium : Font.Normal
-                            elide: Text.ElideRight
-                        }
+                        z: isDragging ? 20 : 0
+                        opacity: isDragging ? 0.82 : 1.0
 
                         Rectangle {
-                            id: closeBtn
-                            width: 24
-                            height: 24
-                            radius: Expressive.shapeFull
-                            anchors.right: parent.right
-                            anchors.rightMargin: 6
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: modelData.active || tabMouse.containsMouse || closeMouse.containsMouse
-                            color: closeMouse.containsMouse ? Expressive.hover : "transparent"
+                            id: tabChip
+                            width: tabSlot.width
+                            height: tabSlot.height
+                            x: tabSlot.isDragging
+                                ? (tabStrip.pointerX - tabStrip.dragOffset - tabSlot.x)
+                                : tabSlot.shift
+                            Behavior on x {
+                                enabled: !tabSlot.isDragging && tabStrip.shiftAnim
+                                NumberAnimation {
+                                    duration: win.reduced ? 1 : 180
+                                    easing.type: Easing.OutBack
+                                    easing.overshoot: 1.04
+                                }
+                            }
+                            radius: Expressive.shapeMd
+                            color: model.active ? Expressive.surfaceContainerHigh
+                                 : (tabMouse.containsMouse ? Expressive.hover : "transparent")
+                            clip: true
+
+                            FaviconBadge {
+                                width: 16
+                                height: 16
+                                size: 16
+                                source: model.favicon || ""
+                                label: model.letter
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
 
                             Text {
-                                anchors.centerIn: parent
-                                text: "\uE8BB"
-                                color: Expressive.content
-                                font.family: "Segoe MDL2 Assets"
-                                font.pixelSize: 10
+                                anchors.left: parent.left
+                                anchors.leftMargin: 34
+                                anchors.right: closeBtn.left
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: model.title && model.title.length > 0 ? model.title : "新标签页"
+                                color: model.active ? Expressive.content : Expressive.contentVariant
+                                font.family: Expressive.fontFamily
+                                font.pixelSize: 13
+                                font.weight: model.active ? Font.Medium : Font.Normal
+                                elide: Text.ElideRight
                             }
+
+                            Rectangle {
+                                visible: model.loading
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                height: 2
+                                radius: Expressive.shapeFull
+                                color: Expressive.primary
+                            }
+
+                            Rectangle {
+                                visible: model.active && !model.loading
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                height: 3
+                                radius: Expressive.shapeFull
+                                color: Expressive.primary
+                            }
+
                             MouseArea {
-                                id: closeMouse
+                                id: tabMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                onClicked: browser.closeTab(index)
-                            }
-                        }
+                                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
 
-                        Rectangle {
-                            visible: modelData.loading
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            height: 2
-                            radius: Expressive.shapeFull
-                            color: Expressive.primary
-                        }
+                                function targetAt(localX) {
+                                    var center = localX - tabStrip.dragOffset + tabSlot.width / 2
+                                    var count = 0
+                                    var children = tabList.contentItem.children
+                                    for (var i = 0; i < children.length; ++i) {
+                                        var c = children[i]
+                                        if (c === tabSlot || c.delegateIndex === undefined)
+                                            continue
+                                        if (c.x + c.width / 2 < center)
+                                            count++
+                                    }
+                                    return count
+                                }
 
-                        Rectangle {
-                            visible: modelData.active && !modelData.loading
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            height: 3
-                            radius: Expressive.shapeFull
-                            color: Expressive.primary
-                        }
-
-                        MouseArea {
-                            id: tabMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-
-                            function dropTarget(globalPos) {
-                                var p = tabRow.mapFromGlobal(globalPos.x, globalPos.y)
-                                var w = 168 + tabRow.spacing
-                                var n = browser.tabs.length
-                                return Math.max(0, Math.min(n - 1, Math.floor((p.x - 8) / w)))
-                            }
-
-                            onPressed: (mouse) => {
-                                if (mouse.button !== Qt.LeftButton)
-                                    return
-                                var gp = tabItem.mapToGlobal(mouse.x, mouse.y)
-                                tabStrip.dragIndex = index
-                                tabStrip.dropIndex = index
-                                tabStrip.dragging = false
-                                tabStrip.pressX = mouse.x
-                                tabStrip.pressGlobalY = gp.y
-                            }
-                            onPositionChanged: (mouse) => {
-                                if (tabStrip.dragIndex !== index || (mouse.buttons & Qt.LeftButton) === 0)
-                                    return
-                                if (!tabStrip.dragging && Math.abs(mouse.x - tabStrip.pressX) > 8)
-                                    tabStrip.dragging = true
-                                if (tabStrip.dragging) {
-                                    var gp = tabItem.mapToGlobal(mouse.x, mouse.y)
-                                    tabStrip.dropIndex = dropTarget(gp)
+                                onPressed: (mouse) => {
+                                    if (mouse.button !== Qt.LeftButton)
+                                        return
+                                    win.blurChromeInputs()
+                                    var p = tabMouse.mapToItem(tabArea, mouse.x, mouse.y)
+                                    tabSlot.didDrag = false
+                                    tabStrip.targetIndex = index
+                                    tabStrip.pointerX = p.x
+                                    tabStrip.pressX = p.x
+                                    tabStrip.dragOffset = p.x - tabSlot.x
+                                    tabStrip.dragWidth = tabSlot.width
+                                    tabStrip.dragMoved = false
+                                    tabStrip.shiftAnim = true
+                                    tabStrip.dragIndex = index
+                                }
+                                onPositionChanged: (mouse) => {
+                                    if (tabStrip.dragIndex !== index
+                                            || (mouse.buttons & Qt.LeftButton) === 0)
+                                        return
+                                    var p = tabMouse.mapToItem(tabArea, mouse.x, mouse.y)
+                                    if (!tabStrip.dragMoved
+                                            && Math.abs(p.x - tabStrip.pressX) > 4)
+                                        tabStrip.dragMoved = true
+                                    if (tabStrip.dragMoved) {
+                                        tabStrip.pointerX = p.x
+                                        tabStrip.targetIndex = targetAt(p.x)
+                                        tabSlot.didDrag = true
+                                    }
+                                }
+                                onReleased: (mouse) => {
+                                    if (mouse.button !== Qt.LeftButton
+                                            || tabStrip.dragIndex !== index)
+                                        return
+                                    var wasDragging = tabStrip.dragMoved
+                                    var target = tabStrip.targetIndex
+                                    var gp = tabMouse.mapToGlobal(mouse.x, mouse.y)
+                                    var stripBottom = tabStrip.mapToGlobal(0, tabStrip.height).y
+                                    // Cut the Behavior first so clearing dragIndex
+                                    // cannot leave a running OutBack on siblings.
+                                    tabStrip.shiftAnim = false
+                                    tabStrip.dragIndex = -1
+                                    tabStrip.targetIndex = -1
+                                    tabStrip.dragMoved = false
+                                    if (!wasDragging) {
+                                        browser.selectTab(index)
+                                        return
+                                    }
+                                    var outside = gp.y > stripBottom + 40 || gp.x < win.x - 4
+                                        || gp.x > win.x + win.width + 4
+                                        || gp.y > win.y + win.height
+                                    if (outside)
+                                        browser.detachTab(index, gp.x, gp.y)
+                                    else if (target >= 0 && target !== index)
+                                        browser.moveTab(index, target)
+                                }
+                                onClicked: (mouse) => {
+                                    if (mouse.button === Qt.MiddleButton)
+                                        browser.closeTab(index)
                                 }
                             }
-                            onReleased: (mouse) => {
-                                if (mouse.button !== Qt.LeftButton || tabStrip.dragIndex !== index)
-                                    return
-                                var wasDragging = tabStrip.dragging
-                                var target = tabStrip.dropIndex
-                                var gp = tabItem.mapToGlobal(mouse.x, mouse.y)
-                                var stripBottom = tabStrip.mapToGlobal(0, tabStrip.height).y
-                                tabStrip.dragging = false
-                                tabStrip.dragIndex = -1
-                                tabStrip.dropIndex = -1
-                                if (!wasDragging) {
-                                    browser.selectTab(index)
-                                    return
+
+                            // Declared after tabMouse so it receives clicks on
+                            // top (the old layout had the full-tab MouseArea
+                            // last, which swallowed every close click).
+                            Rectangle {
+                                id: closeBtn
+                                width: 24
+                                height: 24
+                                radius: Expressive.shapeFull
+                                anchors.right: parent.right
+                                anchors.rightMargin: 6
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: model.active || tabMouse.containsMouse || closeMouse.containsMouse
+                                color: closeMouse.containsMouse ? Expressive.hover : "transparent"
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "\uE8BB"
+                                    color: Expressive.content
+                                    font.family: "Segoe MDL2 Assets"
+                                    font.pixelSize: 10
                                 }
-                                var outside = gp.y > stripBottom + 40 || gp.x < win.x - 4
-                                    || gp.x > win.x + win.width + 4 || gp.y > win.y + win.height
-                                if (outside) {
-                                    browser.detachTab(index, gp.x, gp.y)
-                                } else if (target >= 0 && target !== index) {
-                                    browser.moveTab(index, target)
+                                MouseArea {
+                                    id: closeMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: browser.closeTab(index)
                                 }
-                            }
-                            onClicked: (mouse) => {
-                                if (mouse.button === Qt.MiddleButton)
-                                    browser.closeTab(index)
                             }
                         }
                     }
                 }
+            }
 
-                Rectangle {
-                    id: newTabBtn
-                    width: 36
-                    height: 36
-                    anchors.verticalCenter: parent.verticalCenter
-                    radius: Expressive.shapeMd
-                    color: newTabMouse.containsMouse ? Expressive.hover : "transparent"
-                    Text {
-                        anchors.centerIn: parent
-                        text: "\uE710"
-                        color: Expressive.content
-                        font.family: "Segoe MDL2 Assets"
-                        font.pixelSize: 14
-                    }
-                    MouseArea {
-                        id: newTabMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: browser.newTab("")
-                    }
+            Rectangle {
+                id: newTabBtn
+                width: 36
+                height: 36
+                anchors.right: winControls.left
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                radius: Expressive.shapeMd
+                color: newTabMouse.containsMouse ? Expressive.hover : "transparent"
+                Text {
+                    anchors.centerIn: parent
+                    text: "\uE710"
+                    color: Expressive.content
+                    font.family: "Segoe MDL2 Assets"
+                    font.pixelSize: 14
+                }
+                MouseArea {
+                    id: newTabMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onPressed: win.blurChromeInputs()
+                    onClicked: browser.newTab("")
                 }
             }
 
@@ -360,6 +543,12 @@ Window {
             anchors.right: parent.right
             anchors.top: tabStrip.bottom
             height: win.toolbarHeight
+
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+                onPressed: win.blurChromeInputs()
+            }
 
             Row {
                 id: navLeft
@@ -416,7 +605,7 @@ Window {
                         var u = browser ? browser.url : ""
                         if (u.indexOf("https://") === 0)
                             return "\uE72E"
-                        if (u.indexOf("tenderbrowser://") === 0)
+                        if (u.indexOf("breezer://") === 0)
                             return "\uE774"
                         return "\uE774"
                     }
@@ -520,6 +709,7 @@ Window {
                         id: starMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        onPressed: win.blurChromeInputs()
                         onClicked: browser.openBookmarkDialog()
                     }
                 }
@@ -541,7 +731,21 @@ Window {
                     id: menuButton
                     glyph: "\uE712"
                     tooltip: "菜单"
-                    onClicked: mainMenu.popup()
+                    onClicked: {
+                        // Qt.Popup auto-closes on an outside press and can still
+                        // deliver the click here; consume that click instead of
+                        // immediately reopening (real toggle semantics).
+                        if (mainMenu.visible) {
+                            mainMenu.visible = false
+                            return
+                        }
+                        if (Date.now() - mainMenu.lastClosedAt < 300) {
+                            mainMenu.lastClosedAt = 0
+                            return
+                        }
+                        win.blurChromeInputs(false)
+                        mainMenu.popup()
+                    }
                 }
             }
 
@@ -687,6 +891,12 @@ Window {
             visible: win.barVisible
             color: Expressive.surfaceContainer
 
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+                onPressed: win.blurChromeInputs()
+            }
+
             Row {
                 anchors.fill: parent
                 anchors.leftMargin: 8
@@ -729,7 +939,17 @@ Window {
                             anchors.fill: parent
                             hoverEnabled: true
                             onClicked: {
+                                win.blurChromeInputs(false)
                                 if (modelData.type === "folder") {
+                                    if (folderMenu.visible && folderMenu.folderId === modelData.id) {
+                                        folderMenu.visible = false
+                                        return
+                                    }
+                                    if (Date.now() - folderMenu.lastClosedAt < 300
+                                            && folderMenu.folderId === modelData.id) {
+                                        folderMenu.lastClosedAt = 0
+                                        return
+                                    }
                                     var p = barItem.mapToGlobal(0, barItem.height + 2)
                                     folderMenu.openFor(modelData.id, p.x, p.y)
                                 } else {
@@ -751,14 +971,15 @@ Window {
         }
     }
 
-    // ---- content rect ----
+    // ---- content rect (inset by the frame grip so WebView2 never covers the
+    // left/right/bottom resize handles; 0 when maximized/snapped/fullscreen) ----
     Item {
         id: contentArea
         objectName: "contentArea"
-        x: 0
+        x: win.frameInset
         y: win.showChrome ? win.chromeHeight : 0
-        width: win.width
-        height: win.height - y
+        width: Math.max(0, win.width - win.frameInset * 2)
+        height: Math.max(0, win.height - y - win.frameInset)
 
         onXChanged: win.reportGeometry()
         onYChanged: win.reportGeometry()
@@ -796,7 +1017,7 @@ Window {
     Window {
         id: omniboxPopup
         objectName: "omniboxPopup"
-        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint
         transientParent: win
         color: "transparent"
         visible: open && rows.length > 0
@@ -964,11 +1185,19 @@ Window {
     Window {
         id: mainMenu
         objectName: "menuWindow"
-        flags: Qt.Popup | Qt.FramelessWindowHint
+        flags: Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         color: "transparent"
         width: 300
         height: menuCol.implicitHeight + 12
+        property double lastClosedAt: 0
 
+        function close() {
+            visible = false
+        }
+        onVisibleChanged: {
+            if (!visible)
+                lastClosedAt = Date.now()
+        }
         function popup() {
             var p = menuButton.mapToGlobal(0, menuButton.height + 4)
             x = Math.min(p.x, Math.max(0, win.x + win.width - width - 8))
@@ -1164,13 +1393,21 @@ Window {
     Window {
         id: folderMenu
         objectName: "bookmarkFolderMenu"
-        flags: Qt.Popup | Qt.FramelessWindowHint
+        flags: Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         color: "transparent"
         width: 280
         height: items.length === 0 ? 60 : Math.min(420, items.length * 36 + 16)
         property int folderId: 0
         property var items: []
+        property double lastClosedAt: 0
 
+        function close() {
+            visible = false
+        }
+        onVisibleChanged: {
+            if (!visible)
+                lastClosedAt = Date.now()
+        }
         function openFor(id, gx, gy) {
             folderId = id
             items = browser.bookmarksInFolder(id)
@@ -1241,7 +1478,7 @@ Window {
     Window {
         id: contextMenu
         objectName: "contextMenuWindow"
-        flags: Qt.Popup | Qt.FramelessWindowHint
+        flags: Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         color: "transparent"
         visible: browser ? browser.contextMenuVisible : false
         x: browser ? browser.contextMenuX : 0
@@ -1429,7 +1666,7 @@ Window {
     Window {
         id: bookmarkDialog
         objectName: "bookmarkDialog"
-        flags: Qt.Dialog | Qt.FramelessWindowHint
+        flags: Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         transientParent: win
         color: "transparent"
         width: 420
@@ -1450,7 +1687,7 @@ Window {
                 titleInput.selectAll()
             }
         }
-        Keys.onEscapePressed: browser.closeBookmarkDialog()
+        Shortcut { sequence: "Esc"; onActivated: browser.closeBookmarkDialog() }
 
         Rectangle {
             anchors.fill: parent
@@ -1718,7 +1955,7 @@ Window {
     Window {
         id: permissionDialog
         objectName: "permissionDialog"
-        flags: Qt.Dialog | Qt.FramelessWindowHint
+        flags: Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         transientParent: win
         color: "transparent"
         width: 420
@@ -1733,7 +1970,7 @@ Window {
                 permOnceBtn.forceActiveFocus()
             }
         }
-        Keys.onEscapePressed: browser.respondPermission(0)
+        Shortcut { sequence: "Esc"; onActivated: browser.respondPermission(0) }
 
         Rectangle {
             anchors.fill: parent
@@ -1810,7 +2047,7 @@ Window {
     Window {
         id: externalDialog
         objectName: "externalDialog"
-        flags: Qt.Dialog | Qt.FramelessWindowHint
+        flags: Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         transientParent: win
         color: "transparent"
         width: 420
@@ -1826,7 +2063,7 @@ Window {
                 requestActivate()
             }
         }
-        Keys.onEscapePressed: browser.respondExternal(false, false)
+        Shortcut { sequence: "Esc"; onActivated: browser.respondExternal(false, false) }
 
         Rectangle {
             anchors.fill: parent
@@ -1921,7 +2158,7 @@ Window {
     Window {
         id: statusToast
         objectName: "statusToast"
-        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowTransparentForInput | Qt.NoDropShadowWindowHint
                | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
         transientParent: win
         color: "transparent"
@@ -1956,7 +2193,7 @@ Window {
     Window {
         id: toastWindow
         objectName: "toastWindow"
-        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint
         transientParent: win
         color: "transparent"
         width: 420
@@ -2071,7 +2308,7 @@ Window {
     Window {
         id: closeConfirmDialog
         objectName: "closeConfirmDialog"
-        flags: Qt.Dialog | Qt.FramelessWindowHint
+        flags: Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         transientParent: win
         color: "transparent"
         width: 420
@@ -2079,7 +2316,7 @@ Window {
         visible: browser ? browser.closeConfirmVisible : false
         x: win.x + Math.round((win.width - width) / 2)
         y: win.y + Math.round((win.height - height) / 2) - 40
-        Keys.onEscapePressed: browser.respondCloseConfirm(false)
+        Shortcut { sequence: "Esc"; onActivated: browser.respondCloseConfirm(false) }
 
         Rectangle {
             anchors.fill: parent
@@ -2164,6 +2401,12 @@ Window {
             if (!omniboxInput.activeFocus)
                 omniboxInput.text = win.displayUrl(browser.url, false)
         }
+        function onTabsChanged() {
+            win.syncTabs()
+        }
+        function onChromeDismissRequested() {
+            win.blurChromeInputs()
+        }
         function onFocusOmniboxRequested() {
             win.focusOmnibox()
         }
@@ -2177,37 +2420,8 @@ Window {
         }
     }
 
-    // ---- window resize handles (top edge/corners; the WebView2 child covers
-    // the rest of the border area, so only the chrome edge is reachable) ----
-    MouseArea {
-        visible: !win.isMaximized && !win.fullScreenMode
-        anchors.left: parent.left
-        anchors.top: parent.top
-        width: 8
-        height: 10
-        cursorShape: Qt.SizeFDiagCursor
-        onPressed: win.startSystemResize(Qt.LeftEdge | Qt.TopEdge)
-    }
-    MouseArea {
-        visible: !win.isMaximized && !win.fullScreenMode
-        anchors.right: parent.right
-        anchors.top: parent.top
-        width: 8
-        height: 10
-        cursorShape: Qt.SizeBDiagCursor
-        onPressed: win.startSystemResize(Qt.RightEdge | Qt.TopEdge)
-    }
-    MouseArea {
-        visible: !win.isMaximized && !win.fullScreenMode
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: 4
-        cursorShape: Qt.SizeVerCursor
-        onPressed: win.startSystemResize(Qt.TopEdge)
-    }
-
     Component.onCompleted: {
+        win.syncTabs()
         win.reportGeometry()
         omniboxInput.focus = false
     }
@@ -2287,6 +2501,7 @@ Window {
             anchors.fill: parent
             hoverEnabled: true
             enabled: parent.active
+            onPressed: win.blurChromeInputs()
             onClicked: parent.clicked()
         }
     }
@@ -2311,6 +2526,7 @@ Window {
             id: winMouse
             anchors.fill: parent
             hoverEnabled: true
+            onPressed: win.blurChromeInputs()
             onClicked: parent.clicked()
         }
     }

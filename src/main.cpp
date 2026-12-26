@@ -150,14 +150,33 @@ int runHeadlessDownload(const QUrl &url, const QString &outDir, const QString &j
 
 QString defaultConfigDir()
 {
-    const QString env = qEnvironmentVariable("TENDER_BROWSER_CONFIG_DIR");
+    QString env = qEnvironmentVariable("BREEZER_CONFIG_DIR");
+    if (env.isEmpty())
+        env = qEnvironmentVariable("TENDER_BROWSER_CONFIG_DIR"); // legacy rename fallback
     if (!env.isEmpty())
         return QDir::cleanPath(env);
     const QString appData = qEnvironmentVariable("APPDATA");
-    if (!appData.isEmpty())
-        return QDir(appData).filePath(QStringLiteral("TenderBrowser"));
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-        .filePath(QStringLiteral("TenderBrowser"));
+    const QString fresh = !appData.isEmpty()
+        ? QDir(appData).filePath(QStringLiteral("Breezer"))
+        : QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+              .filePath(QStringLiteral("Breezer"));
+    // One-time migration from the old TenderBrowser profile name. Only the
+    // small profile files are copied; the WebView2 cache is rebuilt.
+    if (!appData.isEmpty() && !QDir(fresh).exists()) {
+        const QDir legacy(QDir(appData).filePath(QStringLiteral("TenderBrowser")));
+        if (legacy.exists()) {
+            QDir().mkpath(fresh);
+            for (const QString &name : {
+                     QStringLiteral("config.ini"), QStringLiteral("browser.db"),
+                     QStringLiteral("browser.db-wal"), QStringLiteral("browser.db-shm"),
+                     QStringLiteral("routing.json"), QStringLiteral("session.json")}) {
+                const QString src = legacy.filePath(name);
+                if (QFileInfo::exists(src) && !QFileInfo::exists(QDir(fresh).filePath(name)))
+                    QFile::copy(src, QDir(fresh).filePath(name));
+            }
+        }
+    }
+    return fresh;
 }
 
 int runRouteTest(const QString &configDir, const QString &url, const QString &outFile)
@@ -239,14 +258,14 @@ void writeAssocJson(const QString &path, const QJsonObject &object)
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
-    QCoreApplication::setApplicationName(QStringLiteral("TenderBrowser"));
-    QCoreApplication::setOrganizationName(QStringLiteral("TenderBrowser"));
+    QCoreApplication::setApplicationName(QStringLiteral("Breezer"));
+    QCoreApplication::setOrganizationName(QStringLiteral("Breezer"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.2.0"));
-    SetCurrentProcessExplicitAppUserModelID(L"TenderBrowser");
-    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tenderbrowser.ico")));
+    SetCurrentProcessExplicitAppUserModelID(L"Breezer");
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/breezer.ico")));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("TenderBrowser (M0 engine probe shell)"));
+    parser.setApplicationDescription(QStringLiteral("Breezer (M0 engine probe shell)"));
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -298,7 +317,7 @@ int main(int argc, char **argv)
                                           QStringLiteral("Quit after N ms (smoke tests)"),
                                           QStringLiteral("ms"));
     const QCommandLineOption configDirOpt(QStringLiteral("config-dir"),
-                                          QStringLiteral("Config/profile root (default %APPDATA%/TenderBrowser or TENDER_BROWSER_CONFIG_DIR)"),
+                                          QStringLiteral("Config/profile root (default %APPDATA%/Breezer or BREEZER_CONFIG_DIR)"),
                                           QStringLiteral("dir"));
     const QCommandLineOption userDataDirOpt(QStringLiteral("user-data-dir"),
                                              QStringLiteral("WebView2 user data dir (default <config-dir>/WebView2)"),
@@ -363,7 +382,7 @@ int main(int argc, char **argv)
     const QCommandLineOption registerAssocOpt(QStringLiteral("register-assoc"),
                                               QStringLiteral("Register HKCU capability keys, print JSON and exit"));
     const QCommandLineOption uninstallCleanupOpt(QStringLiteral("uninstall-cleanup"),
-                                                 QStringLiteral("Remove TenderBrowser HKCU association keys and exit"));
+                                                 QStringLiteral("Remove Breezer HKCU association keys and exit"));
     const QCommandLineOption purgeOpt(QStringLiteral("purge"),
                                       QStringLiteral("With --uninstall-cleanup: also delete the config/user data directory"));
     const QCommandLineOption allowMultipleOpt(QStringLiteral("allow-multiple"),
@@ -415,7 +434,8 @@ int main(int argc, char **argv)
 
     LaunchOptions options;
     const bool configDirExplicit =
-        parser.isSet(configDirOpt) || qEnvironmentVariableIsSet("TENDER_BROWSER_CONFIG_DIR");
+        parser.isSet(configDirOpt) || qEnvironmentVariableIsSet("BREEZER_CONFIG_DIR")
+        || qEnvironmentVariableIsSet("TENDER_BROWSER_CONFIG_DIR");
     options.defaultProfile = !configDirExplicit;
     options.configDir = parser.isSet(configDirOpt) ? parser.value(configDirOpt)
                                                    : defaultConfigDir();
@@ -434,7 +454,7 @@ int main(int argc, char **argv)
     }
     options.showSettings = parser.isSet(settingsOpt);
     if (options.showSettings && options.initialUrl.isEmpty())
-        options.initialUrl = QStringLiteral("tenderbrowser://settings");
+        options.initialUrl = QStringLiteral("breezer://settings");
     if (parser.isSet(newTabOpt))
         options.extraTabs = parser.values(newTabOpt);
     if (parser.isSet(tabsProbeOpt))
@@ -497,7 +517,7 @@ int main(int argc, char **argv)
     if (parser.isSet(downloadProbeOpt)) {
         const QUrl url(parser.value(downloadProbeOpt));
         if (!url.isValid()) {
-            qWarning("TenderBrowser: invalid --download-probe URL");
+            qWarning("Breezer: invalid --download-probe URL");
             return 1;
         }
         const QString outDir = parser.isSet(downloadOutOpt)
@@ -605,7 +625,7 @@ int main(int argc, char **argv)
         QLocalServer::removeServer(serverName);
         serverListening = server.listen(serverName);
         if (!serverListening)
-            qWarning().noquote() << "TenderBrowser: single-instance listen failed:"
+            qWarning().noquote() << "Breezer: single-instance listen failed:"
                                  << server.errorString();
     }
 

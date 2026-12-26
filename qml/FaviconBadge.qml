@@ -1,5 +1,5 @@
 import QtQuick
-import TenderBrowser
+import Breezer
 
 // Site favicon with a letter-block fallback (tabs, history, bookmarks, top sites).
 Item {

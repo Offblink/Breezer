@@ -11,7 +11,7 @@
 
 BrowserStore::BrowserStore(QObject *parent)
     : QObject(parent)
-    , m_connectionName(QStringLiteral("tenderbrowser_store_") + QUuid::createUuid().toString(QUuid::Id128))
+    , m_connectionName(QStringLiteral("breezer_store_") + QUuid::createUuid().toString(QUuid::Id128))
 {
 }
 

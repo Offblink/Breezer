@@ -38,7 +38,7 @@ struct PermissionEntry {
     qint64 updatedAt = 0;
 };
 
-// SQLite store (%APPDATA%/TenderBrowser/browser.db, WAL): bookmarks tree
+// SQLite store (%APPDATA%/Breezer/browser.db, WAL): bookmarks tree
 // (folders + items) and per-host zoom. Main thread only.
 class BrowserStore : public QObject
 {

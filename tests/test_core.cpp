@@ -370,8 +370,8 @@ void TestCore::normalizesOmniboxInput()
              QStringLiteral("http://127.0.0.1:8080"));
     QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("hello world")),
              tb::searchUrl(QStringLiteral("hello world"), QStringLiteral("bing")));
-    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("tenderbrowser://settings")),
-             QStringLiteral("tenderbrowser://settings"));
+    QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("breezer://settings")),
+             QStringLiteral("breezer://settings"));
     QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("?rust")),
              QStringLiteral("https://www.bing.com/search?q=rust"));
     QCOMPARE(tb::normalizeOmniboxInput(QStringLiteral("rust"), QStringLiteral("baidu")),
@@ -381,27 +381,27 @@ void TestCore::normalizesOmniboxInput()
 
 void TestCore::mapsInternalPages()
 {
-    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://newtab")),
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("breezer://newtab")),
              QStringLiteral("newtab"));
-    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://settings")),
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("breezer://settings")),
              QStringLiteral("settings"));
-    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://downloads")),
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("breezer://downloads")),
              QStringLiteral("downloads"));
-    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://history")),
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("breezer://history")),
              QStringLiteral("history"));
-    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://bookmarks")),
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("breezer://bookmarks")),
              QStringLiteral("bookmarks"));
-    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("tenderbrowser://diagnostics")),
+    QCOMPARE(tb::internalPageFromUrl(QStringLiteral("breezer://diagnostics")),
              QStringLiteral("diagnostics"));
     QCOMPARE(tb::internalPageFromUrl(QStringLiteral("https://example.com")), QString());
     QCOMPARE(tb::internalUrlForPage(QStringLiteral("settings")),
-             QStringLiteral("tenderbrowser://settings"));
+             QStringLiteral("breezer://settings"));
     QCOMPARE(tb::internalUrlForPage(QStringLiteral("history")),
-             QStringLiteral("tenderbrowser://history"));
+             QStringLiteral("breezer://history"));
     QCOMPARE(tb::internalUrlForPage(QStringLiteral("bookmarks")),
-             QStringLiteral("tenderbrowser://bookmarks"));
+             QStringLiteral("breezer://bookmarks"));
     QCOMPARE(tb::internalUrlForPage(QStringLiteral("diagnostics")),
-             QStringLiteral("tenderbrowser://diagnostics"));
+             QStringLiteral("breezer://diagnostics"));
     QVERIFY(tb::isInternalQmlPage(QStringLiteral("diagnostics")));
     QVERIFY(!tb::isInternalQmlPage(QStringLiteral("nope")));
 }
@@ -548,7 +548,7 @@ void TestCore::mapsLogicalToPhysical()
 void TestCore::classifiesSchemesAndErrors()
 {
     QVERIFY(tb::isHandledScheme(QStringLiteral("https")));
-    QVERIFY(tb::isHandledScheme(QStringLiteral("tenderbrowser")));
+    QVERIFY(tb::isHandledScheme(QStringLiteral("breezer")));
     QVERIFY(!tb::isExternalScheme(QStringLiteral("http")));
     QVERIFY(tb::isExternalScheme(QStringLiteral("mailto")));
     QVERIFY(tb::isExternalScheme(QStringLiteral("magnet")));
@@ -2138,7 +2138,7 @@ void TestCore::defaultBrowserRegistrationAndProbe()
                                    "UrlAssociations\\https\\UserChoice"),
                     QStringLiteral("ProgId"), QStringLiteral("MSEdgeHTM"));
     tb::DefaultBrowser db(&reg);
-    const QString exe = QStringLiteral("C:\\Apps\\TenderBrowser\\TenderBrowser.exe");
+    const QString exe = QStringLiteral("C:\\Apps\\Breezer\\Breezer.exe");
     tb::DefaultBrowserProbe before = db.probe(exe, false);
     QVERIFY(!before.urlProgIdExists);
     QVERIFY(!before.isDefault());
@@ -2150,7 +2150,7 @@ void TestCore::defaultBrowserRegistrationAndProbe()
     QVERIFY(after.urlProgIdExists);
     QVERIFY(after.urlCommandMatches);
     QCOMPARE(after.urlCommand,
-             QStringLiteral("\"C:\\Apps\\TenderBrowser\\TenderBrowser.exe\" --open-url \"%1\""));
+             QStringLiteral("\"C:\\Apps\\Breezer\\Breezer.exe\" --open-url \"%1\""));
     QVERIFY(after.htmlProgIdExists);
     QVERIFY(after.htmlCommandMatches);
     QVERIFY(after.capabilitiesExists);
@@ -2160,26 +2160,26 @@ void TestCore::defaultBrowserRegistrationAndProbe()
 
     // Capabilities declare both protocols.
     QString assoc;
-    QVERIFY(reg.readString(QStringLiteral("Software\\TenderBrowser\\Capabilities\\URLAssociations"),
+    QVERIFY(reg.readString(QStringLiteral("Software\\Breezer\\Capabilities\\URLAssociations"),
                            QStringLiteral("https"), &assoc));
-    QCOMPARE(assoc, QStringLiteral("TenderBrowser.URL"));
+    QCOMPARE(assoc, QStringLiteral("Breezer.URL"));
 
     // Optional .html takeover declaration toggles on and off.
     QVERIFY(db.setTakeoverHtml(true, exe, &err));
     after = db.probe(exe, true);
     QVERIFY(after.htmlAssociationDeclared);
     QVERIFY(reg.readString(QStringLiteral("Software\\Classes\\.html\\OpenWithProgids"),
-                           QStringLiteral("TenderBrowser.html"), &assoc));
+                           QStringLiteral("Breezer.html"), &assoc));
     QVERIFY(db.setTakeoverHtml(false, exe, &err));
     QVERIFY(!db.probe(exe, false).htmlAssociationDeclared);
 
-    // Simulate the user choosing TenderBrowser as default.
+    // Simulate the user choosing Breezer as default.
     reg.writeString(QStringLiteral("Software\\Microsoft\\Windows\\Shell\\Associations\\"
                                    "UrlAssociations\\http\\UserChoice"),
-                    QStringLiteral("ProgId"), QStringLiteral("TenderBrowser.URL"));
+                    QStringLiteral("ProgId"), QStringLiteral("Breezer.URL"));
     reg.writeString(QStringLiteral("Software\\Microsoft\\Windows\\Shell\\Associations\\"
                                    "UrlAssociations\\https\\UserChoice"),
-                    QStringLiteral("ProgId"), QStringLiteral("TenderBrowser.URL"));
+                    QStringLiteral("ProgId"), QStringLiteral("Breezer.URL"));
     QVERIFY(db.probe(exe, false).isDefault());
 
     // Cleanup removes only self-created keys; UserChoice stays.
@@ -2189,9 +2189,9 @@ void TestCore::defaultBrowserRegistrationAndProbe()
     QVERIFY(!cleaned.htmlProgIdExists);
     QVERIFY(!cleaned.capabilitiesExists);
     QVERIFY(!cleaned.registeredAppExists);
-    QCOMPARE(cleaned.defaultHttpsProgId, QStringLiteral("TenderBrowser.URL"));
-    QVERIFY(!reg.keys.contains(QStringLiteral("Software\\TenderBrowser")));
-    QVERIFY(!reg.keys.contains(QStringLiteral("Software\\Classes\\TenderBrowser.URL")));
+    QCOMPARE(cleaned.defaultHttpsProgId, QStringLiteral("Breezer.URL"));
+    QVERIFY(!reg.keys.contains(QStringLiteral("Software\\Breezer")));
+    QVERIFY(!reg.keys.contains(QStringLiteral("Software\\Classes\\Breezer.URL")));
 }
 
 void TestCore::secondInstanceMessages()
@@ -2199,7 +2199,7 @@ void TestCore::secondInstanceMessages()
     using Kind = tb::SecondInstanceMessage::Kind;
     QVERIFY(tb::isAllowedForwardUrl(QStringLiteral("http://example.com/a")));
     QVERIFY(tb::isAllowedForwardUrl(QStringLiteral("https://example.com/")));
-    QVERIFY(tb::isAllowedForwardUrl(QStringLiteral("tenderbrowser://settings")));
+    QVERIFY(tb::isAllowedForwardUrl(QStringLiteral("breezer://settings")));
     QVERIFY(!tb::isAllowedForwardUrl(QStringLiteral("javascript:alert(1)")));
     QVERIFY(!tb::isAllowedForwardUrl(QStringLiteral("file:///C:/x.html")));
     QVERIFY(!tb::isAllowedForwardUrl(QStringLiteral("http://")));
@@ -2232,11 +2232,11 @@ void TestCore::secondInstanceMessages()
     QCOMPARE(int(msgs.at(5).kind), int(Kind::Settings));
 
     QCOMPARE(tb::instanceServerName(QStringLiteral("C:/x"), true),
-             QStringLiteral("TenderBrowser.SingleInstance"));
+             QStringLiteral("Breezer.SingleInstance"));
     const QString a = tb::instanceServerName(QStringLiteral("C:/tmp/a"), false);
     const QString b = tb::instanceServerName(QStringLiteral("C:/tmp/b"), false);
     QVERIFY(a != b);
-    QVERIFY(a.startsWith(QStringLiteral("TenderBrowser.SingleInstance.")));
+    QVERIFY(a.startsWith(QStringLiteral("Breezer.SingleInstance.")));
     QCOMPARE(a, tb::instanceServerName(QStringLiteral("C:/tmp/a"), false));
 }
 

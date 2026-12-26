@@ -23,14 +23,15 @@ QString searchUrl(const QString &query, const QString &searchEngine)
 QString internalUrlForPage(const QString &page)
 {
     if (isInternalQmlPage(page))
-        return QStringLiteral("tenderbrowser://") + page;
+        return QStringLiteral("breezer://") + page;
     return QString();
 }
 
 QString internalPageFromUrl(const QString &url)
 {
     const QUrl u(url);
-    if (u.scheme().compare(QLatin1String("tenderbrowser"), Qt::CaseInsensitive) != 0)
+    const QString scheme = u.scheme().toLower();
+    if (scheme != QLatin1String("breezer") && scheme != QLatin1String("tenderbrowser"))
         return QString();
     return u.host().toLower();
 }
@@ -81,7 +82,8 @@ QString normalizeOmniboxInput(const QString &text, const QString &searchEngine)
 
     const QString lower = input.toLower();
     if (lower.startsWith(QLatin1String("http://")) || lower.startsWith(QLatin1String("https://"))
-        || lower.startsWith(QLatin1String("file://")) || lower.startsWith(QLatin1String("tenderbrowser://"))
+        || lower.startsWith(QLatin1String("file://")) || lower.startsWith(QLatin1String("breezer://"))
+        || lower.startsWith(QLatin1String("tenderbrowser://"))
         || lower.startsWith(QLatin1String("about:")))
         return input;
 

@@ -1,5 +1,5 @@
 import QtQuick
-import TenderBrowser
+import Breezer
 
 Item {
     id: page
@@ -13,34 +13,45 @@ Item {
         color: Expressive.surface
     }
 
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.AllButtons
+        onPressed: {
+            newTabInput.focus = false
+            if (browser)
+                browser.dismissChrome()
+        }
+    }
+
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: -Math.round(page.height * 0.08)
-        width: Math.min(640, page.width - 128)
-        spacing: 12
+        anchors.verticalCenterOffset: -Math.round(page.height * 0.07)
+        width: Math.min(680, page.width - 128)
+        spacing: 10
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "Tender"
+            text: "Breezer"
             color: Expressive.content
             font.family: Expressive.fontFamily
-            font.pixelSize: 32
-            font.weight: Font.Medium
+            font.pixelSize: 64
+            font.weight: Font.DemiBold
+            font.letterSpacing: -0.8
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: "输入网址或搜索"
             color: Expressive.contentVariant
             font.family: Expressive.fontFamily
-            font.pixelSize: 12
+            font.pixelSize: 14
         }
-        Item { width: 1; height: 6 }
+        Item { width: 1; height: 10 }
 
         Rectangle {
             width: parent.width
-            height: 52
-            radius: Expressive.shapeLg
+            height: 56
+            radius: Expressive.shapeLgInc
             color: Expressive.surfaceContainerHigh
             border.width: newTabInput.activeFocus ? 2 : 1
             border.color: newTabInput.activeFocus ? Expressive.primary : Expressive.outlineVariant
@@ -71,6 +82,8 @@ Item {
                 onAccepted: {
                     var t = text
                     text = ""
+                    focus = false
+                    browser.dismissChrome()
                     browser.navigateRequested(t)
                 }
                 Keys.onEscapePressed: {

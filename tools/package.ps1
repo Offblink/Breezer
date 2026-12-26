@@ -9,16 +9,16 @@ Push-Location $root
 try {
     cmake --preset windows-msvc-release
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8
+    cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     New-Item -ItemType Directory -Force -Path $Out | Out-Null
-    Copy-Item -Force "build/release/Release/TenderBrowser.exe" "$Out/TenderBrowser.exe"
-    if (Test-Path "$Out/TenderBrowser.exe.manifest") { }
+    Copy-Item -Force "build/release/Release/Breezer.exe" "$Out/Breezer.exe"
+    if (Test-Path "$Out/Breezer.exe.manifest") { }
     # WebView2LoaderStatic.lib is linked statically; no WebView2Loader.dll needed.
-    & "$Qt/bin/windeployqt.exe" --release --no-translations --qmldir "qml" "$Out/TenderBrowser.exe"
+    & "$Qt/bin/windeployqt.exe" --release --no-translations --qmldir "qml" "$Out/Breezer.exe"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    Write-Host "Packaged: $root/$Out/TenderBrowser.exe"
+    Write-Host "Packaged: $root/$Out/Breezer.exe"
 } finally {
     Pop-Location
 }

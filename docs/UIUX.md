@@ -1,4 +1,4 @@
-# Tender 浏览器 UI/UX 规范（UIUX.md）
+# Breezer UI/UX 规范（UIUX.md）
 
 - 日期：2026-12-24
 - 状态：v0.1，与 `docs/SPEC.md` 配套；数值冲突时以 Tender 的 `qml/Expressive.qml` 为源并回改本文
@@ -284,10 +284,10 @@
 **新标签页 `NewTabPage`**（不显示内部页 nav；无 WebView2 内容）：
 
 - 背景 `surface`；垂直居中偏上（上方留 15% 高）。
-- 顶部：Tender 浏览器字形/图标 48 + 标题 “Tender” `subtitle`（22/28 w500）+ 副标题 “输入网址或搜索” `caption` `contentVariant`。
+- 顶部：大号标题 “Breezer”（64px DemiBold，无图标）+ 副标题 “输入网址或搜索” `caption` `contentVariant`。
 - 中央：大搜索框（宽 min(640, 窗宽-128)，高 52，`shapeLg` 16，底 `surfaceContainerHigh`，聚焦 1.5px accent）；输入与工具栏 omnibox 同步焦点/文本/建议（点击大框即聚焦工具栏 omnibox 并弹出下拉；大框仅做视觉入口，避免双输入状态）——v1 实现为：大框获得焦点 → 焦点转给工具栏 omnibox。
 - 下方：常用站点（历史前 6，4×2 或 6×1 网格；tile 120×96，`shapeLgInc` 20，`surfaceContainerLow`；图标 32 + 名称 `caption`；hover 10% content；点击打开；空历史时显示 4 个固定入口：设置/历史/书签/下载）。
-- 底部小字：`tenderbrowser://settings` 链接 `caption` `contentVariant`（hover accent）；无新闻流、无广告、无每日图片。
+- 底部小字：`breezer://settings` 链接 `caption` `contentVariant`（hover accent）；无新闻流、无广告、无每日图片。
 
 **设置页 `SettingsPage`**：
 
@@ -296,7 +296,7 @@
   1. **外观**：主题（分段：跟随系统 / 浅色 / 深色）、强调色（20 色圆点 24×24，选中外圈 2px `content`；色名 tooltip）、减少动效 Toggle、显示书签栏 Toggle。
   2. **浏览器**：主页 InputField、搜索引擎（分段/下拉）、启动恢复会话 Toggle、允许开发者工具 Toggle、标签拖出新窗口 Toggle。
   3. **下载**：下载目录（只读路径 + “更改…”按钮）、单任务流数（1–16 数字/步进，默认 4）、并发下载（1–8，默认 3）、关闭时确认进行中下载 Toggle、分段下载总开关 Toggle。
-  4. **路由与代理**：入口行 → 跳 `tenderbrowser://routing`（或直接内嵌同页组件）。
+  4. **路由与代理**：入口行 → 跳 `breezer://routing`（或直接内嵌同页组件）。
   5. **默认浏览器**：状态行（“当前默认浏览器：是/否” + 绿/灰语义用 primary/contentVariant）、按钮「设为默认浏览器」、说明“将打开 Windows 设置”；`.html/.htm` 关联 Toggle（默认关）。
   6. **数据**：清除浏览数据…（对话框勾选：历史/缓存/Cookie/下载记录；确认）；恢复上次会话开关已在上方。
   7. **关于**：版本、WebView2 版本、Qt 版本、开源/致谢、`检查更新`（v1 可无网络，仅显示版本）、打开配置目录。
@@ -332,7 +332,7 @@
 - 规则编辑器（Dialog，宽 520）：匹配类型下拉（主机/主机后缀/关键字/Glob/正则）、模式 InputField、作用域分段（主文档/子资源/全部）、动作分段（本地站点/本地页面/屏蔽/重定向）、目标（路径 InputField + “选择目录/文件…” 按钮；屏蔽时隐藏）、说明文字（各动作一句话）；保存校验（正则语法、目录存在、路径在允许范围）。
 - 测试条：InputField placeholder “输入 URL 测试命中规则” + “测试”按钮；结果显示命中规则名/动作/目标或“未命中任何规则”。
 - 命中日志（可折叠）：最近 100 条，行高 36：时间、主机、规则、动作；清空按钮；空态说明。
-- 代理区（卡片）：分段（跟随系统 / 直连 / 自定义）；自定义时显示 host、port、绕过列表 InputField；保存后提示“重启 Tender 浏览器生效”（Dialog 或 infoBar）；说明：“下载与页面共用此代理；代理不可达不会自动改直连”。
+- 代理区（卡片）：分段（跟随系统 / 直连 / 自定义）；自定义时显示 host、port、绕过列表 InputField；保存后提示“重启 Breezer 生效”（Dialog 或 infoBar）；说明：“下载与页面共用此代理；代理不可达不会自动改直连”。
 
 **诊断页 `DiagnosticsPage`**：
 

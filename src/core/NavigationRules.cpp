@@ -10,7 +10,8 @@ bool isHandledScheme(const QString &scheme)
 {
     static const QSet<QString> handled = {
         QStringLiteral("http"),        QStringLiteral("https"),      QStringLiteral("file"),
-        QStringLiteral("tenderbrowser"), QStringLiteral("about"),    QStringLiteral("data"),
+        QStringLiteral("breezer"), QStringLiteral("tenderbrowser"), QStringLiteral("about"),
+        QStringLiteral("data"),
         QStringLiteral("blob"),        QStringLiteral("chrome"),     QStringLiteral("devtools"),
         QStringLiteral("edge"),        QStringLiteral("view-source"), QStringLiteral("javascript"),
         QStringLiteral("chrome-untrusted"), QStringLiteral("isolated-app"),

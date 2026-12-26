@@ -70,7 +70,7 @@ signals:
     void findResultChanged(int matchCount, int activeIndex);
     void suspendedChanged(bool suspended);
     void audioPlayingChanged(bool playing);
-    // M3: in-page navigation to tenderbrowser:// (e.g. blocked page "edit
+    // M3: in-page navigation to breezer:// (e.g. blocked page "edit
     // rules" link) and route hit logging for the routing settings page.
     void internalNavigationRequested(const QString &url);
     void routeHit(const QJsonObject &hit);
@@ -79,4 +79,7 @@ signals:
     void segmentedDownloadRequested(const QJsonObject &job);
     // M5: site favicon as a PNG data URI (empty when the site has none).
     void faviconChanged(const QString &dataUri);
+    // The native WebView2 content received focus (e.g. the user clicked the
+    // page). QML chrome must drop its own focus/popups.
+    void contentFocused();
 };

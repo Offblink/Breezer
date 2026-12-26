@@ -1,5 +1,5 @@
 import QtQuick
-import TenderBrowser
+import Breezer
 
 Item {
     id: page
@@ -466,7 +466,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
                         anchors.leftMargin: 12
-                        text: "代理设置已保存，重启 TenderBrowser 后生效"
+                        text: "代理设置已保存，重启 Breezer 后生效"
                         color: Expressive.contentTertiaryContainer
                         font.family: Expressive.fontFamily
                         font.pixelSize: 13
@@ -509,7 +509,7 @@ Item {
     Window {
         id: ruleDialog
         objectName: "ruleDialog"
-        flags: Qt.Dialog | Qt.FramelessWindowHint
+        flags: Qt.Dialog | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
         transientParent: page.Window.window
         color: "transparent"
         width: 520
@@ -684,7 +684,7 @@ Item {
                 Text {
                     width: parent.width
                     text: ruleDialog.actionType === "block"
-                          ? "主文档命中时显示 Tender 风格屏蔽页；子资源命中返回 403。"
+                          ? "主文档命中时显示 Breezer 风格屏蔽页；子资源命中返回 403。"
                           : ruleDialog.actionType === "localSite"
                             ? "把匹配主机的请求映射到本地目录；保留原 URL/origin，支持 Range 与 fallback 回退。"
                             : ruleDialog.actionType === "localPage"

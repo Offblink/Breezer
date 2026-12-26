@@ -1,11 +1,11 @@
-# Tender 浏览器（TenderBrowser）SPEC
+# Breezer SPEC
 
 - 日期：2026-12-24
 - 状态：设计定稿 v0.1；**M0–M6 全部里程碑已落地并验证**（M0-a/M0-b 2026-12-24 G1–G5 通过；M1–M5 见 `docs/HANDOFF.md` §6–§10；M6 默认浏览器/单实例/图标/安装脚本 + M5 余项见 §11）
-- 项目名 / 可执行文件：`TenderBrowser` / `TenderBrowser.exe`
-- 仓库落点：`C:\Users\37549\Desktop\Vibe Coding\useful\TenderBrowser\`
-- QML 模块：`TenderBrowser`；单实例键：`TenderBrowser.SingleInstance`
-- 配置目录：`%APPDATA%\TenderBrowser\`（环境变量 `TENDER_BROWSER_CONFIG_DIR` 可覆盖）
+- 项目名 / 可执行文件：`Breezer` / `Breezer.exe`
+- 仓库落点：`C:\Users\37549\Desktop\Vibe Coding\useful\Breezer\`
+- QML 模块：`Breezer`；单实例键：`Breezer.SingleInstance`
+- 配置目录：`%APPDATA%\Breezer\`（环境变量 `BREEZER_CONFIG_DIR` 可覆盖）
 - 技术栈：C++20 + Qt 6.8.3（Core / Gui / Qml / Quick / Sql / Network）+ Win32 + WebView2（Evergreen Runtime + WebView2 SDK）+ CMake + MSVC 2022 Build Tools
 - 平台：Windows 11 x64（本机 10.0.26300）
 - 设计系统唯一来源：复制 Tender 的 `qml/Expressive.qml` 与小组件；视觉细则见 `docs/UIUX.md`
@@ -26,7 +26,7 @@
    - 必须浮在网页上的东西（omnibox 下拉、右键菜单、标签悬停预览、权限框）→ **独立无边框 tool 窗口**。
    - 内部 QML 页（设置 / 历史 / 书签 / 下载 / 路由 / 诊断 / 新标签页）→ 隐藏内容 HWND 后整页显示 QML。
    - 禁止 QML 半透明层盖在 WebView2 上；禁止在内容区做交叉淡入叠层。
-4. **不侵入系统**：不装全局键盘/鼠标钩子；不注入其他进程；不写 HKLM；不需要管理员；只写 HKCU 与 `%APPDATA%\TenderBrowser`（以及用户选择的下载目录/本地路由目录）。
+4. **不侵入系统**：不装全局键盘/鼠标钩子；不注入其他进程；不写 HKLM；不需要管理员；只写 HKCU 与 `%APPDATA%\Breezer`（以及用户选择的下载目录/本地路由目录）。
 5. **失败显式**：代理不可达不静默直连；下载未完成不得出现真名；路由文件不得逃出白名单根目录；URL 参数严格转义；未知协议先确认。
 6. **本地优先**：无遥测、无云同步、无推荐流；不引入远程搜索建议（v1）。
 7. **UI 纪律**：页面/组件不得写死颜色与圆角，一律取 `Expressive.*` 与 `App.*`（`App.accentColor` / `App.onAccentColor` / `App.reducedMotion` / `App.darkTheme`）；具体数值与状态见 `docs/UIUX.md`。
@@ -46,7 +46,7 @@
 | 路由与代理 | `WebResourceRequested` 规则路由（block / localPage / localSite / redirect）、命中日志、本地静态服务（打开本地 HTML）、出口代理（系统/直连/自定义） | M3 |
 | 下载 | Flower 语义分段续传引擎 + WebView2 原生回退混合；下载页；暂停/继续/取消；`.part` 条子与锁 | M4 |
 | 默认浏览器 | `http/https` 能力注册、设为默认流程、`--open-url`、单实例转发；`.html/.htm` 可选 | M6 |
-| 兼容性 | `tenderbrowser://diagnostics` 自检页、`--compat-probe`、真站矩阵、“用 Edge 打开”回退 | M2/M5 |
+| 兼容性 | `breezer://diagnostics` 自检页、`--compat-probe`、真站矩阵、“用 Edge 打开”回退 | M2/M5 |
 | 系统集成 | Tender 任务栏/切换器自动识别（普通顶层窗口）、AUMID/图标、铜雀可锁本 exe、打包与安装脚本 | M6 |
 
 ### 3.2 明确不做（non-goals）
@@ -119,10 +119,10 @@
 
 ### 5.1 进程模型
 
-单进程（`TenderBrowser.exe`），单实例（`QLocalServer`）；无后台常驻服务、无托盘常驻（关最后一个窗口即退出）。所有 WebView2 标签共享一个 `CoreWebView2Environment` 与用户数据目录；每标签一个 controller，由宿主子窗口托管。
+单进程（`Breezer.exe`），单实例（`QLocalServer`）；无后台常驻服务、无托盘常驻（关最后一个窗口即退出）。所有 WebView2 标签共享一个 `CoreWebView2Environment` 与用户数据目录；每标签一个 controller，由宿主子窗口托管。
 
 ```
-TenderBrowser.exe (C++20 + Qt6 QML)
+Breezer.exe (C++20 + Qt6 QML)
 ├─ ShellController            窗口几何/动画、单实例、CLI 探针、DPI
 ├─ TabManager / Tab           标签生命周期、suspend、session、新窗口请求
 ├─ BrowserEngine (接口)       导航/缩放/查找/全屏/权限/下载事件
@@ -133,13 +133,13 @@ TenderBrowser.exe (C++20 + Qt6 QML)
 ├─ OmniboxService             URL 识别、历史/书签/标签建议
 ├─ DefaultBrowser             能力注册、默认判定、assoc-probe
 ├─ Settings (QSettings INI)   config.ini
-└─ QML (TenderBrowser 模块)   BrowserWindow.qml / 独立浮层窗 / 内部 QML 页
+└─ QML (Breezer 模块)   BrowserWindow.qml / 独立浮层窗 / 内部 QML 页
 ```
 
 ### 5.2 目录结构
 
 ```
-TenderBrowser/
+Breezer/
   CMakeLists.txt  CMakePresets.json
   src/main.cpp
   src/shell/ShellController.{h,cpp}
@@ -201,7 +201,7 @@ TenderBrowser/
 
 ### 5.5 WebView2 宿主约束
 
-- 一个进程一个环境；用户数据目录 `%APPDATA%\TenderBrowser\WebView2\`（`EBWebView`）。**单实例**是数据目录不被并发占用的前提；第二个进程只做转发后退出。
+- 一个进程一个环境；用户数据目录 `%APPDATA%\Breezer\WebView2\`（`EBWebView`）。**单实例**是数据目录不被并发占用的前提；第二个进程只做转发后退出。
 - 每标签一个 controller；父 HWND 用宿主子窗口承载（避免同 HWND 多 controller 的 z-order 与焦点竞争）；后台标签 `IsVisible=false`，隐藏超过 5 分钟调用 `TrySuspendAsync`，切回 `Resume`。
 - `Bounds` 用控件客户区物理像素（`QWindow::devicePixelRatio` × QML 逻辑矩形）；DPI 变化/跨显示器时同步 `RasterizationScale` 并重算 bounds。**不做** QML 动画插值 bounds。
 - 圆角：正常状态窗口圆角 28（QML surface 裁切）+ Win11 `DWMWA_WINDOW_CORNER_PREFERENCE=ROUND` 给原生区域；最大化/贴靠圆角 0；内容区底角不得出现白边（M0 G5 截图验收）。
@@ -244,7 +244,7 @@ TenderBrowser/
 
 | 输入形态 | 行为 |
 |---|---|
-| 带 `http://`/`https://`/`file://`/`tenderbrowser://` | 直接导航（`file://` 转本地静态服务，见 §8.5） |
+| 带 `http://`/`https://`/`file://`/`breezer://` | 直接导航（`file://` 转本地静态服务，见 §8.5） |
 | 已存在的本地文件/目录路径（绝对路径或 `~/`、盘符） | 打开本地 HTML 或目录预览 |
 | 无空格且含 `.` 或 `localhost` 或 IPv4/IPv6/端口 | 补 `https://` 后导航；失败回退搜索 |
 | 其他（含空格、中文、无点词） | 用搜索引擎搜索 |
@@ -252,8 +252,8 @@ TenderBrowser/
 
 - 默认搜索引擎：Bing（`https://www.bing.com/search?q=%s`）；设置项可选百度/Google/DuckDuckGo；模板仅存 URL 前缀 + 查询参数。
 - 建议列表（本地）：打开中的标签、书签、历史（按 `frecency`：访问次数 × 最近访问衰减）；最高 8 条；`↑↓` 选择、`Enter` 当前/首条、`Alt+Enter` 新标签、`Tab` 补全、`Esc` 关闭。v1 不做远程搜索建议。
-- 地址栏显示：当前 URL（省略 scheme 与末尾 `/` 的展示形态，聚焦时显示完整）；不安全站点（http）显示“不安全”文字与警示色图标；`tenderbrowser://` 内部页显示对应名称。
-- 导航失败（DNS/连接/证书/超时）：导航到 `tenderbrowser://error?code=...&url=...` 本地错误页（Tender 风格），提供重试、返回、“用 Edge 打开”；不暴露底层 COM 错误串。
+- 地址栏显示：当前 URL（省略 scheme 与末尾 `/` 的展示形态，聚焦时显示完整）；不安全站点（http）显示“不安全”文字与警示色图标；`breezer://` 内部页显示对应名称。
+- 导航失败（DNS/连接/证书/超时）：导航到 `breezer://error?code=...&url=...` 本地错误页（Tender 风格），提供重试、返回、“用 Edge 打开”；不暴露底层 COM 错误串。
 - 证书错误与混合内容：不自动绕过；错误页给“返回”；DevTools 可用时按 Chromium 默认。
 
 ### 6.4 快捷键
@@ -286,10 +286,10 @@ TenderBrowser/
 - **缩放**：控制器 `ZoomFactor`；范围 25%–500%；按 host 存 `zoom` 表；缩放时地址栏右侧短暂显示 `125%` 徽标（1.5s 淡出）。
 - **HTML5 全屏**：`ContainsFullScreenElementChanged(true)` → 窗口进入全屏并隐藏标签条/工具栏/书签栏，WebView2 bounds 覆盖可用区；`false`/`Esc` 还原。`F11` 为窗口全屏（保留 chrome）。不进入独占全屏。
 - **DevTools**：`OpenDevToolsWindow()` 打开独立窗口；F12 可开关；`browser.devTools=false` 时禁用快捷键与菜单项（右键“检查”同样禁用）。
-- **查看源代码**：通过 CDP `Page.getResourceContent` 取主文档源码，在 `tenderbrowser://view-source?url=...` 内部页展示（等宽、行号、全选/复制）；失败回退对 URL 加 `view-source:` 尝试。
+- **查看源代码**：通过 CDP `Page.getResourceContent` 取主文档源码，在 `breezer://view-source?url=...` 内部页展示（等宽、行号、全选/复制）；失败回退对 URL 加 `view-source:` 尝试。
 - **打印**：`ShowPrintUI`（系统打印对话框）；PDF 由 WebView2 内置查看器渲染；打印/保存 PDF 走 WebView2。
 - **右键菜单**：接管 `ContextMenuRequested`，用自绘菜单（独立窗口）；项按上下文：链接（新标签打开 / 新窗口打开 / 复制链接 / 复制地址）、图片（新标签打开图片 / 图片另存为 / 复制图片地址）、选区（剪切/复制/粘贴/全选）、页面（后退/前进/刷新/打印/查看源代码/检查）；编辑命令走 CDP `Input.dispatchKeyEvent` 或页面 `document.execCommand` 双路兜底；菜单项用快捷键文字右对齐。
-- **外部协议**：`NavigationStarting` 遇到非 `http/https/file/tenderbrowser` 且非 `about:` 的 scheme（`mailto:`、`magnet:`、`tel:`、`weixin:` 等）：取消导航 → 弹确认（“在外部应用中打开 xxx？”+ 记住选择）→ `ShellExecuteW`；未记住前每次确认；不允许页面静默拉起未知协议。
+- **外部协议**：`NavigationStarting` 遇到非 `http/https/file/breezer` 且非 `about:` 的 scheme（`mailto:`、`magnet:`、`tel:`、`weixin:` 等）：取消导航 → 弹确认（“在外部应用中打开 xxx？”+ 记住选择）→ `ShellExecuteW`；未记住前每次确认；不允许页面静默拉起未知协议。
 - **权限**：`PermissionRequested`（摄像头、麦克风、位置、通知、剪贴板读取、屏幕共享等）：Tender `Dialog` 弹窗显示 origin、权限名、动作；按钮「阻止 / 仅此一次 / 始终允许」；持久化到 `permissions` 表并调 WebView2 对应 permission state（若 API 支持）；未响应/关闭 = 阻止。屏幕共享若 WebView2 不支持 `getDisplayMedia`，在权限提示中说明并拒绝。
 - **新窗口 / 弹窗**：`NewWindowRequested`：`userInitiated=true` 且 `disposition` 为 foreground-tab/new-window 时，按设置开新标签或新窗口（默认新标签；`window.open` 带 features 时新窗口）；`userInitiated=false` 一律拒绝并在状态区提示“已阻止弹窗”；同页重复弹窗不弹确认。
 - **自动填充 / 密码**：启用 WebView2 Profile 的通用自动填充与密码保存（`IsGeneralAutofillEnabled` / `IsPasswordAutosaveEnabled`，M0 核对 API 名称）；不自研、不导入其他浏览器密码库；清浏览数据可清除。
@@ -299,30 +299,30 @@ TenderBrowser/
 
 | 路由 | 类型 | 说明 |
 |---|---|---|
-| `tenderbrowser://newtab` | QML 页 | 新标签页（隐藏内容 HWND），地址栏显示 `新标签页` |
-| `tenderbrowser://settings` | QML 页 | 外观 / 浏览器 / 下载 / 路由与代理 / 默认浏览器 / 数据 / 关于 |
-| `tenderbrowser://history` | QML 页 | 搜索、按日分组、删除单条/清空 |
-| `tenderbrowser://bookmarks` | QML 页 | 搜索、编辑、删除、打开 |
-| `tenderbrowser://downloads` | QML 页 | 进行中 + 历史、继续/暂停/取消/打开/打开所在文件夹 |
-| `tenderbrowser://routing` | QML 页 | 规则列表/编辑、测试框、命中日志、代理 |
-| `tenderbrowser://diagnostics` | QML 页 | 版本、引擎、codec/API 自检、复制报告 |
-| `tenderbrowser://blocked` | 路由响应 HTML | 命中屏蔽规则时由 `RouteHandler` 返回（保持原 URL） |
-| `tenderbrowser://error` | 路由响应 HTML | 导航失败/代理不可达/被阻止的 Google 登录页 |
-| `tenderbrowser://view-source` | QML 页 | 源码查看 |
+| `breezer://newtab` | QML 页 | 新标签页（隐藏内容 HWND），地址栏显示 `新标签页` |
+| `breezer://settings` | QML 页 | 外观 / 浏览器 / 下载 / 路由与代理 / 默认浏览器 / 数据 / 关于 |
+| `breezer://history` | QML 页 | 搜索、按日分组、删除单条/清空 |
+| `breezer://bookmarks` | QML 页 | 搜索、编辑、删除、打开 |
+| `breezer://downloads` | QML 页 | 进行中 + 历史、继续/暂停/取消/打开/打开所在文件夹 |
+| `breezer://routing` | QML 页 | 规则列表/编辑、测试框、命中日志、代理 |
+| `breezer://diagnostics` | QML 页 | 版本、引擎、codec/API 自检、复制报告 |
+| `breezer://blocked` | 路由响应 HTML | 命中屏蔽规则时由 `RouteHandler` 返回（保持原 URL） |
+| `breezer://error` | 路由响应 HTML | 导航失败/代理不可达/被阻止的 Google 登录页 |
+| `breezer://view-source` | QML 页 | 源码查看 |
 
 - 内部 QML 页的切换不创建 WebView2 标签；每个"内部页"在标签里记录类型 + 参数，刷新/前进后退在内部页里禁用或走页面内按钮，切到普通 URL 时复用/新建 controller。
-- 内部路由不经过 `WebResourceRequested` 的 http/https 过滤；`blocked/error/view-source` 由 `RouteHandler` 直接响应（`CreateWebResourceResponse`），`WebView2 NavigationStarting` 看到 `tenderbrowser://` 时由宿主放行并转本地服务（M0 确认自定义 scheme 响应可用，即用本地 HTTP 回环映射替代也可，实现时二选一写入 HANDOFF）。
+- 内部路由不经过 `WebResourceRequested` 的 http/https 过滤；`blocked/error/view-source` 由 `RouteHandler` 直接响应（`CreateWebResourceResponse`），`WebView2 NavigationStarting` 看到 `breezer://` 时由宿主放行并转本地服务（M0 确认自定义 scheme 响应可用，即用本地 HTTP 回环映射替代也可，实现时二选一写入 HANDOFF）。
 
 ## 7. 数据与配置
 
-### 7.1 `config.ini`（QSettings IniFormat，`%APPDATA%\TenderBrowser\config.ini`）
+### 7.1 `config.ini`（QSettings IniFormat，`%APPDATA%\Breezer\config.ini`）
 
 | 键 | 默认 | 取值 / 说明 |
 |---|---|---|
 | `theme.mode` | `system` | `system` / `light` / `dark` |
 | `accent` | `cobalt` | Tender 20 色名（`Expressive` 同表） |
 | `motion.reduced` | `false` | 减少动效 |
-| `browser.homepage` | `tenderbrowser://newtab` | 启动主页 |
+| `browser.homepage` | `breezer://newtab` | 启动主页 |
 | `browser.searchEngine` | `bing` | `bing` / `baidu` / `google` / `duckduckgo` |
 | `browser.restoreSession` | `true` | 启动恢复上次会话 |
 | `browser.devTools` | `true` | 允许 F12 / 检查（发布版可在设置关） |
@@ -344,7 +344,7 @@ TenderBrowser/
 | `window.tabs.dragOut` | `true` | 标签拖出成新窗口 |
 | `history.maxItems` | `5000` | 超出裁剪最旧 |
 
-### 7.2 `browser.db`（SQLite，`%APPDATA%\TenderBrowser\browser.db`，WAL + busy_timeout）
+### 7.2 `browser.db`（SQLite，`%APPDATA%\Breezer\browser.db`，WAL + busy_timeout）
 
 ```sql
 CREATE TABLE IF NOT EXISTS history(
@@ -393,11 +393,11 @@ CREATE TABLE IF NOT EXISTS permissions(
 );
 ```
 
-- `history` 写入：导航完成且非 `tenderbrowser://`、非私密/内部页；同 URL upsert（count+1, last_visit=now, title 更新）；超过 `history.maxItems` 按 `last_visit` 裁剪。
+- `history` 写入：导航完成且非 `breezer://`、非私密/内部页；同 URL upsert（count+1, last_visit=now, title 更新）；超过 `history.maxItems` 按 `last_visit` 裁剪。
 - `downloads` 记录在下载状态变更时 upsert；重启时：`active/probing/queued` 改为 `paused`（可点继续，走 part 续传）；`done` 保留。
 - 清浏览数据：清 history / cookies+cache（`Profile.ClearBrowsingDataAsync` 或删除 WebView2 数据需先关闭所有 controller 并重启环境）/ downloads 记录（不删已完成文件，提示）；逐项确认。
 
-### 7.3 `session.json`（`%APPDATA%\TenderBrowser\session.json`）
+### 7.3 `session.json`（`%APPDATA%\Breezer\session.json`）
 
 ```json
 {"version":1,"cleanExit":true,"windows":[
@@ -412,7 +412,7 @@ CREATE TABLE IF NOT EXISTS permissions(
 ### 7.4 目录
 
 ```
-%APPDATA%\TenderBrowser\
+%APPDATA%\Breezer\
   config.ini
   browser.db
   session.json
@@ -467,7 +467,7 @@ CREATE TABLE IF NOT EXISTS permissions(
 - 匹配命中 → `GetDeferral()` → 线程池读文件/构造响应 → 回到 GUI 线程 `CreateWebResourceResponse` + `Complete()`；未命中直接放行。
 - 响应头：`Content-Type`、`Content-Length`、`Cache-Control: no-store`（localPage/localSite 默认 no-store 便于调试，可配）、`Access-Control-Allow-Origin: *`（仅 localSite 脚本/模块需要时；M0 测试后定）、`Content-Range`/`Accept-Ranges`。
 - **边界与兜底**：WebView2 文档指出 `WebResourceRequested` 不覆盖由 Service Worker/内部缓存直接应答的请求（M0 实测确认）。若绕过：对启用规则的主机在 `Page.addScriptToEvaluateOnNewDocument` 阶段注销/绕过 SW，或每标签用 CDP `Fetch.enable` 拦截；二选一后写入 HANDOFF；无法可靠拦截时在设置页明示“该站点由 Service Worker 提供服务，路由可能不生效”。
-- 不拦截 `tenderbrowser://`、`file://`、`devtools://`。
+- 不拦截 `breezer://`、`file://`、`devtools://`。
 - 安全：本地文件路径必须经 `QDir::cleanPath` + 根目录前缀检查；只读；单文件读取上限（如 512MB 流式读，不整读内存）；不执行本地目录里的可执行文件。
 
 ### 8.4 出口代理（Upstream proxy）
@@ -477,7 +477,7 @@ CREATE TABLE IF NOT EXISTS permissions(
   - `direct`：`AdditionalBrowserArguments` 传 `--no-proxy-server`（或等效）；下载引擎 `QNetworkProxy::NoProxy`。
   - `custom`：`--proxy-server=<scheme>://host:port` + `--proxy-bypass-list=<bypass>`；下载引擎显式 `QNetworkProxy`（同 host/port/bypass）。支持 HTTP 代理；SOCKS5 可选（M0 确认 Chromium/WebView2 与 QtNetwork 行为一致后再写进设置页）。
 - 修改代理需重建 WebView2 环境；实现为“保存后提示重启浏览器生效”，重启后生效；不在运行中强行换环境导致所有标签丢状态。
-- **失败语义**：自定义/系统代理不可达时，导航失败进入 `tenderbrowser://error?code=proxy`，页面说明“代理不可达（host:port）”，按钮：重试 / 改代理设置 / 切直连（显式动作）；下载失败报代理错误，**绝不静默改直连**。
+- **失败语义**：自定义/系统代理不可达时，导航失败进入 `breezer://error?code=proxy`，页面说明“代理不可达（host:port）”，按钮：重试 / 改代理设置 / 切直连（显式动作）；下载失败报代理错误，**绝不静默改直连**。
 - 浏览器自身更新/遥测无网络请求（无遥测，无需代理）。
 
 ### 8.5 本地静态服务（直接打开本地 HTML / 目录）
@@ -549,7 +549,7 @@ CREATE TABLE IF NOT EXISTS permissions(
 
 ### 9.5 CLI 探针
 
-`TenderBrowser.exe --download-probe <url> --download-out <dir> --download-probe-json <file> [--no-proxy|--proxy host:port] [--streams N] [--sha256 HEX]`：后台无窗跑完写 JSON（`probe/resumed/progress/done/stopped/failed` 事件数组 + 结果路径），退出码沿用 `0 成功 / 1 失败 / 2 校验不符 / 130 中断`；用于自动化验收，不开 GUI。
+`Breezer.exe --download-probe <url> --download-out <dir> --download-probe-json <file> [--no-proxy|--proxy host:port] [--streams N] [--sha256 HEX]`：后台无窗跑完写 JSON（`probe/resumed/progress/done/stopped/failed` 事件数组 + 结果路径），退出码沿用 `0 成功 / 1 失败 / 2 校验不符 / 130 中断`；用于自动化验收，不开 GUI。
 
 ### 9.6 验收
 
@@ -562,12 +562,12 @@ CREATE TABLE IF NOT EXISTS permissions(
 
 | 键 | 值 |
 |---|---|
-| `HKCU\Software\Classes\TenderBrowser.URL` | `(Default)=Tender Browser 文档`；`URL Protocol=""`；`DefaultIcon=(exe,0)` |
-| `...\TenderBrowser.URL\shell\open\command` | `"<exe>" --open-url "%1"` |
-| `HKCU\Software\Classes\TenderBrowser.html` | 可选，`.html/.htm` 的 ProgID |
-| `...\TenderBrowser.html\shell\open\command` | `"<exe>" --open "%1"` |
-| `HKCU\Software\TenderBrowser\Capabilities` | `ApplicationName=Tender 浏览器`、`ApplicationDescription=…`、`ApplicationIcon=<exe>,0`；`URLAssociations` 下 `http`=`TenderBrowser.URL`、`https`=`TenderBrowser.URL`；`FileAssociations`（仅当 `assoc.takeoverHtml`）`.html`/`.htm`=`TenderBrowser.html` |
-| `HKCU\Software\RegisteredApplications` | `TenderBrowser = Software\TenderBrowser\Capabilities` |
+| `HKCU\Software\Classes\Breezer.URL` | `(Default)=Breezer 文档`；`URL Protocol=""`；`DefaultIcon=(exe,0)` |
+| `...\Breezer.URL\shell\open\command` | `"<exe>" --open-url "%1"` |
+| `HKCU\Software\Classes\Breezer.html` | 可选，`.html/.htm` 的 ProgID |
+| `...\Breezer.html\shell\open\command` | `"<exe>" --open "%1"` |
+| `HKCU\Software\Breezer\Capabilities` | `ApplicationName=Breezer`、`ApplicationDescription=…`、`ApplicationIcon=<exe>,0`；`URLAssociations` 下 `http`=`Breezer.URL`、`https`=`Breezer.URL`；`FileAssociations`（仅当 `assoc.takeoverHtml`）`.html`/`.htm`=`Breezer.html` |
+| `HKCU\Software\RegisteredApplications` | `Breezer = Software\Breezer\Capabilities` |
 
 - 每次启动幂等确保能力键存在（仅首次或版本升级写；不覆盖用户选择的默认）。
 - 可选 `.html`：默认关闭；设置页开关；关闭时移除对应 `FileAssociations` 与 `.html` 的 OpenWith 声明（不删用户 UserChoice）。
@@ -575,15 +575,15 @@ CREATE TABLE IF NOT EXISTS permissions(
 
 ### 10.2 设为默认流程
 
-1. 设置页“默认浏览器”卡片：显示当前是否默认（`IApplicationAssociationRegistration::QueryCurrentDefault(L"https", AT_URLPROTOCOL, AL_EFFECTIVE)`，失败回退读注册表 `Shell\Associations\UrlAssociations\https\UserChoice` / `UserChoiceLatest` 的 ProgId），按钮「设为默认浏览器」→ `ShellExecute` 打开 `ms-settings:defaultapps?registeredAppUser=TenderBrowser`（不支持则退回 `ms-settings:defaultapps`），并附图示说明“在列表中找到 Tender 浏览器 → 设为默认”。
+1. 设置页“默认浏览器”卡片：显示当前是否默认（`IApplicationAssociationRegistration::QueryCurrentDefault(L"https", AT_URLPROTOCOL, AL_EFFECTIVE)`，失败回退读注册表 `Shell\Associations\UrlAssociations\https\UserChoice` / `UserChoiceLatest` 的 ProgId），按钮「设为默认浏览器」→ `ShellExecute` 打开 `ms-settings:defaultapps?registeredAppUser=Breezer`（不支持则退回 `ms-settings:defaultapps`），并附图示说明“在列表中找到 Breezer → 设为默认”。
 2. **可选加速路径（M6 spike，不阻塞主路径）**：复用 Tender `third_party/UserChoiceLatestHash` 计算并写 `UserChoice/UserChoiceLatest`（仅用户点击“一键设为默认”时）。注意 Tender 现有实现针对 `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\`（扩展名），而协议在 `HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http|https\`；必须先写 `--assoc-probe` 在本机 build 26300 上验证哈希算法与键位，再决定是否启用。失败/被系统忽略则只保留步骤 1，并在 UI 不提示“一键成功”。**M6 实测（2026-12-25）**：对本机现有 `https`/`http` UserChoiceLatest 哈希（`8t+J6ILY8Eg=` / `usmNk9P7bTs=`）尝试 assoc=`https`/`http` 与三种 salt 排列均不匹配 → **不启用 UserChoiceLatest 写入**，仅保留 Settings 深链。
 3. 启动时检查默认状态（不弹窗）；设置页卡片显示“当前不是默认浏览器”并给按钮；系统更新重置后同样只做非打扰提示。
 4. `--assoc-probe <file>`：输出能力键存在性、当前默认 http/https ProgId、命令字符串、`.html` 状态；只读（不写 UserChoice）。
 
 ### 10.3 命令行与单实例
 
-- 语法：`TenderBrowser.exe [--open-url <url>] [--open <path>] [--new-tab <url>] [--new-window <url>] [--incognito]`（incognito 可在 M3 之后评估，v1 不承诺）；无参数启动新标签页（或恢复会话）。
-- 单实例：`QLocalServer("TenderBrowser.SingleInstance")`、`UserAccessOption`；先 200ms 探测连接已有实例，成功则发送消息后退出；消息格式（纯文本行，禁止控制字符）：
+- 语法：`Breezer.exe [--open-url <url>] [--open <path>] [--new-tab <url>] [--new-window <url>] [--incognito]`（incognito 可在 M3 之后评估，v1 不承诺）；无参数启动新标签页（或恢复会话）。
+- 单实例：`QLocalServer("Breezer.SingleInstance")`、`UserAccessOption`；先 200ms 探测连接已有实例，成功则发送消息后退出；消息格式（纯文本行，禁止控制字符）：
   - `open-url:<url>\n`
   - `open:<path>\n`
   - `new-tab:<url>\n`
@@ -597,7 +597,7 @@ CREATE TABLE IF NOT EXISTS permissions(
 ### 10.4 与 Tender 的关系（不修改 Tender）
 
 - 浏览器是普通顶层窗口 → Tender 的 `WindowTracker` 自动枚举进 metro 任务栏 / Alt+Tab / 切换器；只需正确 AppUserModelID、窗口标题、exe 图标。
-- 铜雀应用锁：用户可在 Tender 规则里添加 `TenderBrowser.exe`（Tender 现有能力，无需浏览器配合）。
+- 铜雀应用锁：用户可在 Tender 规则里添加 `Breezer.exe`（Tender 现有能力，无需浏览器配合）。
 - Tender 截图/OCR 可抓屏幕上的浏览器内容（无需浏览器配合）。
 - Tender 的 `Win+方向`/贴靠只作用于 Tender 自己的窗口：浏览器自己实现窗口贴靠/最大化；Tender 自研 SnapAssist 是否纳入第三方窗口在 M6 验证；若需要改 Tender，须单独向用户申请，默认不改。
 - 不共享 `config.ini`；首次启动可读取 Tender 的 `theme.mode`/`accent` 作为初始外观（只读，之后独立）。
@@ -651,11 +651,11 @@ CREATE TABLE IF NOT EXISTS permissions(
 | **M5 数据与诊断** | SQLite 各表、session 恢复、书签/历史 UI、清数据、诊断页、主题/强调色 | `ctest`；重启恢复；异常退出恢复；清数据验证 |
 | **M6 默认浏览器与发布** | 能力注册、默认检测、设置深链、assoc-probe、单实例转发、Tender 任务栏验证、打包/安装脚本 | 默认浏览器全链路；外部链接点击；重启/更新后检查；Tender metro 任务栏/Alt+Tab 截图；干净目录启动 |
 
-**开发/部署约定（沿用 Tender 工作方式）**：构建 `cmake --build --preset windows-msvc-release --target TenderBrowser TenderBrowserTests --parallel 8`；测试 `ctest --preset windows-msvc-release --output-on-failure`；绿后直接部署 `build/release/Release/TenderBrowser.exe` → `dist/`（dist 需含 Qt 运行时；`tools/package.ps1` 负责 windeployqt + WebView2Loader.dll）；自动部署不等待用户点名。
+**开发/部署约定（沿用 Tender 工作方式）**：构建 `cmake --build --preset windows-msvc-release --target Breezer BreezerTests --parallel 8`；测试 `ctest --preset windows-msvc-release --output-on-failure`；绿后直接部署 `build/release/Release/Breezer.exe` → `dist/`（dist 需含 Qt 运行时；`tools/package.ps1` 负责 windeployqt + WebView2Loader.dll）；自动部署不等待用户点名。
 
 **2026-12-24 范围裁决（用户）**：M1 简化为「标签条/工具栏/omnibox/收藏夹栏（带文件夹）；主菜单只做 缩放(- 100% + 全屏)/下载/设置；右键菜单只做 检查」；其余窗体壳与快捷键由实现自定。已落地并验证，细节与限制见 `docs/HANDOFF.md` §6。
 
-**2026-12-25 进度**：M3 路由与代理、M4 分段下载引擎、M5 数据与诊断均已落地并验证（M5 含 history 表与历史页、书签管理页、omnibox 本地建议（独立非聚焦 tool 窗）、favicon 抓取、清浏览数据（SQLite + `ClearBrowsingData`）、`tenderbrowser://diagnostics`、20 色强调色/搜索引擎、站点权限管理、下载移除记录与完成 Toast、新标签页常用站点；39 tests 全绿）；实现、验证与限制见 `docs/HANDOFF.md` §8/§9/§10。**M6 默认浏览器与发布 + M5 余项已落地并验证**（HKCU 能力注册/默认检测/Settings 深链/`--assoc-probe`/`--register-assoc`/`--uninstall-cleanup`、单实例 QLocalServer 转发、AUMID 与多尺寸 DIB 图标、`tools/install.ps1`、关闭前确认+优雅暂停、Toast 队列+悬停暂停、favicon 落库、历史条数上限、sync 脚本保护 accent 段；42 tests 全绿）——见 `docs/HANDOFF.md` §11。**全部里程碑完成。**
+**2026-12-25 进度**：M3 路由与代理、M4 分段下载引擎、M5 数据与诊断均已落地并验证（M5 含 history 表与历史页、书签管理页、omnibox 本地建议（独立非聚焦 tool 窗）、favicon 抓取、清浏览数据（SQLite + `ClearBrowsingData`）、`breezer://diagnostics`、20 色强调色/搜索引擎、站点权限管理、下载移除记录与完成 Toast、新标签页常用站点；39 tests 全绿）；实现、验证与限制见 `docs/HANDOFF.md` §8/§9/§10。**M6 默认浏览器与发布 + M5 余项已落地并验证**（HKCU 能力注册/默认检测/Settings 深链/`--assoc-probe`/`--register-assoc`/`--uninstall-cleanup`、单实例 QLocalServer 转发、AUMID 与多尺寸 DIB 图标、`tools/install.ps1`、关闭前确认+优雅暂停、Toast 队列+悬停暂停、favicon 落库、历史条数上限、sync 脚本保护 accent 段；42 tests 全绿）——见 `docs/HANDOFF.md` §11。**全部里程碑完成。**
 
 ## 13. 验证策略与 CLI
 

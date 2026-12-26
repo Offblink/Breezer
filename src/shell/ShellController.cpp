@@ -47,10 +47,10 @@
 
 #include <algorithm>
 
+#include <windows.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shobjidl.h>
-#include <windows.h>
 
 namespace {
 
@@ -429,6 +429,41 @@ void shellOpenExternal(const QString &url)
     ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+bool isQuickWindowHwnd(HWND hwnd)
+{
+    if (!hwnd)
+        return false;
+    const auto windows = QGuiApplication::allWindows();
+    for (QWindow *w : windows) {
+        if (w && qobject_cast<QQuickWindow *>(w)
+            && reinterpret_cast<HWND>(w->winId()) == hwnd)
+            return true;
+    }
+    return false;
+}
+
+// Windows 11 paints a 1px square DWM border around top-level windows (even
+// frameless Qt.Popup windows), which shows through rounded alpha corners as a
+// "transparent square frame". Strip frame styles and disable DWM corners/border
+// for every QML window we own, matching the main browser window.
+void styleFramelessQuickWindow(HWND hwnd)
+{
+    if (!hwnd || !isQuickWindowHwnd(hwnd))
+        return;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    const LONG_PTR cleaned = style & ~(WS_BORDER | WS_DLGFRAME | WS_CAPTION);
+    if (cleaned != style) {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, cleaned);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    const DWORD cornerPref = 1; // DWMWCP_DONOTROUND
+    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &cornerPref,
+                          sizeof(cornerPref));
+    const DWORD borderColor = 0xFFFFFFFE; // DWMWA_COLOR_NONE
+    DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &borderColor, sizeof(borderColor));
+}
+
 // Intercepts WM_CLOSE on every browser main window so closing with active
 // downloads can ask for confirmation (Qt 6 QQuickWindow::closing cannot cancel
 // a close). Non-browser top-level windows (dialogs/popups) pass through.
@@ -440,7 +475,13 @@ public:
         if (eventType != "windows_generic_MSG" && eventType != "windows_dispatcher_MSG")
             return false;
         MSG *msg = static_cast<MSG *>(message);
-        if (!msg || msg->message != WM_CLOSE)
+        if (!msg)
+            return false;
+        if (msg->message == WM_SHOWWINDOW && msg->wParam) {
+            styleFramelessQuickWindow(msg->hwnd);
+            return false;
+        }
+        if (msg->message != WM_CLOSE)
             return false;
         for (const QPointer<ShellController> &w : g_windows) {
             if (!w || !w->mainWindow())
@@ -489,7 +530,7 @@ bool ShellController::start()
         QString storeError;
         if (!g_store->open(QDir(m_options.configDir).filePath(QStringLiteral("browser.db")),
                            &storeError))
-            qWarning().noquote() << "TenderBrowser: store open failed:" << storeError;
+            qWarning().noquote() << "Breezer: store open failed:" << storeError;
     }
     m_store = g_store;
     m_settings = std::make_unique<QSettings>(
@@ -512,7 +553,7 @@ bool ShellController::start()
         if (needs) {
             QString err;
             if (!db.registerCapabilities(tb::DefaultBrowser::exePath(), m_takeoverHtml, &err))
-                qWarning().noquote() << "TenderBrowser: assoc register:" << err;
+                qWarning().noquote() << "Breezer: assoc register:" << err;
             refreshDefaultBrowser();
         }
     }
@@ -546,7 +587,7 @@ bool ShellController::start()
         QString routeError;
         if (!g_routeRules->load(QDir(m_options.configDir).filePath(QStringLiteral("routing.json")),
                                 &routeError))
-            qWarning().noquote() << "TenderBrowser: routing.json:" << routeError;
+            qWarning().noquote() << "Breezer: routing.json:" << routeError;
         g_routeRules->setEnabled(m_routingEnabled);
     }
     setupRouteWatcher(false);
@@ -566,17 +607,17 @@ bool ShellController::start()
 
     m_qml = new QQmlApplicationEngine(this);
     m_qml->rootContext()->setContextProperty(QStringLiteral("browser"), this);
-    m_qml->loadFromModule(QStringLiteral("TenderBrowser"), QStringLiteral("BrowserWindow"));
+    m_qml->loadFromModule(QStringLiteral("Breezer"), QStringLiteral("BrowserWindow"));
     if (m_qml->rootObjects().isEmpty()) {
-        qWarning() << "TenderBrowser: failed to load BrowserWindow.qml";
+        qWarning() << "Breezer: failed to load BrowserWindow.qml";
         return false;
     }
     m_window = qobject_cast<QQuickWindow *>(m_qml->rootObjects().constFirst());
     if (!m_window) {
-        qWarning() << "TenderBrowser: root object is not a QQuickWindow";
+        qWarning() << "Breezer: root object is not a QQuickWindow";
         return false;
     }
-    m_window->setIcon(QIcon(QStringLiteral(":/icons/tenderbrowser.ico")));
+    m_window->setIcon(QIcon(QStringLiteral(":/icons/breezer.ico")));
 
     // ---- initial window geometry ----
     QRect geom;
@@ -603,9 +644,16 @@ bool ShellController::start()
     }
     m_window->setGeometry(geom);
     m_normalGeometry = geom;
+    m_window->setProperty("normalGeometry", QRectF(geom));
+    if (maximized) {
+        QScreen *targetScreen = QGuiApplication::screenAt(geom.center());
+        if (!targetScreen)
+            targetScreen = QGuiApplication::primaryScreen();
+        const QRect avail = targetScreen ? targetScreen->availableGeometry() : geom;
+        m_window->setGeometry(avail);
+        m_window->setProperty("maximized", true);
+    }
     m_window->show();
-    if (maximized)
-        m_window->showMaximized();
 
     const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
     // QML surface draws the 28px corner (same as Tender FileWindow); disable
@@ -622,14 +670,20 @@ bool ShellController::start()
     });
     connect(m_window, &QQuickWindow::widthChanged, this, [this](int) {
         if (m_window && !(m_window->windowStates()
-                          & (Qt::WindowMaximized | Qt::WindowFullScreen)))
+                          & (Qt::WindowMaximized | Qt::WindowFullScreen))
+            && !m_window->property("maximized").toBool()
+            && !m_window->property("snapped").toBool()
+            && !m_window->property("maxAnimating").toBool())
             m_normalGeometry = m_window->geometry();
         applyBounds();
         applyWindowRegion();
     });
     connect(m_window, &QQuickWindow::heightChanged, this, [this](int) {
         if (m_window && !(m_window->windowStates()
-                          & (Qt::WindowMaximized | Qt::WindowFullScreen)))
+                          & (Qt::WindowMaximized | Qt::WindowFullScreen))
+            && !m_window->property("maximized").toBool()
+            && !m_window->property("snapped").toBool()
+            && !m_window->property("maxAnimating").toBool())
             m_normalGeometry = m_window->geometry();
         applyBounds();
         applyWindowRegion();
@@ -668,7 +722,7 @@ bool ShellController::start()
         applyBounds();
     });
     connect(m_env, &WebView2Env::failed, this, [this](const QString &message) {
-        qWarning().noquote() << "TenderBrowser engine error:" << message;
+        qWarning().noquote() << "Breezer engine error:" << message;
     });
     if (m_env->isReady()) {
         m_webView2Version = m_env->runtimeVersion();
@@ -749,7 +803,7 @@ bool ShellController::start()
             const QJsonObject t = v.toObject();
             QString u = t.value(QStringLiteral("url")).toString();
             if (u.isEmpty() && t.value(QStringLiteral("internal")).toString() == QLatin1String("newtab"))
-                u = QStringLiteral("tenderbrowser://newtab");
+                u = QStringLiteral("breezer://newtab");
             if (!u.isEmpty())
                 urls.append(u);
         }
@@ -1084,9 +1138,11 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         m_htmlFullScreen = full;
         setFullScreenInternal(full);
     });
+    connect(engine, &BrowserEngine::contentFocused, this,
+            [this]() { emit chromeDismissRequested(); }, Qt::DirectConnection);
     connect(engine, &WebView2Engine::downloadEvent, this, &ShellController::onDownloadEvent);
     connect(engine, &BrowserEngine::failed, this, [](const QString &message) {
-        qWarning().noquote() << "TenderBrowser engine error:" << message;
+        qWarning().noquote() << "Breezer engine error:" << message;
     });
 
     tab.engine = engine;
@@ -1116,7 +1172,10 @@ void ShellController::applyWindowRegion()
     const bool maximized = (m_window->windowStates() & Qt::WindowMaximized) != 0;
     const bool fullscreen = m_window->windowStates() & Qt::WindowFullScreen
         || m_window->visibility() == QWindow::FullScreen;
-    if (maximized || fullscreen) {
+    const bool shellMax = m_window->property("maximized").toBool();
+    const bool shellSnapped = m_window->property("snapped").toBool();
+    const bool shellFullscreen = m_window->property("fullscreen").toBool();
+    if (maximized || fullscreen || shellMax || shellSnapped || shellFullscreen) {
         SetWindowRgn(hwnd, nullptr, TRUE);
         return;
     }
@@ -1150,6 +1209,22 @@ void ShellController::updateContentGeometry(qreal x, qreal y, qreal w, qreal h)
 {
     m_contentLogical = QRectF(x, y, w, h);
     applyBounds();
+}
+
+void ShellController::refreshWindowFrame()
+{
+    applyBounds();
+    applyWindowRegion();
+}
+
+QRect ShellController::screenAvailableGeometry(int x, int y) const
+{
+    QScreen *screen = QGuiApplication::screenAt(QPoint(x, y));
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+    if (!screen)
+        return QRect(0, 0, 1920, 1080);
+    return screen->availableGeometry();
 }
 
 void ShellController::syncActive(bool all)
@@ -1817,7 +1892,8 @@ void ShellController::openInEdge(const QString &url)
         else
             target = t->url;
     }
-    if (target.startsWith(QLatin1String("tenderbrowser://")))
+    if (target.startsWith(QLatin1String("breezer://"))
+        || target.startsWith(QLatin1String("tenderbrowser://")))
         return;
     openWithEdge(target);
 }
@@ -2115,7 +2191,7 @@ void ShellController::copyDiagnosticsReport()
 {
     const QVariantMap d = diagnostics();
     QStringList lines;
-    lines << QStringLiteral("TenderBrowser 诊断报告");
+    lines << QStringLiteral("Breezer 诊断报告");
     lines << QStringLiteral("时间: %1").arg(d.value(QStringLiteral("timestamp")).toString());
     lines << QStringLiteral("版本: %1").arg(d.value(QStringLiteral("appVersion")).toString());
     lines << QStringLiteral("WebView2 Runtime: %1").arg(d.value(QStringLiteral("webView2Version")).toString());
@@ -2330,7 +2406,8 @@ void ShellController::setFullScreenInternal(bool on)
     if (on) {
         if (m_fullScreen)
             return;
-        m_wasMaximized = (m_window->windowStates() & Qt::WindowMaximized) != 0;
+        m_wasMaximized = (m_window->windowStates() & Qt::WindowMaximized) != 0
+            || m_window->property("maximized").toBool();
         m_fullScreen = true;
         m_window->showFullScreen();
         applyWindowRegion();
@@ -2340,10 +2417,20 @@ void ShellController::setFullScreenInternal(bool on)
             return;
         m_fullScreen = false;
         m_htmlFullScreen = false;
-        if (m_wasMaximized)
-            m_window->showMaximized();
-        else
+        if (m_wasMaximized) {
+            if (m_window->property("maximized").toBool()) {
+                m_window->showNormal();
+                QScreen *scr = QGuiApplication::screenAt(m_window->geometry().center());
+                if (!scr)
+                    scr = QGuiApplication::primaryScreen();
+                if (scr)
+                    m_window->setGeometry(scr->availableGeometry());
+            } else {
+                m_window->showMaximized();
+            }
+        } else {
             m_window->showNormal();
+        }
         applyWindowRegion();
         emit fullScreenChanged();
     }
@@ -3545,7 +3632,7 @@ void ShellController::switchToDirectProxy()
     m_proxy = p;
     m_proxyRestartPending = (p != m_activeProxy);
     emit proxyChanged();
-    showStatus(QStringLiteral("已切换为直连；重启 TenderBrowser 后生效"));
+    showStatus(QStringLiteral("已切换为直连；重启 Breezer 后生效"));
 }
 
 QString ShellController::localFilePath(const QString &url) const
@@ -3828,7 +3915,7 @@ void ShellController::refreshDefaultBrowser()
 void ShellController::openDefaultAppsSettings()
 {
     if (tb::DefaultBrowser::openDefaultAppsSettings())
-        showStatus(QStringLiteral("已打开 Windows 默认应用设置：找到 TenderBrowser 并设为默认"));
+        showStatus(QStringLiteral("已打开 Windows 默认应用设置：找到 Breezer 并设为默认"));
     else
         showStatus(QStringLiteral("无法打开 Windows 默认应用设置"));
     refreshDefaultBrowser();
@@ -4354,12 +4441,12 @@ QJsonObject ShellController::geometryReport() const
 bool ShellController::writeJson(const QString &path, const QJsonObject &object)
 {
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
-        qWarning() << "TenderBrowser: cannot create dir for" << path;
+        qWarning() << "Breezer: cannot create dir for" << path;
         return false;
     }
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        qWarning() << "TenderBrowser: cannot write" << path;
+        qWarning() << "Breezer: cannot write" << path;
         return false;
     }
     file.write(QJsonDocument(object).toJson(QJsonDocument::Indented));
@@ -4413,7 +4500,7 @@ void ShellController::runEvalProbe()
     }
     QFile scriptFile(m_options.evalFile);
     if (!scriptFile.open(QIODevice::ReadOnly)) {
-        qWarning() << "TenderBrowser: cannot read eval script" << m_options.evalFile;
+        qWarning() << "Breezer: cannot read eval script" << m_options.evalFile;
         finishAndQuit();
         return;
     }
@@ -4505,12 +4592,12 @@ void ShellController::runGrab()
     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
     if (img.isNull()) {
-        qWarning() << "TenderBrowser: window capture failed";
+        qWarning() << "Breezer: window capture failed";
     } else if (!QDir().mkpath(QFileInfo(m_options.grabFile).absolutePath())
                || !img.save(m_options.grabFile)) {
-        qWarning() << "TenderBrowser: cannot save grab" << m_options.grabFile;
+        qWarning() << "Breezer: cannot save grab" << m_options.grabFile;
     } else {
-        qInfo().noquote() << "TenderBrowser: grabbed" << m_options.grabFile
+        qInfo().noquote() << "Breezer: grabbed" << m_options.grabFile
                           << img.width() << "x" << img.height();
     }
     finishAndQuit();
@@ -4735,6 +4822,10 @@ bool ShellController::loadSessionInto(LaunchOptions *forFirst, QVector<QJsonObje
     if (!f.open(QIODevice::ReadOnly))
         return false;
     const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    // A normal exit writes clean=true; only crash/kill/power-loss sessions
+    // (clean=false from the periodic save) are restored on the next launch.
+    if (root.value(QStringLiteral("clean")).toBool(false))
+        return false;
     const QJsonArray windows = root.value(QStringLiteral("windows")).toArray();
     if (windows.isEmpty())
         return false;
@@ -4747,10 +4838,10 @@ bool ShellController::loadSessionInto(LaunchOptions *forFirst, QVector<QJsonObje
             if (!u.isEmpty())
                 urls.append(u);
             else if (t.value(QStringLiteral("internal")).toString() == QLatin1String("newtab"))
-                urls.append(QStringLiteral("tenderbrowser://newtab"));
+                urls.append(QStringLiteral("breezer://newtab"));
         }
         if (urls.isEmpty())
-            urls.append(QStringLiteral("tenderbrowser://newtab"));
+            urls.append(QStringLiteral("breezer://newtab"));
         return urls;
     };
 
@@ -4806,9 +4897,20 @@ void ShellController::saveWindowGeometry()
 {
     if (m_isChild || !m_window || !m_settings)
         return;
-    const bool maximized = (m_window->windowStates() & Qt::WindowMaximized) != 0;
-    const QRect g = maximized && m_normalGeometry.isValid() ? m_normalGeometry
-                                                            : m_window->geometry();
+    const bool nativeMax = (m_window->windowStates() & Qt::WindowMaximized) != 0;
+    const bool shellMax = m_window->property("maximized").toBool();
+    const bool shellSnapped = m_window->property("snapped").toBool();
+    const bool maximized = nativeMax || shellMax;
+    QRect g = m_window->geometry();
+    if (shellMax || shellSnapped) {
+        const QRectF nr = m_window->property("normalGeometry").toRectF();
+        if (nr.isValid() && nr.width() >= 200 && nr.height() >= 150)
+            g = nr.toRect();
+        else if (m_normalGeometry.isValid())
+            g = m_normalGeometry;
+    } else if (maximized && m_normalGeometry.isValid()) {
+        g = m_normalGeometry;
+    }
     m_settings->setValue(QStringLiteral("window.geometry"),
                          QStringLiteral("%1,%2,%3,%4").arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height()));
     m_settings->setValue(QStringLiteral("window.maximized"), maximized);
