@@ -393,7 +393,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
   - 转发失败（显式请求但无法构造合法消息/路径不存在）按启动新实例处理。
 - **AUMID 与图标**：
   - `SetCurrentProcessExplicitAppUserModelID(L"Breezer")`；`QGuiApplication::setWindowIcon` + 主窗 `setIcon` 使用 `:/icons/breezer.ico`。
-  - `assets/breezer.ico`（9 档 16–256，手写 DIB + AND 掩码，cobalt 圆角方块 + 白色地球）与 `assets/breezer.rc`（`1 ICON`）；CMake 启用 `RC` 并 `qt_add_resources` 打进 Qt 资源。
+  - `assets/breezer.ico`（9 档 16–256，手写 DIB + AND 掩码；2026-12-26 已改为蓝色圆角渐变方块 + 白色三叶清风旋涡、无字母；后续用户又要求改为绿色树叶主题，见 §12.9）与 `assets/breezer.rc`（`1 ICON`）；CMake 启用 `RC` 并 `qt_add_resources` 打进 Qt 资源。
 - **设置页**：新增「默认浏览器」卡片（当前是否默认、设为默认按钮、接管 `.html/.htm` 开关、说明文案）与「关闭前确认进行中的下载」开关；「数据」区新增历史记录条数上限（−/+ 500，100–100000，立即裁剪）。
 - **安装脚本**：`tools/install.ps1`（照 Tender 模式：固定 `%LOCALAPPDATA%\Programs\Breezer`、停目标路径实例、复制、SHA256 校验、启动；`-Check` / `-NoStart` / `-Source` / `-Target`）。
 - **关闭确认**（`browser.confirmCloseWithDownloads`，默认开）：原生 `WM_CLOSE` 事件过滤器拦截主窗关闭 → 有 active/queued/probing 下载且开关开时弹独立 `closeConfirmDialog` 窗口；「仍要关闭」→ 先同步暂停所有下载（`DownloadManager::pauseAll()` + 最多 500ms `processEvents` 等 abort 回调落 sidecar/写 DB paused）→ 关闭窗口；正常无下载关闭直接关；探针 `--quit-after` 不弹。
@@ -453,4 +453,95 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 - Toast 同时只显示一条（队列按到达顺序，无堆叠）；悬停暂停只在桌面指针悬停时生效。
 - favicon 仅缓存最近 500 个 host，最大 64KB/条；清 cookies 或历史会同时清 favicon。
 - Service Worker 应答仍绕过路由（M0/M3 限制不变）。
+
+---
+
+## 12. 下一轮需求（2026-12-26 用户提出，尚未实现）
+
+> 用户要求先记入 handoff，本轮不实现。以下按提出顺序整理，含现状、涉及文件、风险/验收提示；截图存 `docs/shots/handoff-next-*.png`。
+
+### 12.1 收藏夹横栏改为“靠近时弹出”
+
+- 现状：书签栏常驻占 34px（`BrowserWindow.qml` 的 `bookmarkBarHeight`，计入 `chromeHeight`）；显示条件 `browser.bookmarksBarVisible`（设置里的“显示书签栏”只控制是否显示）。
+- 目标：默认不占布局高度；鼠标靠近窗口顶部/工具栏下沿时自动弹出（覆盖层或临时占位），移开后延迟收起；保留设置开关语义。
+- 待定：触发区厚度（热区不抢标签/工具栏）、延迟/动画时长、是否允许固定展开、弹出时是否挤压 WebView2 或悬浮覆盖、与 12.2 高度压缩的联动。
+- 落点：`qml/BrowserWindow.qml`（`chromeHeight`、`bookmarkBar`、`contentArea`/`reportGeometry`）、`qml/WindowShell.qml`（顶部 grip 5px 不能抢触发）、`docs/UIUX.md` §4.4。
+
+### 12.2 进一步缩小标签 + 导航栏高度（“刘海太厚重”）
+
+- 现状：逻辑高度 `tabStrip 44 + toolbar 52 = 96`；标签高 36、新旧窗口控制 36×32、`NavButton`/omnibox 高 40。
+- 目标：进一步降低顶部 chrome 总高度（具体数值待用户拍定），更轻薄的顶部栏。
+- 必须同步：`tabStripHeight`/`toolbarHeight`/`chromeHeight`、`tabList` 高度（36 + topMargin 4）与标签内容垂直对齐、`NavButton`/omnibox/右侧按钮高度、`findBar`/`bookmarkBar` 出现位置、`contentArea` 与 WebView2 bounds、WindowShell 顶部 5px resize grip、`winControls` 命中区、150% DPI 实机验证。
+- 落点：`qml/BrowserWindow.qml`、`qml/WindowShell.qml`、`docs/UIUX.md` §3.1/§4.1/§4.2。
+
+### 12.3 密码管理器现状与 Edge Cookie 导入
+
+- 现状：**无密码管理器**（`BrowserStore` 无 passwords 表，设置页无密码库，旧 SPEC v1 明确不做自研密码库；WebView2 默认表单自动填充行为未做产品化封装）。**无 cookie 导入功能**。
+- Cookie 现状：WebView2 使用独立 user data dir（默认 `%APPDATA%\Breezer\WebView2`，`--config-dir` 时为 `<configDir>/WebView2`），与 Edge profile 不共享；`WebView2Engine` 已有 `ICoreWebView2CookieManager` 使用（下载/探测路径取 `GetCookies`，见 `src/engine/WebView2Engine.cpp` 约 1256–1306 行），但无导入/导出 UI。
+- Edge cookie 位置参考：`%LOCALAPPDATA%\Microsoft\Edge\User Data\<profile>\Network\Cookies`（SQLite）；值通常受 Windows DPAPI 保护，新版 Chromium/Edge 还会用 App-Bound Encryption（跨应用解密困难）。需要先做 spike 验证本机 Edge 版本能否读出/解密、以及注入 WebView2（`ICoreWebView2CookieManager::AddOrUpdateCookie`，注意 HttpOnly/SameSite/expires/domain/path/secure）是否可行；若不可行给出替代方案（从 Edge 导出 cookies.txt/Netscape 格式导入、切换为共享/接管 Edge profile 的风险、或用户手动登录一次后由 Breezer 自身持久化）。
+- 密码库需求可能推翻旧决定，需用户确认范围（主密码/DPAPI/Windows Credential Manager、保存/填充/生成、自动填充集成方式——WebView2 无直接密码库 API，可能需 DOM/CDP 注入或拦截表单、导入 Edge 密码）。
+- 落点：`src/core/BrowserStore.*`、`src/engine/WebView2Engine.*`、`src/shell/ShellController.*`、`qml/SettingsPage.qml`、`docs/SPEC.md`。
+
+### 12.4 新标签页“常用站点”悬停右上角删除按钮 + 事件穿透
+
+- 现状：`NewTabPage.qml` 的 top sites tile 只有整块 `MouseArea` 单击打开，无删除入口；数据来源 `browser.topSites`（`ShellController::topSites()`，来自 history）。
+- 目标：鼠标悬停 tile 时右上角出现删除按钮；点击删除该常用站点；必须阻止事件穿透（点删除按钮不能同时打开网站），注意 hover 状态在子按钮上的保持（参考 Toast 的 `HoverHandler`/父子 `MouseArea` 层级问题）、键盘可达、删除语义（从 history 移除还是仅隐藏 topSite）与撤销/二次确认。
+- 落点：`qml/NewTabPage.qml` tile；可复用 `BrowserStore::removeHistory` / `ShellController::removeHistory`（已有），并同步 `historyStoreChanged`/topSites 刷新。
+
+### 12.5 新标签页底部快捷 chips 未居中（`docs/shots/handoff-next-01-chips.png`）
+
+- 现状：`NewTabPage.qml` 的 `QuickChip`（设置/历史/书签/下载）高 32，内部 `Row` 用 `anchors.centerIn: parent`，但文字视觉未居中（截图：历史/书签/下载文字整体偏上且与图标组不居中）。
+- 目标：图标 + 文字作为整体在按钮内水平/垂直居中；核对中文字体 fallback（Segoe UI + 系统中文）基线、`Row` 高度/verticalAlignment、implicit 宽度与 padding；同款 chips/按钮一并检查。
+- 落点：`qml/NewTabPage.qml` `QuickChip`（及相似组件）。
+
+### 12.6 Win+方向键无响应 + 原生候选框找不到 Breezer（`docs/shots/handoff-next-02-snap-candidates.png`）
+
+- 现状：鼠标拖边/顶边由自研 `WindowSnapDrag` + `WindowShell` 处理（贴靠预览/半屏/四角/顶边最大已实现）；**没有 Win+Left/Right/Up/Down 响应**；窗口未加入原生 Snappable 样式，Win+方向键的原生候选框（Snap Assist/Snap Layouts，截图里 Tender、Edge、omp 都在、Breezer 不在）找不到 Breezer。
+- 参考 Tender：`enableNativeSnapStyles`（补 `WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU`，`WM_NCCALCSIZE` 返回 0 吞掉原生 frame）；`HotkeyHook` 拦截 Win+方向键调 `snapWindow`；自研 SnapAssist/预览窗。Breezer 目前无全局热键钩子（SPEC 原则之一是不抢 Tender 的 Win/Alt 钩子，需重新确认）。
+- 目标：让 Win+方向键可用（优先原生 snappable + 必要时钩子），并让 Windows 原生贴靠候选/Snap Assist 能识别 Breezer；与 `WindowShell.maximized/snapped/normalGeometry`、自研 `WindowSnapDrag` 状态机一致；不影响普通键盘输入/系统快捷键。
+- 落点：`src/shell/ShellController.cpp`（原生窗口样式/WM_NCCALCSIZE/可选热键钩子）、`qml/WindowShell.qml`、`qml/WindowSnapDrag.qml`。
+
+### 12.7 窗口打开/关闭渐显渐隐（并沉淀进 WindowShell）
+
+- 现状：`WindowShell` 只有 maximize/restore/snap 的 120ms 几何动画；无 open/close/minimize 渐显/渐隐/scale 动画（Tender FileWindow 有 280ms open、180ms close、160ms minimize 的 opacity+scale 0.97→1）。
+- 目标：把打开、关闭、最小化、还原纳入统一 `WindowShell`，Breezer 继承即得；可能还包含菜单/弹窗淡入。
+- 关键约束：WebView2 是原生子 HWND，QML `surface.opacity` 无法淡出 WebView2 内容。需决定实现路线：整窗 DWM/`SetLayeredWindowAttributes` 透明度、关闭/最小化前隐藏或截图覆盖 WebView2、或只淡出 chrome（体验不完整）；并联动关闭确认（WM_CLOSE 过滤器拦截时不能提前淡出/销毁）、`--quit-after`/探针跳过动画。
+- 落点：`qml/WindowShell.qml` + `src/shell/ShellController.cpp`。
+
+### 12.8 收藏夹文件夹支持嵌套，形成横向树状结构
+
+- 现状：`BrowserStore` 的 `bookmark_folders(id, name, position, created_at)` **无 `parent_id`**；`folders()`/`bookmarksInFolder()` 均为单层；书签栏弹窗为单列 280px `ListView`；书签编辑对话框“保存到”只列扁平文件夹。
+- 目标：文件夹内可再建文件夹，横向多列级联/树状展开（类似 Tender 子菜单或横向树），支持展开子层、重命名、移动/拖放、删除（含子项策略）、防循环、深度限制、溢出/边界处理。
+- 需要 DB migration：`bookmark_folders` 增加 `parent_id INTEGER NOT NULL DEFAULT 0`（幂等 ALTER），旧库兼容；`folders()` 树化/`bookmarksInFolder` 层级；相关 CMake/测试。
+- 落点：`src/core/BrowserStore.{h,cpp}`、`src/shell/ShellController.{h,cpp}`、`qml/BrowserWindow.qml`（bookmarkBar/folderMenu/bookmarkDialog）、`docs/UIUX.md`。
+
+### 12.9 图标重新设计：主题绿树叶 + 微风（可适当利用现成 emoji）
+
+- 现状：当前 `assets/breezer.ico` 为蓝色渐变圆角方块 + 白色三叶清风旋涡（无字母，9 档 DIB+AND，已 PE 校验）。
+- 目标：改为绿色主题（与 Breezer/Expressive 主题色绿色协调），以**树叶**体现微风，可适当利用现成 emoji（如 🍃/🌿/🍃 等）作为素材参考/底稿；最终需 16px 仍清晰、无字母；仍按 9 档手写 DIB+AND ICO、PE 资源逐档校验，更新 `docs/shots/` 与 handoff 描述。
+- 落点：`assets/breezer.ico`（+ 生成脚本放 scratch/工具）、`assets/breezer.rc`、`src/main.cpp`/`ShellController` 图标引用。
+
+### 12.10 右键菜单增加“搜索选中内容” + 修边界显示不全（参考 Tender 桌面层）
+
+- 现状：`WebView2Engine` 的 `ContextMenuRequested` 回调组装 info（`x`,`y`,`pageUri`,`linkUri`,`linkText`,`imageUri`,`hasSelection`,`editable` 等）并发 `contextMenuRequested` → `ShellController` 设置 `m_contextMenu{X,Y,Info,Visible}`；`BrowserWindow.qml` 的 `contextMenu` 是独立 `Qt.Popup` 窗口，`width: 260` 固定，`height: ctxCol.implicitHeight + 12`，`x/y` 直接用主窗原点 + 内容坐标，**靠近屏幕右边/下边会超出屏幕/被裁剪**。
+- 目标：
+  1. 有选区时菜单增加“搜索选中内容”：使用默认搜索引擎搜索（当前标签或新标签，需与 omnibox 搜索 URL 生成一致）。注意 `ContextMenuRequested` info 里目前没有 selectionText；需确认能否从事件参数/`ICoreWebView2ContextMenuRequestedEventArgs` 取，或通过 `ExecuteScript("window.getSelection().toString()")` 异步补充选区后弹菜单（需处理异步窗口/菜单已开）。
+  2. 边界修复参考 Tender：`qml/components/FileMenu.qml`（独立 overlay 内卡片布局，按 `cardH/cardX/cardY` clamp 到屏幕可用区 + bottomInset，超长可滚动，子菜单延伸）；Breezer 需在独立 `Window` 或改 Tender 式桌面层时按实际宽度/高度/屏幕 `availableGeometry` clamp，并在高度变化/屏幕切换时重算；同时保留右键菜单的键盘上下/Enter/Esc 与点击外部关闭。
+- 落点：`src/engine/WebView2Engine.cpp`（ContextMenuRequested info/选区）、`src/shell/ShellController.{h,cpp}`（context menu actions）、`qml/BrowserWindow.qml`（contextMenu 窗口位置/尺寸/滚动/选中搜索项）、`docs/UIUX.md` §4.6。
+
+### 12.11 窗壳继续沉淀（统一基类）
+
+- 已完成基础：`qml/WindowShell.qml`（圆角表面、8 向 resize grip、下角 overlay、最大化/还原/贴靠 120ms 几何动画、snap preview、DWM 无边框/无圆角状态、`normalGeometry`）、`qml/WindowSnapDrag.qml`（标题条拖拽/边缘贴靠预览/顶边最大化/从贴靠恢复）；`BrowserWindow` 以 `WindowShell` 为根（QML 继承组合）。
+- 用户要求把 §12.6（Win 方向键/原生贴靠候选）和 §12.7（打开/关闭渐显渐隐）等继续沉淀进统一窗壳，而不是每个项目重写；后续可评估将 Tender 的 `FileWindow.qml` / `FeelWindow.qml` 迁移到同一 `WindowShell`（当前未改 Tender 仓，需协调）。
+
+### 12.12 本轮之后的现状备忘（便于接手）
+
+- 仓库：`C:\Users\37549\Desktop\Vibe Coding\useful\TenderBrowser\`（本地无 remote），HEAD `c53d5a25ac`；`dist/Breezer.exe` 已打包。
+- 配置/缓存：`%APPDATA%\Breezer\`（`browser.db` WAL、`config.ini`、`routing.json`、`session.json`、`WebView2/`）；`%APPDATA%\TenderBrowser\` 首次启动复制小文件迁移。
+- 内部页 scheme：`breezer://`（兼容旧 `tenderbrowser://`）；QML 模块/URI `Breezer`、exe `Breezer.exe`、AUMID `Breezer`、单实例 `Breezer.SingleInstance`。
+- 会话恢复：`session.json` 的 `clean` 字段已生效——正常关闭写 `clean=true` 不恢复；崩溃/强杀（周期保存 `clean=false`）启动恢复。
+- 菜单/弹窗：全部 QQuickWindow 在 `WM_SHOWWINDOW` 统一去 `WS_BORDER/WS_DLGFRAME/WS_CAPTION` + DWM `DONOTROUND` + `BORDER_COLOR_NONE`；QML 弹窗加 `NoDropShadowWindowHint`。主菜单/文件夹菜单已支持再次点击收回与点空白关闭；omnibox/新标签搜索/网页点空白失焦已接 `chromeDismissRequested`/WebView2 GotFocus。
+- 书签/右键/历史入口：`BrowserStore::bookmarks/folders/bookmarksInFolder`、`ShellController::topSites/removeHistory`、`WebView2Engine` ContextMenuRequested → `ShellController` context info。
+- 验证基线（本轮已跑）：`BreezerTests` 42 passed；GUI 实测 4 边/4 角 resize、贴靠预览/最大化/还原、标签关闭与拖拽重排、菜单/文件夹切换、右键菜单无方角、新标签/omnibox 点空白失焦、强杀恢复/正常关闭不恢复；`docs/shots/` 有本轮截图（`handoff-next-*.png` 为下一轮需求截图）。
+
 
