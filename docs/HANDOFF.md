@@ -752,3 +752,46 @@ docs/shots: m8-topsites-single-row.png m8-bookmark-bar-overlay.png m8-context-im
 - 搜索历史最多 300 条，只在输入法/键盘或点击建议时记录；从书签/历史直接导航不记搜索词。
 - 任务栏进度在多窗口时每个窗口按自己的 `m_downloads` 反映；主窗口关闭后由其他窗口接管。
 - L1 关键词表为内置常量（见 `Omnibox.cpp` keywordTable），暂不支持用户自定义关键词。
+
+---
+
+## 16. 下一轮需求（2026-12-26 用户提出，暂未实现）
+
+> 用户要求先记入 handoff，本轮不实现。
+
+### 16.1 omnibox 范围澄清 + 首页搜索也要 L3
+
+- 用户原话：**"omnibox 我让你做的是 L3，你实现 L1 L2 干啥呢？现在也不必 revert，做 L3 就是了"**、**"首页的搜索也得 L3，你现在只做了导航栏那块"**。
+- 现状：工具栏 omnibox 的 L3 远程 suggest 在 §14 已接入（`SuggestProvider` + `requestOmniboxSuggestions` + `omniboxPopup.applyRemote`），本轮又额外做了 L1 关键词搜索与 L2 搜索历史（用户未要求，但明确不 revert，**保留**）。
+- 缺口：**新标签页（`qml/NewTabPage.qml` 的 `newTabInput`）没有远程搜索建议**，只有回车 `browser.navigateRequested(t)` 直接跳转。需让新标签页搜索框也走 L3：复用 `SuggestProvider`（设置开关 `browser.searchSuggestions`、搜索引擎 `browser.searchEngine`、`--suggest-base` 探针 override），输入防抖后显示远程建议列表（含 `?` 前缀/中文/空格查询），支持 ↑↓/Enter/Esc 或点击，建议选择记录沿用 L3 路径。
+- 落点：`qml/NewTabPage.qml`、`src/shell/ShellController.{h,cpp}`（复用/扩展 `requestOmniboxSuggestions`/`omniboxSuggestionsUpdated` 或新增通用 suggest 通道）、必要时 `SuggestProvider.*`；验收：新标签页输入触发 suggest 端点请求并展示建议，开关关闭时零请求。
+
+### 16.2 omnibox 建议弹窗左上/右上角漏方角（截图 `$$IMG12$$`）
+
+- 现象：建议弹窗（`omniboxPopup` / `omniCard`）顶部两角可见方角漏出（窗口矩形底色/阴影/圆角裁切不干净）。
+- 现状：`qml/BrowserWindow.qml` 的 `omniboxPopup` 是 `Window { color: "transparent"; flags: Qt.Tool | Qt.FramelessWindowHint | ... }`，`omniCard` 有 `radius: Expressive.shapeLg` + `clip: true`，外层窗口透明；但截图显示顶部左右仍露出方角（疑似 Windows 无边框透明窗口/分层窗口未做圆角区域裁切，或 `PopFade` scale 缩放时/窗口背景残余；参考主窗用 `SetWindowRgn(CreateRoundRectRgn)` 裁圆角，或检查 `Qt.NoDropShadowWindowHint`、`color: "transparent"`、窗口层 shader/alpha）。需对所有独立弹层 Window（omniboxPopup/菜单/右键/传输面板/toast/书签栏）统一核查方角。
+- 落点：`qml/BrowserWindow.qml`（`omniboxPopup`/`omniCard` 及同类 window）、`src/shell/ShellController.cpp`（若需对 tool 窗应用 `SetWindowRgn` 圆角或 WM_NCCALCSIZE/透明修复）。
+
+### 16.3 常用站点排除默认搜索引擎
+
+- 现象：新标签页「常用站点」把 `bing.com`、`duckduckgo.com`（以及默认搜索引擎条目）纳入了 top sites，用户认为不对。
+- 现状：`ShellController::topSites()` 直接按历史聚合父站点，未排除搜索引擎域名；`Omnibox.searchUrl` 支持 bing/baidu/google/duckduckgo。搜索历史（L2）新建的记录也把搜索词转成搜索 URL 但未写入 history 表；topSites 的来源仍是 `history` 表（用户访问过的搜索页会进来）。
+- 目标：topSites 排除默认搜索引擎相关域名（bing.com、baidu.com、google.com、duckduckgo.com 及其常见子域；可按当前 `browser.searchEngine` 与内置搜索域集合过滤，同时考虑 `google.com.hk` 等）；只影响常用站点聚合，不删历史记录；如用户仍手动访问搜索站要保留？需按用户口径只排除默认搜索引擎。
+- 落点：`src/shell/ShellController.cpp::topSites()`（可在 `Omnibox` 提供 `isSearchEngineDomain(host)` 纯函数以便单测）、`tests/test_core.cpp`。
+
+### 16.4 收藏夹栏改到左侧 + 靠近 hover 弹出
+
+- 用户原话：**"我想把收藏夹栏改作靠左，同时是接近就会弹hover，现在是靠上，而且只有接触到顶栏才会"**。
+- 现状：本轮 §15 已把书签栏改成独立的顶部浮层 `Qt.Tool` 窗口（`bookmarkBarWindow`，贴 content 顶部 y = `chromeHeight`，靠悬停 chrome 底部 14px 触发）；用户要的是**靠左竖排浮层**（类似 Tender 左侧抽屉/侧栏），鼠标靠近窗口左边缘（或左侧热区）即自动弹出，移开延迟收起，不占布局宽度/高度，覆盖在 WebView2 内容上。
+- 需重做：`qml/BrowserWindow.qml` 的 `bookmarkBarWindow` 改为左侧竖向窗口（x = win.x + frameInset，y = chrome 底/content top，width≈200-240、height 随条目数/固定上限滚动），触发区从 chrome 底部改为窗口左侧热区（注意不抢左边 6px resize grip，可放在 `frameInset` 内侧左右？与 `WindowShell` resize grips z/宽度协调）；书签项/文件夹弹层弹出位置改为贴左侧项右侧；保留设置开关/空书签隐藏/失焦收起；与 `docs/UIUX.md §4.4` 同步。
+
+### 16.5 B 站「稍后再看」点击跳转空链接（截图 `$$IMG13$$`）
+
+- 现象：B 站视频卡片右上角/播放器场景的「添加至稍后再看」按钮，点击后本应只执行“加入稍后再看”不导航，但 Breezer 里点击跳转到了一个空链接/空白页（原视频不跳转）。
+- 现状：`WebView2Engine` 拦截 `newWindowRequested` 仅处理 `userInitiated` 弹窗；`NavigationStarting` 目前只拦内部 scheme/外部协议/路由 Redirect；对空 `href`、`javascript:` 链接或 B 站"稍后再看"的异步 JS/空窗口行为没有专门处理。截图显示按钮上有「添加至稍后再看」浮层，说明站点 DOM 正常渲染。
+- 需排查：用 `--eval-file`/CDP 检查 B 站该按钮的 DOM（`<a href="">`/`javascript:;`/`<button>` + click handler）、点击时触发的导航 URL / `window.open` / `NavigationStarting` 日志（是否 `breezer://` / `about:blank` / 空 URI 被当成导航）；若站点用 `href="#"` 或空字符串触发默认导航，不应在 Breezer 里把空 URL 导航成空白页（可拦截空/相同页导航或交给站点 preventDefault；参考浏览器对 `javascript:`/空 href 的处理）。同时检查 B 站 `稍后再看` 是否走 `webview->open`/`window.open` 弹窗导致 `newWindowRequested` 处理异常。
+- 落点：`src/engine/WebView2Engine.cpp`（`NavigationStarting`/`newWindowRequested`/CDP evaluate）、`src/shell/ShellController.cpp`（空 URL 导航/弹窗策略）、必要时 `NavigationRules`；验收：加载 B 站视频页，点击「稍后再看」不产生空页导航、URL 不变、按钮状态/提示正常。
+
+### 16.6 本轮之外注意
+
+- 用户对本轮 L1/L2：不 revert，保留现状；后续需求优先级以 §16.1（新标签页 L3）、§16.2（弹窗方角）、§16.3（排除搜索引擎）、§16.4（左侧收藏夹栏）、§16.5（B 站稍后再看）为准。
