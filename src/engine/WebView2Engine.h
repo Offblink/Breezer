@@ -56,6 +56,7 @@ public:
     void executeScript(const QString &script,
                        std::function<void(const QString &rawResult, bool ok)> callback) override;
     void clickAt(double x, double y, std::function<void(bool ok)> callback) override;
+    void focus() override;
     void resolvePermission(int requestId, bool allow) override;
     void addCookies(const QVariantList &cookies) override;
     void deliverFiles(const QString &inputId, const QJsonArray &files) override;

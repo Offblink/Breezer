@@ -2319,6 +2319,14 @@ void WebView2Engine::clickAt(double x, double y, std::function<void(bool)> callb
             }).Get());
 }
 
+void WebView2Engine::focus()
+{
+    auto impl = m_impl;
+    if (!impl->controller || impl->closed)
+        return;
+    impl->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+}
+
 void WebView2Engine::close()
 {
     auto impl = m_impl;

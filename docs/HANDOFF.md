@@ -1096,3 +1096,25 @@ Tender:
 - 路径改名：本机项目目录由 `useful\TenderBrowser` 改为 `useful\Breezer`；CMake 缓存 `build/release` 因旧路径失效已重建；`tools/package.ps1` 以源码根为基准无需改。
 - 推送目标：`https://github.com/Offblink/Breezer`（空仓 / `main`，MIT metadata）。
 - Tender README 的「友情项目」表新增 Breezer 条目。
+
+---
+
+## 21. 2026-12-26：HTML5 全屏后页面失焦修复
+
+### 21.1 问题与根因
+
+- 用户报告：Breezer 打开 B 站，视频全屏后键盘无响应，鼠标点击一次页面后才恢复。
+- 实测（本地全屏测试页 + 真实 B 站）：点击全屏后页面收到 `fullscreenchange`，随后 `focusout` / `window-blur`；`GetGUIThreadInfo.hwndFocus` 从 `msedgewebview2.exe` 的 `Chrome_WidgetWin_1` 退回 `Qt683QWindowIcon` 顶层窗（顶层仍是 foreground），所有按键被顶层吞掉。
+- 根因：`ShellController::setFullScreenInternal()` 调 `QWindow::showFullScreen()` / `showNormal()` 后，Qt/Win32 的窗口状态切换把焦点移回顶层窗口，WebView2 controller 没有重新 `MoveFocus`。
+
+### 21.2 修法
+
+- `BrowserEngine` 新增纯虚 `focus()`；`WebView2Engine::focus()` 调 `ICoreWebView2Controller::MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)`。
+- `ShellController::setFullScreenInternal()` 在进入/退出全屏后通过 `QTimer::singleShot(0)` 与 60ms 延时调用 `refocusActiveContent()`：必要时 `raise` / `requestActivate`，并对当前网页标签调用 `engine->focus()`（内部页/最小化窗口跳过）。
+
+### 21.3 验证
+
+- 单测：`BreezerTests.exe -platform offscreen` → **51 passed, 0 failed**。
+- 本地测试页（真实 OS 点击全屏按钮）：修复前 `hwndFocus` 为 `Qt683QWindowIcon`、`keydown=0`；修复后 `hwndFocus` 为 `msedgewebview2.exe Chrome_WidgetWin_1`，发 `A` 后页面 `keydown=1`。
+- B 站真实视频（`BV1mSUez2Epe`，真实 OS 点击全屏按钮）：全屏后 `foreground=Breezer`、`hwndFocus=msedgewebview2.exe`、`document.fullscreenElement=DIV.bpx-player-container`、`hasFocus=true`；立即发 Space 后视频 `paused=false→true`；发 Esc 退出全屏后窗口恢复 `[159,54,2079,1284]`（150% DPI，逻辑 1280×820），焦点仍在 WebView2，`fs=null`。
+- `tools/package.ps1` 重新打包 `dist/Breezer.exe`，SHA256 `599fe9eb61310a9eb3567c3d63c75a6a23724d8db726ef1c439e33b58a99592b`。

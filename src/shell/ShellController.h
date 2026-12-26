@@ -622,6 +622,7 @@ private:
     void saveSetting(const QString &key, const QVariant &value);
     void scheduleProbeAfterNavigation();
     void setFullScreenInternal(bool on);
+    void refocusActiveContent();
     bool processShortcut(int key, int modifiers);
     bool handleVirtualKey(int vk, int modifiers);
     void onWindowClosing();

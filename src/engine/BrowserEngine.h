@@ -49,6 +49,8 @@ public:
     // Left click at viewport CSS coordinates through CDP (counts as a real
     // user gesture for fullscreen/autoplay, unlike a synthetic DOM click).
     virtual void clickAt(double x, double y, std::function<void(bool ok)> callback) = 0;
+    // Give the page content keyboard focus (programmatic, without a click).
+    virtual void focus() = 0;
     // Resolve a pending permission request; allow=false denies.
     virtual void resolvePermission(int requestId, bool allow) = 0;
     // Import cookies into the engine's cookie jar. Each entry is a map with

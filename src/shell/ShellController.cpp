@@ -3541,7 +3541,31 @@ void ShellController::setFullScreenInternal(bool on)
         applyWindowRegion();
         emit fullScreenChanged();
     }
-    QTimer::singleShot(0, this, [this]() { applyWindowRegion(); });
+    QTimer::singleShot(0, this, [this]() {
+        applyWindowRegion();
+        refocusActiveContent();
+    });
+    // Window-state transitions (especially native showFullScreen) can make
+    // Qt/Win32 move focus back to the top-level QWindow after the event loop
+    // tick, which leaves the WebView2 page blurred and deaf to keyboard
+    // input until the user clicks it. Re-assert content focus once more after
+    // the transition has settled.
+    QTimer::singleShot(60, this, [this]() { refocusActiveContent(); });
+}
+
+void ShellController::refocusActiveContent()
+{
+    if (!m_window || !m_window->isVisible()
+        || (m_window->windowState() & Qt::WindowMinimized))
+        return;
+    Tab *t = activeTab();
+    const bool hasWebContent = t && t->engine && t->internal.isEmpty();
+    if (!m_window->isActive()) {
+        m_window->raise();
+        m_window->requestActivate();
+    }
+    if (hasWebContent && t->engine->isReady())
+        t->engine->focus();
 }
 
 void ShellController::toggleFullScreen()
