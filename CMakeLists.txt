@@ -40,6 +40,8 @@ set(APP_SOURCES
     src/core/route/RouteHandler.cpp
     src/core/route/LocalStaticServer.h
     src/core/route/LocalStaticServer.cpp
+    src/core/TenderPickerClient.h
+    src/core/TenderPickerClient.cpp
     src/core/SuggestProvider.h
     src/core/SuggestProvider.cpp
     src/core/route/ProxyConfig.h
@@ -130,6 +132,7 @@ if(BUILD_TESTING)
         src/core/route/RouteRules.h src/core/route/RouteRules.cpp
         src/core/route/RouteHandler.h src/core/route/RouteHandler.cpp
         src/core/route/LocalStaticServer.h src/core/route/LocalStaticServer.cpp
+        src/core/TenderPickerClient.h src/core/TenderPickerClient.cpp
         src/core/SuggestProvider.h src/core/SuggestProvider.cpp
         src/core/route/ProxyConfig.h src/core/route/ProxyConfig.cpp
         src/core/download/DownloadProbe.h src/core/download/DownloadProbe.cpp

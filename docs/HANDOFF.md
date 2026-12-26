@@ -618,7 +618,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1     # 构建 + windep
 
 ### 13.4 已知限制 / TODO（接手先看）
 
-- **TODO（用户明确要求暂停）：文件/文件夹选择器**。用户将自写/提供 Tender 选择器 API，届时把 `ShellController::openPicker` / `pickerConfirm` 及 `qml/SaveFileDialog.qml` 的入口改为调用该 API（预计替换 4 个调用点：图片另存到、导入密码 CSV、导入 Cookie 文件、Ctrl+O 打开本地文件、路由目的路径选择）。**不要继续扩展 Breezer 自绘 `SaveFileDialog.qml`**；当前实现仅作临时占位，保持可用直到 API 就绪。
+- **Tender 选择器 API：已接入（2026-12-26）**。Tender 侧新增 `PickerIpcService`（`QLocalServer` 默认名 `Tender.Picker.v1`，JSON 行协议）并把 `FilePickerService` 泛化（自定义标题、调用方扩展名/默认扩展、`*.*` 全文件语义、`open/save/folder` 模式）；Breezer 侧新增 `TenderPickerClient`（`src/core/TenderPickerClient.{h,cpp}`，Qt 异步 `QLocalSocket`），`ShellController::openPicker` 优先走 Tender，Tender 不可用/超时/busy/locked/协议错误时回退到本地 `qml/SaveFileDialog.qml`（保留不扩展）。5 个调用点（图片另存到、导入密码 CSV、导入 Cookie 文件、Ctrl+O 打开本地文件、路由路径选择）无需改动上层 purpose 逻辑。测试用 `--tender-picker-ipc <name>`（Breezer）与 Tender `--allow-multiple --picker-ipc-name <name>` 对接 scratch 实例，避免碰真实实例。保存语义：Tender 只回路径，Breezer 的 `saveDialogConfirm` 继续做唯一化 `name (2).ext`。WebView2 网页 `<input type=file>` 仍不在范围内。
 - TODO（用户新提，尚未实现，已评估可行）：下载队列参考 Tender 传输实现 → 优先级/pin/手动排序 + Tender 风格通知 + 任务栏/悬浮传输窗进度（`ITaskbarList3` 或移植 Tender 通知样式）+ 完成后自动撤销。
 - TODO（仅方案，未实现）：omnibox 关键词推断搜索，建议本地规则 + 搜索引擎 suggest 接口混合。（2026-12-26 第二轮：L3 远程 suggest 已在本轮实现，详见 §14；L1 关键词规则/L2 搜索历史仍待做）
 - **TODO（用户新提，尚未排查）**：exe 图标仍显示旧图标（`assets/breezer.ico` 绿色树叶版已重绘且 PE 资源 9 档 DIB 校验过，但用户看到 exe 图标未换）。待查：`tools/package.ps1` 是否把最新 RC/ICO 编进 dist、CMake RC 依赖是否触发重编、Windows Explorer 图标缓存（ie4uinit/重启资源管理器）、快捷方式缓存、是否被旧 `Breezer.exe` 拷贝覆盖、任务栏/窗口图标来源（`:/icons/breezer.ico`）是否同源。

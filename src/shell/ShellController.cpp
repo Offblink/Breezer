@@ -12,6 +12,7 @@
 #include "core/route/LocalStaticServer.h"
 #include "core/route/RouteRules.h"
 #include "core/SuggestProvider.h"
+#include "core/TenderPickerClient.h"
 #include "engine/WebView2Engine.h"
 
 #include <QAbstractNativeEventFilter>
@@ -877,6 +878,11 @@ ShellController::ShellController(const LaunchOptions &options, QObject *parent)
     : QObject(parent)
     , m_options(options)
 {
+    m_tenderPicker = new TenderPickerClient(this);
+    if (!m_options.tenderPickerIpc.trimmed().isEmpty())
+        m_tenderPicker->setServerName(m_options.tenderPickerIpc);
+    connect(m_tenderPicker, &TenderPickerClient::finished, this,
+            &ShellController::onTenderPickerFinished);
 }
 
 ShellController::~ShellController()
@@ -1251,6 +1257,11 @@ void ShellController::shutdown()
     m_shutdown = true;
     if (m_suggestProvider)
         m_suggestProvider->cancel();
+    if (m_pickerPending) {
+        m_pickerPending = false;
+        if (m_tenderPicker)
+            m_tenderPicker->cancel();
+    }
     if (m_dropTarget) {
         if (m_window)
             RevokeDragDrop(reinterpret_cast<HWND>(m_window->winId()));
@@ -2854,6 +2865,11 @@ void ShellController::openPicker(const QString &mode, const QString &title,
                                  const QString &initialName, const QString &initialExt,
                                  const QString &purpose, const QString &url)
 {
+    if (m_pickerPending) {
+        m_pickerPending = false;
+        if (m_tenderPicker)
+            m_tenderPicker->cancel();
+    }
     m_saveDialogMode = mode;
     m_saveDialogTitle = title;
     m_saveDialogFilter = filter;
@@ -2882,8 +2898,83 @@ void ShellController::openPicker(const QString &mode, const QString &title,
     if (dir.isEmpty() || !QDir(dir).exists())
         dir = QDir::homePath();
     m_saveDialogDir = QDir::cleanPath(dir);
+
+    // Prefer Tender's picker over IPC; fall back to the local SaveFileDialog
+    // only when Tender is unavailable, busy, locked, or the protocol errors.
+    TenderPickerClient::Request req;
+    req.mode = m_saveDialogMode;
+    req.title = m_saveDialogTitle;
+    req.startDir = m_saveDialogDir;
+    req.requester = QStringLiteral("breezer");
+    if (m_saveDialogMode == QLatin1String("save")) {
+        QString ext = m_saveDialogExt.trimmed().toLower();
+        while (ext.startsWith(QLatin1Char('.')))
+            ext.remove(0, 1);
+        req.defaultExt = ext;
+        req.filter = ext.isEmpty() ? m_saveDialogFilter
+                                   : QStringLiteral("*.") + ext;
+        QString name = m_saveDialogName.trimmed();
+        if (!ext.isEmpty() && !name.endsWith(QLatin1Char('.') + ext, Qt::CaseInsensitive))
+            name += QLatin1Char('.') + ext;
+        req.suggestedName = name;
+    } else {
+        req.filter = m_saveDialogFilter;
+    }
+    if (QWindow *w = mainWindow()) {
+        req.ownerHwnd = quintptr(w->winId());
+        req.ownerRect = w->geometry();
+    }
+    m_pickerPending = true;
+    m_saveDialogVisible = false;
+    emit saveDialogChanged();
+    if (m_tenderPicker)
+        m_tenderPicker->pick(req);
+    else
+        showFallbackSaveDialog();
+}
+
+void ShellController::showFallbackSaveDialog()
+{
+    m_pickerPending = false;
+    if (m_saveDialogVisible)
+        return;
     m_saveDialogVisible = true;
     emit saveDialogChanged();
+}
+
+void ShellController::onTenderPickerFinished(const QString &result, const QString &path,
+                                             const QString &error)
+{
+    Q_UNUSED(error);
+    if (!m_pickerPending)
+        return;
+    const QString mode = m_saveDialogMode;
+    if (result == QLatin1String("cancelled")) {
+        m_pickerPending = false;
+        m_saveDialogVisible = false;
+        m_pickerPurpose.clear();
+        m_saveDialogUrl.clear();
+        emit saveDialogChanged();
+        return;
+    }
+    if (result == QLatin1String("ok") && !path.isEmpty()) {
+        m_pickerPending = false;
+        if (mode == QLatin1String("save")) {
+            const QFileInfo fi(path);
+            const QString full = fi.fileName();
+            const int dot = full.lastIndexOf(QLatin1Char('.'));
+            const QString base = dot > 0 ? full.left(dot) : full;
+            const QString ext = dot > 0 ? full.mid(dot + 1) : QString();
+            saveDialogConfirm(fi.absolutePath(), base, ext);
+            m_pickerPurpose.clear();
+            return;
+        }
+        acceptPickerPath(path);
+        return;
+    }
+    // error / busy / locked / unavailable: keep Breezer usable with the
+    // temporary local dialog.
+    showFallbackSaveDialog();
 }
 
 void ShellController::openImageSaveDialog()
@@ -2918,7 +3009,11 @@ void ShellController::openImageSaveDialog()
 
 void ShellController::closeSaveDialog()
 {
-    if (!m_saveDialogVisible)
+    const bool hadPending = m_pickerPending;
+    m_pickerPending = false;
+    if (hadPending && m_tenderPicker)
+        m_tenderPicker->cancel();
+    if (!m_saveDialogVisible && !hadPending)
         return;
     m_saveDialogVisible = false;
     emit saveDialogChanged();
@@ -3060,6 +3155,7 @@ void ShellController::saveDialogConfirm(const QString &dir, const QString &name,
     const QString url = m_saveDialogUrl;
     m_saveDialogDir = targetDir;
     m_saveDialogVisible = false;
+    m_pickerPending = false;
     saveSetting(QStringLiteral("browser.lastSaveDir"), targetDir);
     emit saveDialogChanged();
 
@@ -4829,12 +4925,23 @@ void ShellController::pickerConfirm(const QString &path)
 {
     if (!m_saveDialogVisible)
         return;
+    if (m_saveDialogMode == QLatin1String("save"))
+        return; // save mode uses saveDialogConfirm (filename + suffix) instead.
+    acceptPickerPath(path);
+}
+
+void ShellController::acceptPickerPath(const QString &path)
+{
     const QString mode = m_saveDialogMode;
     const QString purpose = m_pickerPurpose;
     const QString dir = m_saveDialogDir;
     if (mode == QLatin1String("folder")) {
-        const QString chosen = QDir::cleanPath(dir);
+        QString chosen = path.trimmed();
+        if (chosen.isEmpty())
+            chosen = dir;
+        chosen = QDir::cleanPath(chosen);
         m_saveDialogVisible = false;
+        m_pickerPending = false;
         emit saveDialogChanged();
         if (purpose == QLatin1String("pickPath"))
             emit pathPicked(chosen, true);
@@ -4854,11 +4961,10 @@ void ShellController::pickerConfirm(const QString &path)
         filePath = QDir::cleanPath(fi.absoluteFilePath());
     }
     m_saveDialogVisible = false;
+    m_pickerPending = false;
     emit saveDialogChanged();
-    if (mode == QLatin1String("save")) {
-        // save mode uses saveDialogConfirm (filename + suffix) instead.
+    if (mode == QLatin1String("save"))
         return;
-    }
     if (purpose == QLatin1String("importPasswords"))
         importPasswordsPath(filePath);
     else if (purpose == QLatin1String("importCookies"))

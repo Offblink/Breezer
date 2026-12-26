@@ -470,6 +470,9 @@ int main(int argc, char **argv)
                                       QStringLiteral("With --uninstall-cleanup: also delete the config/user data directory"));
     const QCommandLineOption allowMultipleOpt(QStringLiteral("allow-multiple"),
                                               QStringLiteral("Do not join/forward to the existing instance"));
+    const QCommandLineOption tenderPickerIpcOpt(QStringLiteral("tender-picker-ipc"),
+                                                QStringLiteral("Tender picker IPC name (default Tender.Picker.v1 or BREEZER_TENDER_PICKER_IPC)"),
+                                                QStringLiteral("name"));
     const QCommandLineOption suggestBaseOpt(QStringLiteral("suggest-base"),
                                             QStringLiteral("Override scheme/host/port of search-suggestion endpoints (tests)"),
                                             QStringLiteral("url"));
@@ -491,6 +494,7 @@ int main(int argc, char **argv)
     parser.addOption(uninstallCleanupOpt);
     parser.addOption(purgeOpt);
     parser.addOption(allowMultipleOpt);
+    parser.addOption(tenderPickerIpcOpt);
     parser.addOption(suggestBaseOpt);
     parser.addOption(suggestProbeOpt);
     parser.addOption(suggestProbeOutOpt);
@@ -554,6 +558,8 @@ int main(int argc, char **argv)
     options.showSettings = parser.isSet(settingsOpt);
     if (options.showSettings && options.initialUrl.isEmpty())
         options.initialUrl = QStringLiteral("breezer://settings");
+    if (parser.isSet(tenderPickerIpcOpt))
+        options.tenderPickerIpc = parser.value(tenderPickerIpcOpt).trimmed();
     if (parser.isSet(suggestBaseOpt))
         options.suggestEndpointBase = parser.value(suggestBaseOpt).trimmed();
     if (parser.isSet(newTabOpt))

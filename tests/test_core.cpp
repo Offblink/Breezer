@@ -5,7 +5,13 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QNetworkProxy>
+#include <QSignalSpy>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
@@ -31,6 +37,7 @@
 #include "core/route/RouteHandler.h"
 #include "core/route/RouteProbeHelpers.h"
 #include "core/route/RouteRules.h"
+#include "core/TenderPickerClient.h"
 
 namespace {
 
@@ -364,6 +371,7 @@ private slots:
     void downloadProxyErrorNoDirect();
     void downloadManagerQueueAndStates();
     void storeDownloadRecords();
+    void tenderPickerClientProtocol();
     void suggestProviderParsesAndRequests();
 };
 

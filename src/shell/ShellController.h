@@ -25,6 +25,7 @@ class WebView2Env;
 class WebView2Engine;
 class BrowserStore;
 class LocalStaticServer;
+class TenderPickerClient;
 
 namespace tb {
 class DownloadManager;
@@ -67,6 +68,7 @@ struct LaunchOptions {
     bool hasRestoreGeometry = false;
     QRect restoreGeometry;
     bool restoreMaximized = false;
+    QString tenderPickerIpc; // override for Tender's picker IPC server name
     QString suggestEndpointBase; // test-only override for suggest endpoint host
 };
 
@@ -469,6 +471,10 @@ public:
     Q_INVOKABLE void pickPathAsync(bool directory, const QString &initial);
     Q_INVOKABLE void pickerConfirm(const QString &path);
     Q_INVOKABLE void pickerCancel();
+    void onTenderPickerFinished(const QString &result, const QString &path,
+                                const QString &error);
+    void acceptPickerPath(const QString &path);
+    void showFallbackSaveDialog();
     Q_INVOKABLE QString localFilePath(const QString &url) const;
     // ---- geometry ----
     Q_INVOKABLE void updateContentGeometry(qreal x, qreal y, qreal w, qreal h);
@@ -730,6 +736,8 @@ private:
     QString m_saveDialogFilter;
     QString m_saveDialogTitle = QStringLiteral("另存到");
     QString m_pickerPurpose;
+    TenderPickerClient *m_tenderPicker = nullptr;
+    bool m_pickerPending = false;
 
     // Routing / proxy (M3)
     bool m_routingEnabled = true;
