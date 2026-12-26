@@ -39,7 +39,11 @@ QtObject {
     readonly property bool customAccent: accent !== "" && accent !== "cobalt"
     readonly property color accentColor: accentTable[accent] !== undefined
         ? accentTable[accent] : accentTable["cobalt"]
-    readonly property color onAccentColor: contrastColor(accentColor)
+    // Name must not start with `on` + capital: QML parses `onXxx:` as a signal
+    // handler and silently skips the binding (accent color stayed black).
+    // Contrast is computed against `primary` (the actual accent surface), not
+    // the raw accent, so it stays legible in dark mode where primary is lighter.
+    readonly property color accentForeground: contrastColor(primary)
 
     // ---------- M3 Expressive shape scale (dp) ----------
     readonly property int shapeNone: 0
@@ -68,7 +72,7 @@ QtObject {
         ? (dark ? Qt.lighter(accentColor, 1.55) : accentColor)
         : (dark ? "#D0BCFF" : "#6750A4")
     readonly property color contentPrimary: customAccent
-        ? onAccentColor
+        ? accentForeground
         : (dark ? "#381E72" : "#FFFFFF")
     readonly property color primaryContainer: customAccent
         ? (dark ? Qt.darker(accentColor, 1.9) : Qt.lighter(accentColor, 1.8))

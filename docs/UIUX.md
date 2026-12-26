@@ -50,7 +50,7 @@
 | `error` | `#F2B8B5` | `#B3261E` | 关闭 hover、失败、无查找结果 |
 | `contentError` | `#601410` | `#FFFFFF` | 上者文字 |
 
-- **强调色**：`App.accentColor` 取 20 色表之一（`Accent` 名称：amber/brown/cobalt/crimson/cyan/emerald/green/indigo/lime/magenta/mauve/olive/orange/pink/purple/red/sienna/steel/teal/violet），配 `App.onAccentColor`。默认 `cobalt`。用途：焦点环、激活标签指示条、进度条、链接 hover、选中行高亮（浅底）。
+- **强调色**：`App.accentColor` 取 20 色表之一（`Accent` 名称：amber/brown/cobalt/crimson/cyan/emerald/green/indigo/lime/magenta/mauve/olive/orange/pink/purple/red/sienna/steel/teal/violet），配对比色 `accentForeground`（对 `primary` 计算可读文字色）。默认 `cobalt`。用途：焦点环、激活标签指示条、进度条、链接 hover、选中行高亮（浅底）。
 - **语义色限制**：不另造 success/warning 色板。状态只用：`primary`（成功/通过）、`error`（失败/危险）、`contentVariant`（中性/警告说明）、`secondaryContainer`（中性标签）。诊断页 ✓ 用 `primary`，✗ 用 `error`。
 - **玻璃/遮罩**（仅弹层/Toast 边框使用，不用作网页背景模糊）：
   - `glassBorder`：暗 `#2EFFFFFF` / 亮 `#24000000`（1px 边框）

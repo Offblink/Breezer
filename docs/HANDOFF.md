@@ -1151,3 +1151,30 @@ Tender:
 - `dist/Breezer.exe --open C:\tmp\...\test.pdf --eval-file ...` → `contentType=application/pdf`、`readyState=complete`，经 `LocalStaticServer` 由 WebView2 内置 PDF 查看器打开。
 - 清理：实验期间改动的 `.pdf` 注册表已恢复为 `MSEdgePDF`（`UserChoiceLatest\ProgId=MSEdgePDF`，有效 hash 由系统生成）；`HKCU\Software\Classes\.pdf` 仅保留 `OpenWithProgids\Breezer.pdf`；无 `pdf-association.json` 残留。
 - `tools/package.ps1` 重新打包 `dist/Breezer.exe`，SHA256 `60685306b999ab603e85edbb287d6b7e04a1727e7dcc4ec66e3ae449c11ca22a`。
+
+---
+
+## 23. 2026-12-26：强调色开关圆钮颜色修复（`on*` 属性名绑定被 QML 跳过）
+
+### 23.1 问题与根因
+
+- 用户报告：强调色为紫色时，开关中间圆钮在紫色轨道上呈黑色。
+- 根因：`qml/Expressive.qml` 的 `readonly property color onAccentColor: contrastColor(accentColor)` 以 `on` + 大写字母开头。QML 把 `onXxx:` 当作信号处理器语法解析，**绑定从未执行**，`color` 属性保持默认值（不透明黑色 `#000000`）。因此 `contentPrimary`（开关圆钮色）恒为黑。
+- 次要问题：该对比色原本对 `accentColor` 计算；但暗色模式下 `primary = Qt.lighter(accentColor, 1.55)` 才是实际轨道色，对原色计算会在部分浅轨道（如 indigo `#BC8CFF`）上仍给白字。
+
+### 23.2 修法
+
+- `qml/Expressive.qml`：`onAccentColor` 改名 `accentForeground`，并以 `contrastColor(primary)` 计算（与控件实际绘制的轨道色一致）；`contentPrimary` 的 custom accent 分支改用它。非自定义强调色（cobalt）分支保持原 M3 值。
+- `qml/tender-ui.sha256` 更新为新哈希；`docs/UIUX.md` 同步属性名。
+- 未改动 Tender 源文件。
+
+### 23.3 验证
+
+- 单测：`BreezerTests.exe -platform offscreen` → **51 passed, 0 failed**。
+- QML 探针（Qt 6.8.3）：修复前 `onAccentColor #000000`；修复后 `accentForeground` 正常求值。
+- 真机截图（scratch 配置 + PrintWindow，150% DPI）：
+  - 浅色 + purple：轨道 `#7A3B7E`，圆钮 `#FFFFFF`（修复前 `#000000`）
+  - 深色 + purple：轨道 `#BD5BC3`，圆钮 `#FFFFFF`
+  - 深色 + indigo：轨道 `#BC8CFF`，圆钮 `#1D1B20`
+  - 浅色 + amber：轨道 `#FFB900`，圆钮 `#1D1B20`
+- `dist/Breezer.exe` 已更新，SHA256 `b86781cfd5d37871dd049847448817cc9e97b77683544fe74874868e89fdd9a2`（与 `build/release/Release/Breezer.exe` 一致）。
