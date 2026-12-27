@@ -658,6 +658,8 @@ private:
     void scheduleProbeAfterNavigation();
     void setFullScreenInternal(bool on);
     void refocusActiveContent();
+    void refocusActiveContentOnActivate();
+    bool chromeOwnsFocus() const;
     bool processShortcut(int key, int modifiers);
     bool handleVirtualKey(int vk, int modifiers);
     void onWindowClosing();

@@ -1337,8 +1337,19 @@ bool ShellController::start()
         applyWindowRegion();
     });
     connect(m_window, &QWindow::activeChanged, this, [this]() {
-        if (m_window && m_window->isActive())
-            refreshDefaultBrowser();
+        if (!m_window || !m_window->isActive())
+            return;
+        refreshDefaultBrowser();
+        // Alt-Tab / taskbar activation hands OS focus back to the top-level Qt
+        // window rather than the WebView2 child HWND, leaving the page deaf to
+        // keys (e.g. Space pausing a video) until the user clicks it. Refocus
+        // the active web tab unless QML chrome (omnibox / find bar / dialog)
+        // owns focus; 0ms + 60ms because Qt may reassert window focus after the
+        // activation events settle.
+        if (chromeOwnsFocus())
+            return;
+        QTimer::singleShot(0, this, [this]() { refocusActiveContentOnActivate(); });
+        QTimer::singleShot(60, this, [this]() { refocusActiveContentOnActivate(); });
     });
     connect(m_window, &QQuickWindow::widthChanged, this, [this](int) {
         if (m_window && !(m_window->windowStates()
@@ -4021,6 +4032,25 @@ void ShellController::refocusActiveContent()
     }
     if (hasWebContent && t->engine->isReady())
         t->engine->focus();
+}
+
+void ShellController::refocusActiveContentOnActivate()
+{
+    if (!m_window || !m_window->isVisible()
+        || (m_window->windowState() & Qt::WindowMinimized)
+        || !m_window->isActive() || chromeOwnsFocus())
+        return;
+    refocusActiveContent();
+}
+
+bool ShellController::chromeOwnsFocus() const
+{
+    if (!m_window)
+        return false;
+    // With no chrome control focused Qt reports the window's root item as the
+    // active focus item, so only a different item means real QML focus.
+    QQuickItem *item = m_window->activeFocusItem();
+    return item && item != m_window->contentItem();
 }
 
 void ShellController::toggleFullScreen()

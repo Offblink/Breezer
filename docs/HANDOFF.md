@@ -1327,3 +1327,27 @@ Tender:
 - favicon 真机脚本（`verify_favicon.py`）：6/6 PASS — 访问声明 128px apple-touch-icon 的本地页，`browser.db` 中从 WebView2 16px 升级为 128px；预置 16px 库存 + 新标签页启动，后台升级到 128px。
 - 真实配置副本升级（`%APPDATA%/Breezer` 复制到 scratch，仅改 scratch）：`bilibili.com` 128、`zhihu.com` 128、`deepseek.com` 128、`github.com` 120、`gitee.com` 64；子域名旧 16px 保留但 `topSites()` 选同域最大图标。
 - `dist/Breezer.exe` 已更新：SHA256 `56b339aceaf6dc2e9e398eb831a5afa16e040c821b86ea5acd5823542995f4a9`（与 `build/release/Release/Breezer.exe` 一致）。
+
+---
+
+## 29. 2026-12-27：切换窗口回来后网页失焦（Space 不响应）
+
+### 29.1 现象与根因
+
+- 现象：Breezer 正在播放 B 站视频，Alt-Tab/点其他窗口后再回来，直接按 Space 不暂停/继续，必须先点一下页面；最小化后还原同样。
+- 根因：切回时 Win32 激活的是顶层 Qt 窗口 HWND，`GetGUIThreadInfo.hwndFocus` 不在 `msedgewebview2.exe` 的 `Chrome_WidgetWin_1` 上，WebView2 controller 没收到重新 `MoveFocus`，页面收不到键盘事件（与全屏切换失焦同源，但这次触发点是普通窗口激活）。
+- 坑：无 chrome 控件聚焦时 `QQuickWindow::activeFocusItem()` 并不为 null，而是返回窗口的 `QQuickRootItem`（`contentItem`）；若用它做「是否有 QML 焦点」的判据会永远跳过重聚焦（实测初版修法因此无效）。只有 omnibox/搜索框等真正聚焦时才是 `QQuickTextInput` 等其他 item。
+
+### 29.2 改动
+
+- `ShellController` `QWindow::activeChanged`：窗口变为 active 且 `!chromeOwnsFocus()` 时，`QTimer::singleShot(0)` + `singleShot(60)` 调用 `refocusActiveContentOnActivate()` → `refocusActiveContent()` → 当前网页 tab `engine->focus()`（`MoveFocus(PROGRAMMATIC)`）。
+- `chromeOwnsFocus()`：`activeFocusItem()` 非空且不等于 `contentItem()` 才视为 QML chrome 持有焦点（omnibox、查找条、对话框输入等），此时不抢焦点；内部页（`t->internal` 非空）仍由 `refocusActiveContent()` 跳过。
+- 全屏路径 `setFullScreenInternal()` 原有 0ms/60ms refocus 保持不变。
+
+### 29.3 验证
+
+- 单测：`BreezerTests -platform offscreen` → **52 passed, 0 failed**。
+- 本地测试页 e2e（scratch 探针，页面 `keydown` 计数回传本地 HTTP server；真实鼠标点击 + `keybd_event` Space；另一个 Tk 窗口模拟 Alt-Tab）：
+  - 旧 `dist/Breezer.exe`：A 点击后 Space=1、B 切窗回来不点击 Space=0、C 最小化还原 Space=0（复现 bug）。
+  - 新 `build/release/Release/Breezer.exe` / 重新打包后的 `dist/Breezer.exe`：A=1、B=1、C=1、D（Ctrl+L 聚焦 omnibox 后切窗回来按 Space）页面=0（不抢 omnibox 焦点）。
+- 打包后 `dist/Breezer.exe` 与 `build/release/Release/Breezer.exe` SHA256 一致：`E3A0842A3080610222675ED624BDFBF8396F516C798E0F1F25E65894A3C5158`。
