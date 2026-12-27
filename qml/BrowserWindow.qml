@@ -439,18 +439,6 @@ WindowShell {
                                 color: Expressive.primary
                             }
 
-                            Rectangle {
-                                visible: model.active && !model.loading
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                height: 3
-                                radius: Expressive.shapeFull
-                                color: Expressive.primary
-                            }
-
                             MouseArea {
                                 id: tabMouse
                                 anchors.fill: parent
@@ -560,6 +548,33 @@ WindowShell {
                                     onClicked: browser.closeTab(index)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Single shared indicator: slides to the active tab's slot
+                // when the page switches instead of popping in per-delegate.
+                Rectangle {
+                    id: activeTabIndicator
+                    readonly property var tabs: browser ? browser.tabs : []
+                    readonly property int activeIndex: browser ? browser.activeTabIndex : -1
+                    readonly property bool activeLoading: {
+                        var i = activeIndex
+                        return i >= 0 && i < tabs.length && !!tabs[i].loading
+                    }
+                    visible: activeIndex >= 0 && activeIndex < tabModel.count
+                        && !activeLoading
+                    x: Math.max(0, activeIndex) * (168 + 2) + 8
+                    y: 4 + 32 - 3
+                    width: 168 - 16
+                    height: 3
+                    radius: Expressive.shapeFull
+                    color: Expressive.primary
+                    Behavior on x {
+                        enabled: !win.reduced
+                        NumberAnimation {
+                            duration: 200
+                            easing.type: Easing.OutCubic
                         }
                     }
                 }
