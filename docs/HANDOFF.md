@@ -1354,22 +1354,59 @@ Tender:
 
 ---
 
-## 30. 2026-12-27：首页常用站点与标签 favicon 加圆角
+## 30. 2026-12-27：首页常用站点与标签 favicon 加圆角（C++ 预烘焙圆角）
 
-### 30.1 需求与实现
+### 30.1 需求与最终实现
 
-- 用户要求：给 Breezer 首页图标和标签图标加圆角。
-- 落点：`qml/FaviconBadge.qml`（标签条 16、历史/书签 20、首页常用站点 28 共用）。
-  - `cornerRadius = Math.max(2, Math.round(size * 0.25))`：16→4、20→5、28→7 逻辑像素，保持同一圆角比例；字母块 fallback 同步使用该圆角。
-  - favicon 源图仍按 `decodeSize = ceil(size * max(2, dpr))` + `sourceSize` + `mipmap` 解码（高清源 + DPR 下采样），`fillMode: PreserveAspectFit`（Canvas 里按 `paintedWidth/paintedHeight` 等比居中绘制）。
-  - 裁切：`Image` 无法按圆角裁剪，改为隐藏的 `Image` + `Canvas`（`ctx.arcTo` 圆角矩形路径 → `ctx.clip()` → `ctx.drawImage`）；`Image.status === Image.Ready` 时 `requestPaint()`，`size/cornerRadius` 变化也重绘。Canvas 自动按 DPR 渲染，得到抗锯齿圆角。
-  - 曾试 `layer.enabled + layer.effect: MultiEffect { maskEnabled; maskSource: 小 Rectangle }`：本机 Qt 6.8.3 / 150% DPI 下实测 16 logical 图标（24 物理 px）只切出约 2px 硬边倒角（mask 被阈值化、半径缩放失真，alpha 网格全 0/255），且多一层 shader 依赖，弃用。
+- 用户要求：给 Breezer 首页图标和标签图标加圆角；并反馈初版圆角后 favicon「又糊成一批了」。
+- 最终实现（C++ 侧把圆角烘焙进存储的 favicon data URI，QML 恢复纯 `Image` 高清解码管线）：
+  - `src/core/FaviconFetcher.{h,cpp}`：`roundFaviconCorners(QImage)`（`QPainter` 抗锯齿裁剪，圆角半径 = `0.25 * min(w,h)`，保持尺寸/宽高比）；`roundFaviconDataUri(QString)`（解析 base64 data URI → 解码 → 四角已有透明则原样返回 → 否则圆角后以 ≤63 KiB PNG data URI 重编码）。
+  - 应用点：`FaviconFetcher::finishJob` 在编码前 `roundFaviconCorners`；`ShellController` 启动加载 `m_store->favicons(500)` 时对存量逐个 `roundFaviconDataUri` 并把旧方形缓存写回 DB（迁移）；WebView2 `faviconChanged` 的 16px data URI 先圆角再存/显示。
+  - `qml/FaviconBadge.qml`：恢复为纯 `Image`（`sourceSize = ceil(size * max(2, dpr))` + `mipmap: true` + `PreserveAspectFit`），不再使用 Canvas/MultiEffect；仅字母块 fallback 的 `cornerRadius = max(2, round(size*0.25))`（16→4、20→5、28→7）。
+- 两个被否掉的 QML 方案（**勿重试**）：
+  - `layer.enabled + layer.effect: MultiEffect { maskEnabled; maskSource: Rect }`：Qt 6.8.3 / 150% DPI 下 16 logical 图标只切出约 2px 硬边倒角（mask 被阈值化成 0/255、半径缩放失真），且多一层 shader 依赖。
+  - `Canvas` 裁切 + `ctx.drawImage(Image item, dx, dy, dw, dh)`：实测 QML Canvas 对 Image item **忽略目标缩放**，按 `sourceSize` 纹理尺寸以逻辑单位绘制（只画出左上角局部，图案被放大且糊）；且 `canvasSize` 默认是逻辑像素（28→28，被 1.5× 放大成 42 物理）进一步发糊。这就是「又糊成一批了」的根因。
 
 ### 30.2 验证（150% DPI）
 
 - 单测：`BreezerTests -platform offscreen` → **52 passed, 0 failed**。
-- 真机隔离实例（scratch `cfg`，本地 HTTP 页声明 16px/128px 纯洋红 favicon；tab0=网页、tab1 激活 `breezer://newtab` 显示常用站点 tile）。因本机 Tender 待机黑幕遮挡全屏，截图改用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT=2)` 抓 Breezer 窗口自身 QML 内容（无遮挡）。
-  - 标签图标：24×24 物理（16 logical），`corner_alpha=0.00`、中心 `1.00`、首行 alpha 梯度 `[0, 0, 0.01, 0.41, 0.81, 0.98, 1.0]`，首个 >0.5 像素内缩 4px。
-  - 首页常用站点磁贴图标：42×42 物理（28 logical），`corner_alpha=0.00`、中心 `1.00`，首行内缩 7px。
-  - 结论：RESULT PASS；QML 运行无报错（仅系统缺少 Fixedsys 字体的既有字体告警）。
-- `dist/Breezer.exe` 已重新打包，SHA256 `3763f8d578e2f8e02bf4bafe142457838f0b2ffd93b1cf793d54d16e878539d6`（与 `build/release/Release/Breezer.exe` 一致）。
+- 真机隔离实例（scratch `cfg`，本地 HTTP 页声明 16px/128px 详细图标：洋红底 + 白环 + 黑十字；tab0=网页、tab1 激活 `breezer://newtab`；`PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT=2)` 抓窗口自身 QML 内容）：
+  - 首次抓取存储：`favicons` 行 128×128 PNG，四角 alpha `[0,0,0,0]`、四边中点 alpha 255、角部抗锯齿像素 59；模拟旧方形缓存覆写后再启动，DB 行被迁移为圆角 URI（四角 alpha 0）。
+  - 标签图标：24×24 物理（16 logical），四角覆盖 0.00、首行覆盖率 `[0,0.03,0.15,0.47,0.79,0.96,1.0...]`、边缘中点洋红、中心黑十字混合、锐度最大通道跳变 167。
+  - 首页磁贴图标：42×42 物理（28 logical），四角覆盖 0.00、首行覆盖率 `[0,0,0,0,0.02,0.07,0.24,0.51,0.78,0.93,0.98,1.0]`、最大跳变 161。
+  - 结论 RESULT PASS；QML 运行无报错。
+
+---
+
+## 31. 2026-12-27：首个 WebView2 页面加载期间漏出桌面 → 兜底页 + 预初始化
+
+### 31.1 根因与用户想法评估
+
+- 现象：Breezer 打开后跳转到的第一个网页 WebView2 加载慢，期间只显示顶栏，窗口内容区把桌面漏出来。
+- 根因：`WindowShell` 透明窗口 + `BrowserWindow` 内容区无 WebView2 时本来透明；`openUrl()` 立即 `t->internal.clear()` 让 QML 内部页 Loader 卸载；而 §27 把 WebView2 环境/控制器改成懒初始化（首个网页才创建），`CreateCoreWebView2EnvironmentWithOptions` 本身很快且**不启动 msedgewebview2 进程**，真正耗时且必须的是 `CreateCoreWebView2Controller`（拉起浏览器进程，约 0.5s 起步）+ 导航；在此之前内容区既无 QML 页面也无 WebView2 窗口 → 桌面漏出。
+- 用户想法评估：**正确**（「未初始化前做 webview 兜底 + 跳转前提前初始化」），补两点细化：
+  1. 兜底必须是 QML 不透明覆盖层，而且引擎在首个 `NavigationCompleted` 前要保持 `put_IsVisible(false)`，否则 WebView2 子 HWND 一旦可见会盖住 QML 兜底（出现白屏而不是兜底）。
+  2. 「提前初始化」不能同步阻塞在 show 前（会拖慢冷启动），应首帧呈现后异步预热控制器；并让 `DefaultBackgroundColor` 与兜底底色一致，消除揭幕瞬间白帧。
+
+### 31.2 实现
+
+- `ShellController`：
+  - `Tab::webContentShown`（首个 NavigationCompleted 前 false）；`Q_PROPERTY(bool contentPending = 当前 tab internal 为空 && !webContentShown)`（NOTIFY `activePageChanged`）。
+  - `updateVisibility()`：`show = active && internal.isEmpty() && webContentShown`（首次加载期间控制器保持隐藏，仍可在隐藏态加载并收到 NavigationCompleted）。
+  - `navigationCompleted`：首次完成时置 `webContentShown=true` → `updateVisibility()` + `emit activePageChanged()`（显示引擎、撤兜底）。
+  - `BrowserEngine::failed`：当前 tab 进入错误页（`internal="error"`，标题「页面加载失败」，detail=message），避免初始化失败时兜底永远转圈。
+  - 预热：`afterFrameEnd`（渲染线程）→ `QTimer::singleShot(0, this, ...)` 回 GUI 线程 → 120ms 后 `warmUpActiveEngine()`：对当前无 engine 的 tab `ensureEngine` 预建隐藏控制器/浏览器进程（若当前是 web 初始页则已有 engine，无操作）。另暴露 `Q_INVOKABLE warmUpActiveEngine()`，由 QML 在 omnibox 聚焦、新标签页搜索框聚焦、常用站点 tile hover 时调用。
+  - `BrowserEngine::setBackgroundColor` + `WebView2Engine` 实现（`ICoreWebView2Controller2::put_DefaultBackgroundColor`）；`applyEngineBackgroundColor()` 按主题写 `Expressive.surface`（暗 `#141218` / 亮 `#FEF7FF`），在 engine 创建、`setThemeMode`、系统配色变化时调用。
+- `qml/BrowserWindow.qml`：`webLoadingFallback`（contentArea 内、内页 Loader 之后）：`visible: internalPage === "" && contentPending`，底色 `Expressive.surface`，居中三颗脉冲圆点（`Expressive.primary`，Timer 260ms 轮换相位，reduced motion 静态）+ 页面标题 + URL；不再用 Canvas 画圆弧（Canvas 在高 DPI 下有分辨率问题）。
+- `qml/NewTabPage.qml`：新标签搜索框聚焦、常用站点 tile `HoverHandler.hovered` → `browser.warmUpActiveEngine()`。
+- 取舍：纯新标签页启动在首帧后约 120ms 会拉起一个 msedgewebview2 进程（§27 的「纯新标签页不启动 msedgewebview2」不再成立）；换来首个网页跳转不再等待浏览器进程启动。启动到首帧的时间不受影响。
+
+### 31.3 验证（150% DPI，本地 3s 慢页面，PrintWindow 采样）
+
+- 单测：`BreezerTests -platform offscreen` → **52 passed, 0 failed**；QML 运行日志无报错。
+- Case A（冷启动 `--open-url http://127.0.0.1:8895/slow`）：内容区底色在 0.33–3.27s 全程为兜底 `(254,247,255)`（有圆点/标题/URL，nonbg≈205），3.50s 直接切到页面绿色 `(46,139,87)`；**无白色帧**。
+- Case B（新标签页启动 → 3s 后第二实例 `--open-url .../slow` 走单实例转发，即「打开 Breezer 后第一个跳转」）：
+  - 转发前即已存在 6 个带 `--webview-exe-name=Breezer.exe --user-data-dir=...cfgB\WebView2` 的 msedgewebview2 进程（预热生效）。
+  - 兜底持续到 3.06s（nonbg≈205），3.31s 切页面绿色；**无白色帧**（DefaultBackgroundColor 兜底生效）。
+- 两例 RESULT PASS。
+- `dist/Breezer.exe` 已重新打包，SHA256 `d54d97b1842d8d0c87e9cadb42d569f5ae2e02a24353da70d075ac202e0d4e7f`（与 `build/release/Release/Breezer.exe` 一致）。

@@ -11,6 +11,7 @@
 
 #include <QBuffer>
 #include <QClipboard>
+#include <QColor>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -465,6 +466,7 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
     HWND parent = nullptr;
     QRect bounds;
     qreal dpr = 1.0;
+    QRgb backgroundColor = qRgb(254, 247, 255);
     bool visible = true;
     bool ready = false;
     bool closed = false;
@@ -593,6 +595,21 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
             c3->put_RasterizationScale(dpr);
     }
 
+    void applyBackgroundColor()
+    {
+        if (!controller || closed)
+            return;
+        ComPtr<ICoreWebView2Controller2> c2;
+        if (SUCCEEDED(controller.As(&c2)) && c2) {
+            COREWEBVIEW2_COLOR c;
+            c.A = qAlpha(backgroundColor);
+            c.R = qRed(backgroundColor);
+            c.G = qGreen(backgroundColor);
+            c.B = qBlue(backgroundColor);
+            c2->put_DefaultBackgroundColor(c);
+        }
+    }
+
     void createController()
     {
         if (closed || !envState || !envState->env || !parent)
@@ -714,6 +731,7 @@ void WebView2Engine::Impl::onControllerCreated(HRESULT hr, ICoreWebView2Controll
     }
 
     controller->put_ZoomFactor(zoomFactor);
+    applyBackgroundColor();
     // M5: keep the profile around so ClearBrowsingData works even after this
     // tab is closed.
     {
@@ -1730,6 +1748,13 @@ void WebView2Engine::setBounds(const QRect &physicalBounds, qreal dprValue)
     impl->bounds = physicalBounds;
     impl->dpr = dprValue > 0.0 ? dprValue : 1.0;
     impl->applyBounds();
+}
+
+void WebView2Engine::setBackgroundColor(const QColor &color)
+{
+    auto impl = m_impl;
+    impl->backgroundColor = color.rgba();
+    impl->applyBackgroundColor();
 }
 
 void WebView2Engine::setVisible(bool visible)

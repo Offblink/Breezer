@@ -72,6 +72,7 @@ WindowShell {
         ? tabStripHeight + toolbarHeight + Math.round(findBarHeight * findRevealProgress)
         : 0
     readonly property string internalPage: browser ? browser.internalPage : ""
+    readonly property bool contentPending: browser ? browser.contentPending : false
     readonly property bool reduced: browser ? browser.reducedMotion : false
 
     ListModel { id: tabModel }
@@ -752,6 +753,8 @@ WindowShell {
                             text = win.displayUrl(browser.url, true)
                             selectAll()
                             omniboxPopup.refresh("")
+                            if (browser)
+                                browser.warmUpActiveEngine()
                         } else {
                             text = win.displayUrl(browser.url, false)
                             omniboxPopup.open = false
@@ -1184,6 +1187,79 @@ WindowShell {
                 : win.internalPage === "error" ? errorComp
                 : win.internalPage === "view-source" ? viewSourceComp
                 : null
+        }
+
+        // Opaque loading fallback for web tabs whose WebView2 content has not
+        // completed its first navigation yet. The engine stays hidden until
+        // then, so this covers the whole cold-start/navigation window and the
+        // transparent content rect never leaks the desktop underneath.
+        Rectangle {
+            id: webLoadingFallback
+            objectName: "webLoadingFallback"
+            anchors.fill: parent
+            visible: win.internalPage === "" && win.contentPending
+            color: Expressive.surface
+            property int dotPhase: 0
+
+            Timer {
+                interval: 260
+                repeat: true
+                running: webLoadingFallback.visible && !win.reduced
+                onTriggered: webLoadingFallback.dotPhase = (webLoadingFallback.dotPhase + 1) % 3
+            }
+
+            Column {
+                anchors.centerIn: parent
+                width: Math.min(520, parent.width - 96)
+                spacing: 12
+
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 8
+                    Repeater {
+                        model: 3
+                        Rectangle {
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: Expressive.primary
+                            opacity: {
+                                var p = webLoadingFallback.dotPhase
+                                if (index === p)
+                                    return 1.0
+                                if (index === (p + 2) % 3)
+                                    return 0.6
+                                return 0.3
+                            }
+                            Behavior on opacity {
+                                enabled: !win.reduced
+                                NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    text: browser && browser.title.length > 0 ? browser.title : "正在加载…"
+                    color: Expressive.content
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 15
+                    font.weight: Font.Medium
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideMiddle
+                    text: browser ? browser.url : ""
+                    color: Expressive.contentVariant
+                    font.family: Expressive.fontFamily
+                    font.pixelSize: 12
+                }
+            }
         }
     }
 

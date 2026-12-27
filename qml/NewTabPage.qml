@@ -187,6 +187,8 @@ Item {
                 }
                 onActiveFocusChanged: {
                     if (activeFocus) {
+                        if (browser)
+                            browser.warmUpActiveEngine()
                         if (text.trim().length > 0)
                             page.refreshSuggest(text)
                     } else if (page.suggestOpen || page.suggestRows.length > 0) {
@@ -390,7 +392,10 @@ Item {
 
                     // HoverHandler tracks the whole tile (including the delete
                     // button) so the corner button doesn't make hover flicker.
-                    HoverHandler { id: tileHover }
+                    HoverHandler {
+                        id: tileHover
+                        onHoveredChanged: if (hovered && browser) browser.warmUpActiveEngine()
+                    }
 
                     FaviconBadge {
                         anchors.horizontalCenter: parent.horizontalCenter

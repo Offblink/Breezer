@@ -87,6 +87,10 @@ class ShellController : public QObject
     Q_PROPERTY(QVariantList tabs READ tabs NOTIFY tabsChanged)
     Q_PROPERTY(int activeTabIndex READ activeTabIndex NOTIFY activeTabChanged)
     Q_PROPERTY(QString internalPage READ internalPage NOTIFY activePageChanged)
+    // True while the active tab is a web page whose WebView2 content has not
+    // completed its first navigation yet; QML shows an opaque loading
+    // fallback instead of leaving the content rect empty/transparent.
+    Q_PROPERTY(bool contentPending READ contentPending NOTIFY activePageChanged)
     // Chrome state.
     Q_PROPERTY(bool fullScreen READ isFullScreen NOTIFY fullScreenChanged)
     Q_PROPERTY(int zoomPercent READ zoomPercent NOTIFY zoomChanged)
@@ -221,6 +225,7 @@ public:
     QVariantList tabs() const;
     int activeTabIndex() const { return m_activeIndex; }
     QString internalPage() const;
+    bool contentPending() const;
     bool isFullScreen() const { return m_fullScreen; }
     int zoomPercent() const;
     bool isBookmarked() const;
@@ -339,6 +344,7 @@ public:
     // ---- navigation ----
     Q_INVOKABLE void navigateRequested(const QString &text);
     Q_INVOKABLE void openUrl(const QString &url);
+    Q_INVOKABLE void warmUpActiveEngine();
     Q_INVOKABLE void openInternal(const QString &page);
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
@@ -581,6 +587,9 @@ private:
         QVector<HistoryEntry> history;
         int historyIndex = -1;
         bool loading = false;
+        // False until the tab's WebView2 completes its first navigation;
+        // while false the engine stays hidden and QML shows a fallback.
+        bool webContentShown = false;
         bool canGoBack = false;
         bool canGoForward = false;
         qreal zoom = 1.0;
@@ -628,6 +637,7 @@ private:
     void activateTab(Tab &tab);
     int appendTab(Tab tab, bool activate);
     void applyBounds();
+    void applyEngineBackgroundColor();
     void applyWindowRegion();
     void updateContentEdgeHover(bool nearLeft);
     void updateVisibility();

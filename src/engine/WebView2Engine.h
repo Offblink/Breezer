@@ -35,6 +35,7 @@ public:
     void initialize(void *parentHwnd);
 
     void setBounds(const QRect &physicalBounds, qreal dpr) override;
+    void setBackgroundColor(const QColor &color) override;
     void setVisible(bool visible) override;
     bool isReady() const override;
     bool isSuspended() const override;

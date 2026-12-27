@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
@@ -21,7 +22,10 @@ public:
     }
     ~BrowserEngine() override = default;
 
-    virtual void setBounds(const QRect &physicalBounds, qreal dpr) = 0;
+    virtual void setBounds(const QRect &physicalBounds, qreal dprValue) = 0;
+    // Page background shown by the engine while it has no painted content
+    // yet (matches the shell surface to avoid a white flash on first reveal).
+    virtual void setBackgroundColor(const QColor &color) { Q_UNUSED(color); }
     virtual void setVisible(bool visible) = 0;
     virtual bool isReady() const = 0;
     virtual bool isSuspended() const = 0;

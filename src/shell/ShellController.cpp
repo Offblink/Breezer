@@ -19,6 +19,7 @@
 
 #include <QAbstractNativeEventFilter>
 #include <QClipboard>
+#include <QColor>
 #include <QCoreApplication>
 #include <QIcon>
 #include <QDateTime>
@@ -1390,8 +1391,10 @@ bool ShellController::start()
 
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
             [this](Qt::ColorScheme) {
-                if (m_themeMode == QLatin1String("system"))
+                if (m_themeMode == QLatin1String("system")) {
+                    applyEngineBackgroundColor();
                     emit settingsChanged();
+                }
             });
 
     g_windows.append(this);
@@ -1465,6 +1468,21 @@ bool ShellController::start()
     // ready before the window first appears (no 0,0 blank flash while QML
     // constructs, which used to take ~1s on this box).
     m_window->show();
+    // Warm the WebView2 environment once the window's first frame is on
+    // screen, so the first navigation away from a new-tab page does not pay
+    // the whole environment startup cost. The window reveal itself stays as
+    // fast as before (no WebView2 work blocks the first frame).
+    if (!probeMode) {
+        connect(m_window, &QQuickWindow::afterFrameEnd, this, [this]() {
+            // afterFrameEnd is emitted from the render thread; create the
+            // WebView2 environment/controller on the GUI thread where COM is
+            // initialized, once the window is already on screen (§27 still
+            // keeps launch-to-first-frame free of WebView2 work).
+            QTimer::singleShot(0, this, [this]() {
+                QTimer::singleShot(120, this, [this]() { warmUpActiveEngine(); });
+            });
+        }, Qt::SingleShotConnection);
+    }
     if (windowAnimationsEnabled() && !m_reducedMotion) {
         QPointer<QQuickWindow> winPtr = m_window;
         QTimer::singleShot(0, this, [winPtr]() {
@@ -1748,6 +1766,14 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                 Tab *t = tabById(tabId);
                 if (!t)
                     return;
+                const bool firstContent = !t->webContentShown;
+                t->webContentShown = true;
+                if (firstContent) {
+                    if (t == activeTab()) {
+                        updateVisibility();
+                        emit activePageChanged();
+                    }
+                }
                 const int generation = ++t->navGeneration;
                 t->navEvents.append(QStringLiteral("%1:%2:%3")
                                         .arg(ok ? 1 : 0)
@@ -1962,11 +1988,34 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
     connect(engine, &BrowserEngine::contentFocused, this,
             [this]() { emit chromeDismissRequested(); }, Qt::DirectConnection);
     connect(engine, &WebView2Engine::downloadEvent, this, &ShellController::onDownloadEvent);
-    connect(engine, &BrowserEngine::failed, this, [](const QString &message) {
+    connect(engine, &BrowserEngine::failed, this, [this, tabId](const QString &message) {
         qWarning().noquote() << "Breezer engine error:" << message;
+        Tab *t = tabById(tabId);
+        if (!t || !t->internal.isEmpty())
+            return;
+        t->errorTitle = QStringLiteral("页面加载失败");
+        t->errorDetail = message;
+        t->errorCode = -2;
+        t->errorUrl = t->url;
+        t->errorCrashed = false;
+        t->errorProxy = false;
+        t->loading = false;
+        t->webContentShown = true;
+        t->internal = QStringLiteral("error");
+        t->title = t->errorTitle;
+        emit tabsChanged();
+        if (t == activeTab()) {
+            updateVisibility();
+            applyBounds();
+            emit activePageChanged();
+            emit titleChanged();
+            emit loadingChanged();
+            emit errorChanged();
+        }
     });
 
     tab.engine = engine;
+    applyEngineBackgroundColor();
     engine->initialize(reinterpret_cast<void *>(m_window->winId()));
     return engine;
 }
@@ -1981,6 +2030,20 @@ void ShellController::applyBounds()
         if (t.engine)
             t.engine->setBounds(physical, dpr);
     }
+}
+
+void ShellController::applyEngineBackgroundColor()
+{
+    // Expressive.surface: avoids a white frame when the WebView2 child is
+    // first revealed after the loading fallback.
+    const QColor bg = darkTheme() ? QColor(QStringLiteral("#141218"))
+                                  : QColor(QStringLiteral("#FEF7FF"));
+    for (Tab &t : m_tabs) {
+        if (t.engine)
+            t.engine->setBackgroundColor(bg);
+    }
+    if (m_diagEngine)
+        m_diagEngine->setBackgroundColor(bg);
 }
 
 void ShellController::updateContentEdgeHover(bool nearLeft)
@@ -2029,7 +2092,7 @@ void ShellController::updateVisibility()
         Tab &t = m_tabs[i];
         if (!t.engine)
             continue;
-        const bool show = (i == m_activeIndex) && t.internal.isEmpty();
+        const bool show = (i == m_activeIndex) && t.internal.isEmpty() && t.webContentShown;
         t.engine->setVisible(show);
     }
 }
@@ -2324,6 +2387,21 @@ void ShellController::navigateRequested(const QString &text)
         return;
     }
     openUrl(normalized);
+}
+
+void ShellController::warmUpActiveEngine()
+{
+    Tab *t = activeTab();
+    if (!t || t->engine)
+        return;
+    // create the WebView2 controller (and with it the browser process) ahead
+    // of the first navigation. The engine stays hidden while the active tab
+    // is an internal page or until its first NavigationCompleted.
+    WebView2Engine *engine = ensureEngine(*t);
+    if (!engine)
+        return;
+    updateVisibility();
+    applyBounds();
 }
 
 void ShellController::openUrl(const QString &url)
@@ -6220,6 +6298,7 @@ void ShellController::setThemeMode(const QString &mode)
         return;
     m_themeMode = mode;
     saveSetting(QStringLiteral("theme.mode"), mode);
+    applyEngineBackgroundColor();
     emit settingsChanged();
 }
 
@@ -7186,6 +7265,12 @@ QString ShellController::internalPage() const
 {
     const Tab *t = activeTab();
     return t ? t->internal : QString();
+}
+
+bool ShellController::contentPending() const
+{
+    const Tab *t = activeTab();
+    return t && t->internal.isEmpty() && !t->webContentShown;
 }
 
 QVariantList ShellController::tabs() const
