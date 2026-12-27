@@ -7,6 +7,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
+#include <QPainterPath>
 #include <QRegularExpression>
 #include <QTimer>
 
@@ -382,6 +384,48 @@ QString encodeFaviconDataUri(const QImage &image, int maxDimension, int maxDataU
     return QString();
 }
 
+QImage roundFaviconCorners(const QImage &image)
+{
+    if (image.isNull() || image.width() < 2 || image.height() < 2)
+        return image;
+    QImage out(image.size(), QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::transparent);
+    const qreal radius = 0.25 * qMin(image.width(), image.height());
+    QPainterPath path;
+    path.addRoundedRect(QRectF(0, 0, image.width(), image.height()), radius, radius);
+    QPainter painter(&out);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter.setClipPath(path);
+    painter.drawImage(0, 0, image);
+    return out;
+}
+
+QString roundFaviconDataUri(const QString &dataUri)
+{
+    const int comma = dataUri.indexOf(QLatin1Char(','));
+    if (comma <= 0)
+        return dataUri;
+    const QString head = dataUri.left(comma).toLower();
+    if (!head.startsWith(QLatin1String("data:image/")) || !head.contains(QLatin1String(";base64")))
+        return dataUri;
+    const QByteArray bytes = QByteArray::fromBase64(dataUri.mid(comma + 1).toLatin1());
+    const QImage image = decodeFaviconImage(bytes);
+    if (image.isNull())
+        return dataUri;
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    const int w = argb.width();
+    const int h = argb.height();
+    // Transparent corners mean the icon is already rounded (or has a
+    // transparent margin); keep the stored bytes instead of re-encoding.
+    if (qAlpha(argb.pixel(0, 0)) == 0 && qAlpha(argb.pixel(w - 1, 0)) == 0
+        && qAlpha(argb.pixel(0, h - 1)) == 0 && qAlpha(argb.pixel(w - 1, h - 1)) == 0)
+        return dataUri;
+    const QImage rounded = roundFaviconCorners(argb);
+    const QString uri = encodeFaviconDataUri(rounded, qMax(w, h), 63 * 1024);
+    return uri.isEmpty() ? dataUri : uri;
+}
+
 int faviconPixelDimension(const QString &dataUri)
 {
     if (dataUri.isEmpty())
@@ -606,7 +650,8 @@ void FaviconFetcher::finishJob()
     const QString host = m_job.host;
     QString dataUri;
     if (!m_job.best.isNull())
-        dataUri = encodeFaviconDataUri(m_job.best, kMaxIconDimension, kMaxIconDataUriBytes);
+        dataUri = encodeFaviconDataUri(roundFaviconCorners(m_job.best), kMaxIconDimension,
+                                       kMaxIconDataUriBytes);
     m_job = Job();
     m_phase = Phase::Idle;
     m_inProgress = false;

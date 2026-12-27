@@ -1167,8 +1167,12 @@ bool ShellController::start()
     }
     if (m_store && m_store->isOpen()) {
         const QHash<QString, QString> storedFavicons = m_store->favicons(500);
-        for (auto it = storedFavicons.constBegin(); it != storedFavicons.constEnd(); ++it)
-            m_favicons.insert(it.key(), it.value());
+        for (auto it = storedFavicons.constBegin(); it != storedFavicons.constEnd(); ++it) {
+            const QString rounded = tb::roundFaviconDataUri(it.value());
+            m_favicons.insert(it.key(), rounded);
+            if (rounded != it.value())
+                m_store->setFavicon(it.key(), rounded);
+        }
     }
 
     // ---- download manager (M4): process-wide queue + concurrency ----
@@ -1921,10 +1925,11 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         if (t)
             t->playingAudio = playing;
     });
-    connect(engine, &BrowserEngine::faviconChanged, this, [this, tabId](const QString &dataUri) {
+    connect(engine, &BrowserEngine::faviconChanged, this, [this, tabId](const QString &rawDataUri) {
         Tab *t = tabById(tabId);
-        if (!t || dataUri.isEmpty())
+        if (!t || rawDataUri.isEmpty())
             return;
+        const QString dataUri = tb::roundFaviconDataUri(rawDataUri);
         const QString host = QUrl(t->url).host().toLower();
         const QString existing = m_favicons.value(host);
         const int newDim = tb::faviconPixelDimension(dataUri);

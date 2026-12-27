@@ -42,6 +42,15 @@ QImage decodeFaviconImage(const QByteArray &bytes, int *pixelDimension = nullptr
 QString encodeFaviconDataUri(const QImage &image, int maxDimension = 128,
                              int maxDataUriBytes = 60 * 1024);
 
+// Clip an icon to a rounded square (corner radius = 25% of the shorter edge)
+// with antialiased transparent corners, preserving its size and aspect ratio.
+QImage roundFaviconCorners(const QImage &image);
+
+// Rounded variant of a stored PNG/ICO favicon data URI. Input that is already
+// transparent at the corners, not a base64 data URI, or undecodable is
+// returned unchanged.
+QString roundFaviconDataUri(const QString &dataUri);
+
 // Max(width, height) of a stored favicon data URI; 0 when undecodable.
 int faviconPixelDimension(const QString &dataUri);
 
