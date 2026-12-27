@@ -1351,3 +1351,25 @@ Tender:
   - 旧 `dist/Breezer.exe`：A 点击后 Space=1、B 切窗回来不点击 Space=0、C 最小化还原 Space=0（复现 bug）。
   - 新 `build/release/Release/Breezer.exe` / 重新打包后的 `dist/Breezer.exe`：A=1、B=1、C=1、D（Ctrl+L 聚焦 omnibox 后切窗回来按 Space）页面=0（不抢 omnibox 焦点）。
 - 打包后 `dist/Breezer.exe` 与 `build/release/Release/Breezer.exe` SHA256 一致：`E3A0842A3080610222675ED624BDFBF8396F516C798E0F1F25E65894A3C5158`。
+
+---
+
+## 30. 2026-12-27：首页常用站点与标签 favicon 加圆角
+
+### 30.1 需求与实现
+
+- 用户要求：给 Breezer 首页图标和标签图标加圆角。
+- 落点：`qml/FaviconBadge.qml`（标签条 16、历史/书签 20、首页常用站点 28 共用）。
+  - `cornerRadius = Math.max(2, Math.round(size * 0.25))`：16→4、20→5、28→7 逻辑像素，保持同一圆角比例；字母块 fallback 同步使用该圆角。
+  - favicon 源图仍按 `decodeSize = ceil(size * max(2, dpr))` + `sourceSize` + `mipmap` 解码（高清源 + DPR 下采样），`fillMode: PreserveAspectFit`（Canvas 里按 `paintedWidth/paintedHeight` 等比居中绘制）。
+  - 裁切：`Image` 无法按圆角裁剪，改为隐藏的 `Image` + `Canvas`（`ctx.arcTo` 圆角矩形路径 → `ctx.clip()` → `ctx.drawImage`）；`Image.status === Image.Ready` 时 `requestPaint()`，`size/cornerRadius` 变化也重绘。Canvas 自动按 DPR 渲染，得到抗锯齿圆角。
+  - 曾试 `layer.enabled + layer.effect: MultiEffect { maskEnabled; maskSource: 小 Rectangle }`：本机 Qt 6.8.3 / 150% DPI 下实测 16 logical 图标（24 物理 px）只切出约 2px 硬边倒角（mask 被阈值化、半径缩放失真，alpha 网格全 0/255），且多一层 shader 依赖，弃用。
+
+### 30.2 验证（150% DPI）
+
+- 单测：`BreezerTests -platform offscreen` → **52 passed, 0 failed**。
+- 真机隔离实例（scratch `cfg`，本地 HTTP 页声明 16px/128px 纯洋红 favicon；tab0=网页、tab1 激活 `breezer://newtab` 显示常用站点 tile）。因本机 Tender 待机黑幕遮挡全屏，截图改用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT=2)` 抓 Breezer 窗口自身 QML 内容（无遮挡）。
+  - 标签图标：24×24 物理（16 logical），`corner_alpha=0.00`、中心 `1.00`、首行 alpha 梯度 `[0, 0, 0.01, 0.41, 0.81, 0.98, 1.0]`，首个 >0.5 像素内缩 4px。
+  - 首页常用站点磁贴图标：42×42 物理（28 logical），`corner_alpha=0.00`、中心 `1.00`，首行内缩 7px。
+  - 结论：RESULT PASS；QML 运行无报错（仅系统缺少 Fixedsys 字体的既有字体告警）。
+- `dist/Breezer.exe` 已重新打包，SHA256 `3763f8d578e2f8e02bf4bafe142457838f0b2ffd93b1cf793d54d16e878539d6`（与 `build/release/Release/Breezer.exe` 一致）。
