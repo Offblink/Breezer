@@ -2,9 +2,11 @@
 #include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QBuffer>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QHostAddress>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -24,6 +26,7 @@
 #include "core/Crypto.h"
 #include "core/DefaultBrowser.h"
 #include "core/EdgeImport.h"
+#include "core/FaviconFetcher.h"
 #include "core/FileAccept.h"
 #include "core/NavigationRules.h"
 #include "core/Omnibox.h"
@@ -377,6 +380,7 @@ private slots:
     void filtersSearchEngineDomains();
     void ignoresBlankPopupUrls();
     void fileAcceptHelpers();
+    void faviconHighResHelpers();
 };
 
 void TestCore::normalizesOmniboxInput()
@@ -2964,6 +2968,180 @@ void TestCore::fileAcceptHelpers()
              QStringLiteral("application/octet-stream"));
     QCOMPARE(tb::mimeForFileName(QStringLiteral("x.weird")),
              QStringLiteral("application/octet-stream"));
+}
+
+void TestCore::faviconHighResHelpers()
+{
+    // Declared candidates are ordered by size; SVG and fallbacks are handled.
+    const QUrl page(QStringLiteral("https://www.example.com/dir/page.html"));
+    QJsonArray declared;
+    QJsonObject small;
+    small.insert(QStringLiteral("url"), QStringLiteral("/favicon-32.png"));
+    small.insert(QStringLiteral("size"), 32);
+    small.insert(QStringLiteral("kind"), QStringLiteral("icon"));
+    declared.append(small);
+    QJsonObject svg;
+    svg.insert(QStringLiteral("url"), QStringLiteral("/favicon.svg"));
+    svg.insert(QStringLiteral("size"), 512);
+    svg.insert(QStringLiteral("kind"), QStringLiteral("icon"));
+    declared.append(svg);
+    QJsonObject apple;
+    apple.insert(QStringLiteral("url"), QStringLiteral("https://cdn.example.com/apple.png"));
+    apple.insert(QStringLiteral("size"), 180);
+    apple.insert(QStringLiteral("kind"), QStringLiteral("apple"));
+    declared.append(apple);
+    const QList<QUrl> urls = tb::faviconCandidateUrls(page, declared);
+    QVERIFY(urls.size() >= 4);
+    QCOMPARE(urls.at(0), QUrl(QStringLiteral("https://cdn.example.com/apple.png")));
+    QCOMPARE(urls.at(1), QUrl(QStringLiteral("https://www.example.com/favicon-32.png")));
+    QCOMPARE(urls.at(2), QUrl(QStringLiteral("https://www.example.com/apple-touch-icon.png")));
+    QCOMPARE(urls.at(3), QUrl(QStringLiteral("https://www.example.com/apple-touch-icon-precomposed.png")));
+    QVERIFY(!urls.contains(QUrl(QStringLiteral("https://www.example.com/favicon.svg"))));
+    QVERIFY(urls.contains(QUrl(QStringLiteral("https://www.example.com/favicon.ico"))));
+
+    // Homepage HTML parsing finds declared icons and resolves relative paths.
+    const QByteArray html =
+        "<html><head>"
+        "<link rel=\"apple-touch-icon\" sizes=\"152x152\" href=\"/assets/touch.png\">"
+        "<link rel=\"shortcut icon\" href=\"favicon.ico\">"
+        "<meta name=\"msapplication-TileImage\" content=\"/tile.png\">"
+        "</head></html>";
+    const QList<QUrl> fromHtml =
+        tb::faviconCandidateUrlsFromHtml(html, QUrl(QStringLiteral("https://site.test/")));
+    QVERIFY(!fromHtml.isEmpty());
+    QCOMPARE(fromHtml.at(0), QUrl(QStringLiteral("https://site.test/assets/touch.png")));
+    QCOMPARE(fromHtml.at(1), QUrl(QStringLiteral("https://site.test/tile.png")));
+    QCOMPARE(fromHtml.at(2), QUrl(QStringLiteral("https://site.test/favicon.ico")));
+
+    // Encoding downsizes to the cap and stays within the 64 KiB DB limit.
+    QImage big(256, 256, QImage::Format_ARGB32);
+    big.fill(Qt::transparent);
+    for (int y = 0; y < 256; ++y)
+        for (int x = 0; x < 256; ++x)
+            big.setPixel(x, y, qRgba(20, 120, 200, 255));
+    const QString uri = tb::encodeFaviconDataUri(big, 128, 60 * 1024);
+    QVERIFY(!uri.isEmpty());
+    QVERIFY(uri.size() <= 60 * 1024);
+    QCOMPARE(tb::faviconPixelDimension(uri), 128);
+    QVERIFY(!tb::faviconIsLowRes(uri));
+    QByteArray smallPng;
+    {
+        QBuffer out(&smallPng);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        QImage small(16, 16, QImage::Format_ARGB32);
+        small.fill(Qt::red);
+        QVERIFY(small.save(&out, "PNG"));
+    }
+    const QString smallUri = QStringLiteral("data:image/png;base64,")
+        + QString::fromLatin1(smallPng.toBase64());
+    QCOMPARE(tb::faviconPixelDimension(smallUri), 16);
+    QVERIFY(tb::faviconIsLowRes(smallUri));
+
+    // Decode: PNG returns its size; multi-frame ICO picks the largest frame.
+    int dim = 0;
+    const QImage decoded = tb::decodeFaviconImage(smallPng, &dim);
+    QVERIFY(!decoded.isNull());
+    QCOMPARE(dim, 16);
+
+    QImage frame64(64, 64, QImage::Format_ARGB32);
+    frame64.fill(Qt::blue);
+    QByteArray png64;
+    {
+        QBuffer out(&png64);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        QVERIFY(frame64.save(&out, "PNG"));
+    }
+    QByteArray ico;
+    auto put16 = [&ico](quint16 v) {
+        ico.append(char(v & 0xff));
+        ico.append(char((v >> 8) & 0xff));
+    };
+    auto put32 = [&ico](quint32 v) {
+        ico.append(char(v & 0xff));
+        ico.append(char((v >> 8) & 0xff));
+        ico.append(char((v >> 16) & 0xff));
+        ico.append(char((v >> 24) & 0xff));
+    };
+    put16(0);
+    put16(1);
+    put16(2);
+    // Entry 0: 16x16 PNG
+    ico.append(char(16));
+    ico.append(char(16));
+    ico.append(char(0));
+    ico.append(char(0));
+    put16(1);
+    put16(32);
+    put32(quint32(smallPng.size()));
+    put32(6 + 2 * 16);
+    // Entry 1: 64x64 PNG
+    ico.append(char(64));
+    ico.append(char(64));
+    ico.append(char(0));
+    ico.append(char(0));
+    put16(1);
+    put16(32);
+    put32(quint32(png64.size()));
+    put32(6 + 2 * 16 + quint32(smallPng.size()));
+    ico.append(smallPng);
+    ico.append(png64);
+    int icoDim = 0;
+    const QImage icoImage = tb::decodeFaviconImage(ico, &icoDim);
+    QVERIFY(!icoImage.isNull());
+    QCOMPARE(icoDim, 64);
+    QCOMPARE(icoImage.size(), QSize(64, 64));
+
+    // Async fetch against a local HTTP server: homepage HTML is scanned, the
+    // declared 128px icon is fetched, and the result is a PNG data URI.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    QImage icon128(128, 128, QImage::Format_ARGB32);
+    icon128.fill(Qt::green);
+    QByteArray png128;
+    {
+        QBuffer out(&png128);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        QVERIFY(icon128.save(&out, "PNG"));
+    }
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+        while (QTcpSocket *sock = server.nextPendingConnection()) {
+            sock->setProperty("tbBuf", QByteArray());
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                QByteArray buf = sock->property("tbBuf").toByteArray() + sock->readAll();
+                sock->setProperty("tbBuf", buf);
+                if (!buf.contains("\r\n\r\n"))
+                    return;
+                QByteArray body;
+                QByteArray type = "text/html; charset=utf-8";
+                if (buf.startsWith("GET /apple-touch-icon.png")) {
+                    body = png128;
+                    type = "image/png";
+                } else if (buf.startsWith("GET / ")) {
+                    body = "<html><head><link rel=\"apple-touch-icon\" sizes=\"128x128\" "
+                           "href=\"/apple-touch-icon.png\"></head></html>";
+                }
+                const QByteArray response =
+                    "HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nContent-Length: "
+                    + QByteArray::number(body.size())
+                    + "\r\nConnection: close\r\n\r\n" + body;
+                sock->write(response);
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        }
+    });
+    const QUrl base(QStringLiteral("http://127.0.0.1:%1/").arg(server.serverPort()));
+    tb::FaviconFetcher fetcher;
+    fetcher.setProxySettings(tb::ProxySettings{});
+    QSignalSpy spy(&fetcher, &tb::FaviconFetcher::fetched);
+    fetcher.request(QStringLiteral("127.0.0.1"), base);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("127.0.0.1"));
+    const QString fetchedUri = spy.at(0).at(1).toString();
+    QVERIFY(fetchedUri.startsWith(QStringLiteral("data:image/png;base64,")));
+    QCOMPARE(tb::faviconPixelDimension(fetchedUri), 128);
+    server.close();
 }
 
 QTEST_MAIN(TestCore)

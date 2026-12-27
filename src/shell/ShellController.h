@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QPointer>
 #include <QRectF>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
@@ -29,6 +30,7 @@ class TenderPickerClient;
 
 namespace tb {
 class DownloadManager;
+class FaviconFetcher;
 class SuggestProvider;
 struct DownloadRequest;
 }
@@ -567,6 +569,17 @@ private:
         QString title;
         QString favicon;
         QString internal; // "" | newtab | settings | downloads | routing | history | bookmarks | diagnostics | error | view-source
+        // Virtual history for embedded QML pages (breezer://...). Entries with
+        // an empty `internal` are snapshots of the WebView2 page underneath;
+        // WebView2 keeps its own back/forward stack for web pages, so this
+        // stack only tracks transitions that involve internal pages.
+        struct HistoryEntry {
+            QString internal;
+            QString url;
+            QString title;
+        };
+        QVector<HistoryEntry> history;
+        int historyIndex = -1;
         bool loading = false;
         bool canGoBack = false;
         bool canGoForward = false;
@@ -618,6 +631,14 @@ private:
     void applyWindowRegion();
     void updateContentEdgeHover(bool nearLeft);
     void updateVisibility();
+    void syncCurrentHistoryEntry(Tab &tab);
+    void pushInternalHistory(Tab &tab, const QString &page);
+    void applyInternalPageState(Tab &tab, const QString &page);
+    void restoreHistoryEntry(Tab &tab);
+    void syncWebHistoryEntry(Tab &tab);
+    void updateWebHistoryEntry(Tab &tab, const QString &url, const QString &title);
+    void requestHighResFavicon(int tabId, const QString &host, const QString &pageUrl);
+    void upgradeTopSiteFavicons();
     void syncActive(bool all);
     void applyZoomPercent(int percent);
     void applySavedZoom(Tab &tab);
@@ -745,6 +766,8 @@ private:
 
     // M5: data & diagnostics.
     QHash<QString, QString> m_favicons; // host -> PNG data URI
+    tb::FaviconFetcher *m_faviconFetcher = nullptr;
+    QSet<QString> m_faviconUpgradeTried; // per-session throttle (host)
     QVariantMap m_diagResult;
     bool m_diagRunning = false;
     QString m_diagTimestamp;

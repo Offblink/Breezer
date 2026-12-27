@@ -1293,3 +1293,37 @@ Tender:
 - 懒加载 SnapAssist：见 §26.2 复验。
 - 桌面快捷方式启动（清空 standby 后采样窗口矩形与屏幕像素）：窗口出现时即带 `新标签页 — Breezer` 与保存的 `(284,132,1870,1163)`（此前先出现 `(0,0,1920,1230)` 空白 `Breezer`）；安静条件下窗口约 1.0–1.5s 出现、首帧约 1.7–2.2s 可见。注意本机 Tender 待机层会遮挡屏幕采样；测量前需先唤醒，且系统负载会让绝对毫秒有较大抖动（用 `PrintWindow` 可绕过遮挡取证）。
 - `dist/Breezer.exe` 已更新：SHA256 `ae364a873b0252a84db961c9bfdecf9b0a0834a72659c7ac1f12cc3e704b5912`（与 `build/release/Release/Breezer.exe` 一致）。
+
+---
+
+## 28. 2026-12-27：内部页返回历史 + 常用站点高清 favicon
+
+### 28.1 内部页跳转后无法返回（bug）
+
+- 现象：从网页跳转到内部页（菜单 → 下载 / Ctrl+J / Ctrl+H / 新标签页入口 / 设置→路由 / 错误页→路由）后，工具栏后退置灰，无法回到原页面或上一张内部页。
+- 根因：`Tab` 只有单个 `internal` 字段，`openInternal()` 直接覆写它并把 `canGoBack/canGoForward` 置 false；WebView2 引擎其实一直停在原网页（只是被隐藏），但没有任何结构记录「进入内部页之前在哪」。
+- 修法（`src/shell/ShellController.{h,cpp}`）：
+  - `Tab` 新增虚拟历史 `history`（`HistoryEntry{internal,url,title}`）+ `historyIndex`。`internal` 为空表示 WebView2 页快照；WebView2 自己管理网页之间的前进/后退，虚拟历史只记录涉及内部页的转换。
+  - `openInternal()`：当前页先同步进历史，截断前进项，再追加目标内部页（同页重复调用不新增项）。`goBack()/goForward()` 在内部页上走虚拟历史，回到 Web 快照时仅 `internal.clear()` + 恢复 url/title + 重新显示引擎（不重新导航）；在网页上仍走 `engine->back()/forward()`。网页导航（`urlChanged`）更新当前 Web 快照并丢弃前进项；`canGoBack/canGoForward` 按当前状态返回内部栈或引擎状态。
+  - 内部页点链接/输入网址走 `openUrl()` 时虚拟历史重置为单个 Web 项（与旧行为一致，不保留内部页返回）。
+  - `BrowserWindow.qml` 增加 `Alt+Left/Alt+Right` Shortcut：网页聚焦时由 WebView2 accelerator handler 处理，内部 QML 页无 WebView2 焦点也能后退/前进。
+- 用户方案取舍：不做「内部页一律开新标签」——内部页之间也有导航（新标签页→设置/历史/下载、设置→路由、InternalNav chips），全部新开标签会污染标签栏且内部页之间仍无返回；支持返回是浏览器常规语义，且原始 WebView2 页面零成本保留。
+
+### 28.2 首页「常用站点」图标发糊
+
+- 根因：`WebView2 ICoreWebView2_15::GetFavicon(PNG)` 只返回 16×16（实测用户 `browser.db` 15 条 favicon 全为 16×16）；新标签页 tile 图标逻辑 28px，150% DPI 需 42 物理像素，16px 源被放大 ~2.6× → 糊。参照 Tender 高清图标口径（高清源 + DPR `sourceSize` + 旧低清缓存升级）。
+- 新增 `src/core/FaviconFetcher.{h,cpp}`：
+  - `faviconCandidatesScript()`：在页面里收集 `apple-touch-icon` / `rel=icon` / `msapplication-TileImage`（resolve 成绝对 http(s) URL，跳过 SVG），返回 `{url,size,type,kind}`。
+  - `faviconCandidateUrlsFromHtml()`：扫描首页 HTML 的 `<link>`/`<meta>`（后台升级已存低清图标用）；`faviconCandidateUrls()`：按声明尺寸降序 + 根路径回退（`/apple-touch-icon.png`、`/apple-touch-icon-precomposed.png`、`/favicon.ico`）。
+  - `decodeFaviconImage()`：PNG/JPEG/ICO；多帧 ICO 手选最大帧（PNG 帧直接解，DIB 帧重包单帧 ICO）。`encodeFaviconDataUri()`：缩至 ≤128px、PNG data URI ≤60KiB（`browser.db` 上限 64KiB）。`faviconPixelDimension()/faviconIsLowRes()`：读 PNG/ICO 尺寸。
+  - `FaviconFetcher`：QNetworkAccessManager + 活动代理（`ProxySettings::proxyForUrl`）+ 6s/8s 超时，串行队列；声明候选命中 ≥64px 提前结束。
+- `ShellController`：`faviconChanged` 不再让 16×16 覆盖已有高清图标，并触发 `requestHighResFavicon()`（页内 DOM 候选一次/主机/会话）；启动 1.2s 后 `upgradeTopSiteFavicons()` 对 topSites 域名（≤7）扫描首页 HTML 升级旧 16px 库存；`topSites()` 在同一域名及子域名的 favicon 中选像素尺寸最大者；清浏览数据时取消并清节流集合。
+- `qml/FaviconBadge.qml`：按 `Screen.devicePixelRatio` 计算 `sourceSize`（`Math.ceil(size * Math.max(2, dpr))`）+ `mipmap: true`，高清源下采样不放大。
+
+### 28.3 验证
+
+- 单测：`BreezerTests -platform offscreen` → **52 passed, 0 failed**（新增 `faviconHighResHelpers`：候选排序/SVG 跳过/HTML 解析/缩码/尺寸/多帧 ICO/本地 HTTP 拉取）。
+- 内部页返回真机脚本（scratch `verify.py`，物理点击工具栏按钮 + 快捷键）：25/25 PASS — 网页→下载→后退点击回网页；前进回下载；网页→下载→历史→后退×2→前进×2；Alt+Left 内部页生效；WebView2 网页历史跨内部页保留（B→下载→后退 B→后退 A）；新标签→下载→后退回新标签；重复 Ctrl+J 不产生重复历史项。
+- favicon 真机脚本（`verify_favicon.py`）：6/6 PASS — 访问声明 128px apple-touch-icon 的本地页，`browser.db` 中从 WebView2 16px 升级为 128px；预置 16px 库存 + 新标签页启动，后台升级到 128px。
+- 真实配置副本升级（`%APPDATA%/Breezer` 复制到 scratch，仅改 scratch）：`bilibili.com` 128、`zhihu.com` 128、`deepseek.com` 128、`github.com` 120、`gitee.com` 64；子域名旧 16px 保留但 `topSites()` 选同域最大图标。
+- `dist/Breezer.exe` 已更新：SHA256 `56b339aceaf6dc2e9e398eb831a5afa16e040c821b86ea5acd5823542995f4a9`（与 `build/release/Release/Breezer.exe` 一致）。

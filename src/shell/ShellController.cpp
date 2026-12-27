@@ -5,6 +5,7 @@
 #include "core/Crypto.h"
 #include "core/DefaultBrowser.h"
 #include "core/EdgeImport.h"
+#include "core/FaviconFetcher.h"
 #include "core/FileAccept.h"
 #include "core/NavigationRules.h"
 #include "core/download/DownloadManager.h"
@@ -1204,6 +1205,29 @@ bool ShellController::start()
     m_suggestProvider->setEnabled(m_searchSuggestions);
     if (!m_options.suggestEndpointBase.trimmed().isEmpty())
         m_suggestProvider->setEndpointBaseOverride(QUrl(m_options.suggestEndpointBase.trimmed()));
+    // High-resolution favicons: WebView2's own GetFavicon returns 16x16 only,
+    // so fetch declared apple-touch/icon sources (or homepage fallbacks).
+    m_faviconFetcher = new tb::FaviconFetcher(this);
+    m_faviconFetcher->setProxySettings(m_activeProxy);
+    connect(m_faviconFetcher, &tb::FaviconFetcher::fetched, this,
+            [this](const QString &host, const QString &dataUri) {
+                if (dataUri.isEmpty() || host.isEmpty())
+                    return;
+                const int newDim = tb::faviconPixelDimension(dataUri);
+                if (newDim <= tb::faviconPixelDimension(m_favicons.value(host)))
+                    return;
+                m_favicons.insert(host, dataUri);
+                if (m_store && m_store->isOpen())
+                    m_store->setFavicon(host, dataUri);
+                for (Tab &t : m_tabs) {
+                    if (t.internal.isEmpty()
+                        && QUrl(t.url).host().toLower() == host)
+                        t.favicon = dataUri;
+                }
+                emit tabsChanged();
+                emit bookmarksChanged();
+                emit historyStoreChanged();
+            });
     connect(m_suggestProvider, &tb::SuggestProvider::suggestionsReady, this,
             [this](const QString &engine, const QString &query, const QStringList &items) {
                 if (!m_searchSuggestions || items.isEmpty())
@@ -1469,6 +1493,11 @@ bool ShellController::start()
         QTimer::singleShot(qMax(500, m_options.tabsProbeDelayMs), this,
                            [this]() { runTabsProbe(); });
     }
+    if (!probeMode) {
+        // Stored favicons from older builds are 16x16 from WebView2; refresh
+        // the ones shown on the new-tab page once the window is up.
+        QTimer::singleShot(1200, this, [this]() { upgradeTopSiteFavicons(); });
+    }
     return true;
 }
 
@@ -1480,6 +1509,8 @@ void ShellController::shutdown()
     hideSnapAssist(false);
     if (m_suggestProvider)
         m_suggestProvider->cancel();
+    if (m_faviconFetcher)
+        m_faviconFetcher->cancelAll();
     if (m_pickerPending) {
         m_pickerPending = false;
         if (m_tenderPicker)
@@ -1610,9 +1641,9 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                 if (t && t == activeTab()) {
                     openInternal(page);
                 } else if (t) {
-                    t->internal = page;
-                    t->url = tb::internalUrlForPage(page);
-                    t->title = pageTitle(page);
+                    if (t->internal != page)
+                        pushInternalHistory(*t, page);
+                    applyInternalPageState(*t, page);
                     emit tabsChanged();
                     scheduleSessionSave();
                 }
@@ -1622,13 +1653,35 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         Tab *t = tabById(tabId);
         if (!t)
             return;
+        if (!t->internal.isEmpty()) {
+            // The hidden WebView2 navigated underneath an internal page;
+            // keep the web snapshot in history current without clobbering
+            // the internal page's URL/title.
+            updateWebHistoryEntry(*t, u, QString());
+            return;
+        }
         t->url = u;
-        if (t->internal.isEmpty() && !u.isEmpty()) {
+        if (!u.isEmpty()) {
             if (t->title.isEmpty() || t->title == t->url) {
                 const QString lp = localFilePath(u);
                 t->title = !lp.isEmpty() ? QFileInfo(lp).fileName() : titleForUrl(u);
             }
             applySavedZoom(*t);
+        }
+        if (!t->history.isEmpty() && t->historyIndex >= 0
+            && t->historyIndex < t->history.size()
+            && t->history.at(t->historyIndex).internal.isEmpty()) {
+            Tab::HistoryEntry &e = t->history[t->historyIndex];
+            if (e.url != u) {
+                // A new web navigation invalidates forward entries (including
+                // internal pages that were forward of this page).
+                if (t->historyIndex + 1 < t->history.size())
+                    t->history.resize(t->historyIndex + 1);
+                e.url = u;
+                e.title = t->title;
+            }
+        } else {
+            syncWebHistoryEntry(*t);
         }
         emit tabsChanged();
         if (t == activeTab()) {
@@ -1641,7 +1694,15 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         Tab *t = tabById(tabId);
         if (!t)
             return;
+        if (!t->internal.isEmpty()) {
+            updateWebHistoryEntry(*t, QString(), tt);
+            return;
+        }
         t->title = tt.isEmpty() ? titleForUrl(t->url) : tt;
+        if (!t->history.isEmpty() && t->historyIndex >= 0
+            && t->historyIndex < t->history.size()
+            && t->history.at(t->historyIndex).internal.isEmpty())
+            t->history[t->historyIndex].title = t->title;
         emit tabsChanged();
         if (t == activeTab())
             emit titleChanged();
@@ -1853,17 +1914,26 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         Tab *t = tabById(tabId);
         if (!t || dataUri.isEmpty())
             return;
-        t->favicon = dataUri;
         const QString host = QUrl(t->url).host().toLower();
-        if (!host.isEmpty() && m_favicons.value(host) != dataUri) {
-            m_favicons.insert(host, dataUri);
-            if (m_store && m_store->isOpen())
-                m_store->setFavicon(host, dataUri);
+        const QString existing = m_favicons.value(host);
+        const int newDim = tb::faviconPixelDimension(dataUri);
+        if (existing.isEmpty() || newDim >= tb::faviconPixelDimension(existing)) {
+            t->favicon = dataUri;
+            if (!host.isEmpty() && existing != dataUri) {
+                m_favicons.insert(host, dataUri);
+                if (m_store && m_store->isOpen())
+                    m_store->setFavicon(host, dataUri);
+            }
+        } else {
+            // Do not let WebView2's 16x16 GetFavicon downgrade a sharp icon.
+            t->favicon = existing;
         }
         emit tabsChanged();
         if (!host.isEmpty()) {
             emit bookmarksChanged();
             emit historyStoreChanged();
+            if (tb::faviconIsLowRes(m_favicons.value(host)))
+                requestHighResFavicon(tabId, host, t->url);
         }
     });
     connect(engine, &BrowserEngine::fullScreenChanged, this, [this, tabId](bool full) {
@@ -2262,6 +2332,12 @@ void ShellController::openUrl(const QString &url)
     t->url = target;
     t->title = !localPath.isEmpty() ? QFileInfo(localPath).fileName() : titleForUrl(target);
     t->zoomHost.clear();
+    Tab::HistoryEntry entry;
+    entry.url = target;
+    entry.title = t->title;
+    t->history.clear();
+    t->history.append(entry);
+    t->historyIndex = 0;
     WebView2Engine *engine = ensureEngine(*t);
     updateVisibility();
     applyBounds();
@@ -2273,6 +2349,141 @@ void ShellController::openUrl(const QString &url)
     emit titleChanged();
     emit historyChanged();
     emit errorChanged();
+}
+
+void ShellController::syncCurrentHistoryEntry(Tab &tab)
+{
+    if (tab.history.isEmpty() || tab.historyIndex < 0
+        || tab.historyIndex >= tab.history.size()
+        || tab.history.at(tab.historyIndex).internal != tab.internal) {
+        // Fresh tab or out-of-band internal switch (error/view-source):
+        // anchor the stack at the page that is actually showing now.
+        tab.history.clear();
+        Tab::HistoryEntry e;
+        e.internal = tab.internal;
+        e.url = tab.url;
+        e.title = tab.title;
+        tab.history.append(e);
+        tab.historyIndex = 0;
+        return;
+    }
+    Tab::HistoryEntry &e = tab.history[tab.historyIndex];
+    e.url = tab.url;
+    e.title = tab.title;
+}
+
+void ShellController::pushInternalHistory(Tab &tab, const QString &page)
+{
+    syncCurrentHistoryEntry(tab);
+    // A new navigation drops any forward entries.
+    if (tab.historyIndex + 1 < tab.history.size())
+        tab.history.resize(tab.historyIndex + 1);
+    Tab::HistoryEntry e;
+    e.internal = page;
+    e.url = page == QLatin1String("newtab") ? QString() : tb::internalUrlForPage(page);
+    e.title = pageTitle(page);
+    tab.history.append(e);
+    tab.historyIndex = tab.history.size() - 1;
+}
+
+void ShellController::applyInternalPageState(Tab &tab, const QString &page)
+{
+    tab.internal = page;
+    tab.errorCrashed = false;
+    tab.url = page == QLatin1String("newtab") ? QString() : tb::internalUrlForPage(page);
+    tab.title = pageTitle(page);
+    tab.loading = false;
+    if (page == QLatin1String("settings")) {
+        refreshDefaultBrowser();
+        ensureWebView2Env();
+    } else if (page == QLatin1String("diagnostics")) {
+        ensureWebView2Env();
+    }
+}
+
+void ShellController::restoreHistoryEntry(Tab &tab)
+{
+    if (tab.historyIndex < 0 || tab.historyIndex >= tab.history.size())
+        return;
+    const Tab::HistoryEntry e = tab.history.at(tab.historyIndex);
+    const bool active = (&tab == activeTab());
+    if (!e.internal.isEmpty()) {
+        tab.internal = e.internal;
+        tab.errorCrashed = false;
+        if (e.internal == QLatin1String("newtab"))
+            tab.url = QString();
+        else if (e.internal == QLatin1String("error")
+                 || e.internal == QLatin1String("view-source"))
+            tab.url = e.url;
+        else
+            tab.url = tb::internalUrlForPage(e.internal);
+        tab.title = e.title.isEmpty() ? pageTitle(e.internal) : e.title;
+        tab.loading = false;
+        if (e.internal == QLatin1String("settings")) {
+            refreshDefaultBrowser();
+            ensureWebView2Env();
+        } else if (e.internal == QLatin1String("diagnostics")) {
+            ensureWebView2Env();
+        }
+    } else {
+        // Back to the WebView2 page that was underneath the internal page.
+        // The engine stayed on that page the whole time; just unhide it.
+        tab.internal.clear();
+        tab.errorCrashed = false;
+        tab.url = e.url;
+        tab.title = e.title.isEmpty() ? titleForUrl(e.url) : e.title;
+        tab.loading = false;
+    }
+    if (active)
+        updateContentEdgeHover(false);
+    updateVisibility();
+    applyBounds();
+    if (active) {
+        emit activePageChanged();
+        emit tabsChanged();
+        emit urlChanged();
+        emit titleChanged();
+        emit loadingChanged();
+        emit historyChanged();
+        emit bookmarksChanged();
+        emit errorChanged();
+    }
+    scheduleSessionSave();
+}
+
+void ShellController::syncWebHistoryEntry(Tab &tab)
+{
+    if (tab.history.isEmpty() || tab.historyIndex < 0
+        || tab.historyIndex >= tab.history.size()
+        || !tab.history.at(tab.historyIndex).internal.isEmpty()) {
+        tab.history.clear();
+        Tab::HistoryEntry e;
+        e.url = tab.url;
+        e.title = tab.title;
+        tab.history.append(e);
+        tab.historyIndex = 0;
+        return;
+    }
+    if (tab.historyIndex + 1 < tab.history.size())
+        tab.history.resize(tab.historyIndex + 1);
+    tab.history[tab.historyIndex].url = tab.url;
+    tab.history[tab.historyIndex].title = tab.title;
+}
+
+void ShellController::updateWebHistoryEntry(Tab &tab, const QString &url, const QString &title)
+{
+    for (int i = qMin(tab.historyIndex, int(tab.history.size()) - 1); i >= 0; --i) {
+        Tab::HistoryEntry &e = tab.history[i];
+        if (!e.internal.isEmpty())
+            continue;
+        if (!url.isEmpty())
+            e.url = url;
+        if (!title.isEmpty())
+            e.title = title;
+        else if (!e.url.isEmpty() && e.title.isEmpty())
+            e.title = titleForUrl(e.url);
+        return;
+    }
 }
 
 void ShellController::openInternal(const QString &page)
@@ -2292,19 +2503,9 @@ void ShellController::openInternal(const QString &page)
     if (!t)
         return;
     updateContentEdgeHover(false);
-    t->internal = p;
-    t->errorCrashed = false;
-    t->url = p == QLatin1String("newtab") ? QString() : tb::internalUrlForPage(p);
-    t->title = pageTitle(p);
-    t->loading = false;
-    if (p == QLatin1String("settings")) {
-        refreshDefaultBrowser();
-        ensureWebView2Env();
-    } else if (p == QLatin1String("diagnostics")) {
-        ensureWebView2Env();
-    }
-    t->canGoBack = false;
-    t->canGoForward = false;
+    if (t->internal != p)
+        pushInternalHistory(*t, p);
+    applyInternalPageState(*t, p);
     updateVisibility();
     emit activePageChanged();
     emit tabsChanged();
@@ -2318,14 +2519,38 @@ void ShellController::openInternal(const QString &page)
 void ShellController::goBack()
 {
     Tab *t = activeTab();
-    if (t && t->internal.isEmpty() && t->engine)
+    if (!t)
+        return;
+    if (!t->internal.isEmpty()) {
+        if (isOpenableInternalPage(t->internal) && t->historyIndex > 0) {
+            --t->historyIndex;
+            restoreHistoryEntry(*t);
+        }
+        return;
+    }
+    if (t->engine)
         t->engine->back();
 }
 
 void ShellController::goForward()
 {
     Tab *t = activeTab();
-    if (t && t->internal.isEmpty() && t->engine)
+    if (!t)
+        return;
+    if (!t->internal.isEmpty()) {
+        if (isOpenableInternalPage(t->internal)
+            && t->historyIndex + 1 < t->history.size()) {
+            ++t->historyIndex;
+            restoreHistoryEntry(*t);
+        }
+        return;
+    }
+    if (t->historyIndex + 1 < t->history.size()) {
+        ++t->historyIndex;
+        restoreHistoryEntry(*t);
+        return;
+    }
+    if (t->engine)
         t->engine->forward();
 }
 
@@ -2859,6 +3084,9 @@ void ShellController::clearBrowsingData(bool history, bool cache, bool cookies, 
     if ((history || cookies) && m_store) {
         m_store->clearFavicons();
         m_favicons.clear();
+        m_faviconUpgradeTried.clear();
+        if (m_faviconFetcher)
+            m_faviconFetcher->cancelAll();
         emit historyStoreChanged();
         emit bookmarksChanged();
     }
@@ -4103,6 +4331,75 @@ QVariantList ShellController::history() const
     return out;
 }
 
+void ShellController::requestHighResFavicon(int tabId, const QString &host,
+                                            const QString &pageUrl)
+{
+    if (!m_faviconFetcher)
+        return;
+    const QString h = host.trimmed().toLower();
+    if (h.isEmpty() || m_faviconUpgradeTried.contains(h))
+        return;
+    const QUrl page(pageUrl);
+    if (!page.isValid() || page.host().isEmpty()
+        || (page.scheme() != QLatin1String("http")
+            && page.scheme() != QLatin1String("https")))
+        return;
+    m_faviconUpgradeTried.insert(h);
+    Tab *tab = tabById(tabId);
+    WebView2Engine *engine = tab && tab->engine ? tab->engine : nullptr;
+    if (!engine) {
+        m_faviconFetcher->request(h, page);
+        return;
+    }
+    QPointer<ShellController> self(this);
+    engine->executeScript(tb::faviconCandidatesScript(),
+                          [self, h, page](const QString &raw, bool ok) {
+        if (!self || !self->m_faviconFetcher)
+            return;
+        QJsonArray declared;
+        if (ok) {
+            const QJsonValue value = tb::decodeExecuteScriptResult(raw);
+            if (value.isArray())
+                declared = value.toArray();
+        }
+        self->m_faviconFetcher->request(h, page, declared);
+    });
+}
+
+void ShellController::upgradeTopSiteFavicons()
+{
+    if (!m_faviconFetcher || !m_store || !m_store->isOpen())
+        return;
+    auto bestForDomain = [this](const QString &domain) {
+        QString best = m_favicons.value(domain);
+        const QString suffix = QLatin1Char('.') + domain;
+        for (auto it = m_favicons.constBegin(); it != m_favicons.constEnd(); ++it) {
+            const QString key = it.key();
+            if (key != domain && !key.endsWith(suffix))
+                continue;
+            if (tb::faviconPixelDimension(it.value())
+                > tb::faviconPixelDimension(best))
+                best = it.value();
+        }
+        return best;
+    };
+    for (const QVariant &v : topSites()) {
+        const QVariantMap site = v.toMap();
+        const QString domain = site.value(QStringLiteral("domain")).toString().toLower();
+        if (domain.isEmpty() || m_faviconUpgradeTried.contains(domain))
+            continue;
+        if (!tb::faviconIsLowRes(bestForDomain(domain)))
+            continue;
+        const QUrl page(site.value(QStringLiteral("url")).toString());
+        if (!page.isValid() || page.host().isEmpty())
+            continue;
+        m_faviconUpgradeTried.insert(domain);
+        // Store under the registrable domain; topSites() picks the sharpest
+        // icon across the domain and all its subdomains.
+        m_faviconFetcher->request(domain, page);
+    }
+}
+
 QVariantList ShellController::topSites() const
 {
     QVariantList out;
@@ -4154,8 +4451,11 @@ QVariantList ShellController::topSites() const
         a.score += tb::historyFrecency(h.visitCount, h.lastVisit, now);
         if (h.lastVisit > a.lastVisit)
             a.lastVisit = h.lastVisit;
-        if (a.favicon.isEmpty())
-            a.favicon = m_favicons.value(host.toLower());
+        const QString hostFavicon = m_favicons.value(host.toLower());
+        if (!hostFavicon.isEmpty()
+            && tb::faviconPixelDimension(hostFavicon)
+                   > tb::faviconPixelDimension(a.favicon))
+            a.favicon = hostFavicon;
     }
     for (const SiteAgg &a : sites) {
         QVariantMap m;
@@ -4163,9 +4463,24 @@ QVariantList ShellController::topSites() const
         m.insert(QStringLiteral("domain"), a.domain);
         m.insert(QStringLiteral("title"), a.title);
         m.insert(QStringLiteral("host"), a.key);
+        // Pick the sharpest stored icon across this host, its domain and any
+        // sibling subdomain (www. vs space. vs the bare domain).
         QString favicon = a.favicon;
-        if (favicon.isEmpty())
-            favicon = m_favicons.value(a.domain.toLower());
+        const QString domain = a.domain.toLower();
+        auto consider = [&favicon](const QString &candidate) {
+            if (candidate.isEmpty())
+                return;
+            if (favicon.isEmpty()
+                || tb::faviconPixelDimension(candidate)
+                       > tb::faviconPixelDimension(favicon))
+                favicon = candidate;
+        };
+        consider(m_favicons.value(domain));
+        for (auto it = m_favicons.constBegin(); it != m_favicons.constEnd(); ++it) {
+            const QString key = it.key();
+            if (key == domain || key.endsWith(QLatin1Char('.') + domain))
+                consider(it.value());
+        }
         m.insert(QStringLiteral("favicon"), favicon);
         out.append(m);
     }
@@ -6811,13 +7126,25 @@ bool ShellController::isLoading() const
 bool ShellController::canGoBack() const
 {
     const Tab *t = activeTab();
-    return t && t->internal.isEmpty() ? t->canGoBack : false;
+    if (!t)
+        return false;
+    if (t->internal.isEmpty())
+        return t->canGoBack;
+    if (!isOpenableInternalPage(t->internal))
+        return false;
+    return t->historyIndex > 0;
 }
 
 bool ShellController::canGoForward() const
 {
     const Tab *t = activeTab();
-    return t && t->internal.isEmpty() ? t->canGoForward : false;
+    if (!t)
+        return false;
+    if (t->internal.isEmpty())
+        return t->historyIndex + 1 < t->history.size() || t->canGoForward;
+    if (!isOpenableInternalPage(t->internal))
+        return false;
+    return t->historyIndex + 1 < t->history.size();
 }
 
 QString ShellController::internalPage() const

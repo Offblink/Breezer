@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Breezer
 
 // Site favicon with a letter-block fallback (tabs, history, bookmarks, top sites).
@@ -7,6 +8,10 @@ Item {
     property string source: ""
     property string label: ""
     property int size: 16
+    // Decode at device pixels (at least 2x for downsampling headroom) so a
+    // sharper source icon stays crisp on 150%/200% displays.
+    readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+    readonly property int decodeSize: Math.ceil(size * Math.max(2, dpr))
     width: size
     height: size
 
@@ -30,10 +35,11 @@ Item {
         id: favImage
         anchors.fill: parent
         source: badge.source || ""
-        sourceSize.width: badge.size * 2
-        sourceSize.height: badge.size * 2
+        sourceSize.width: badge.decodeSize
+        sourceSize.height: badge.decodeSize
         fillMode: Image.PreserveAspectFit
         smooth: true
+        mipmap: true
         asynchronous: true
         visible: status === Image.Ready
     }

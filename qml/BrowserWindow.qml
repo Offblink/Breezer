@@ -3229,6 +3229,10 @@ WindowShell {
     Shortcut { sequence: "F12"; onActivated: browser.handleShortcutKey(Qt.Key_F12, 0) }
     Shortcut { sequence: "Ctrl+J"; onActivated: browser.openInternal("downloads") }
     Shortcut { sequence: "Ctrl+H"; onActivated: browser.openInternal("history") }
+    // Page focus goes through the WebView2 accelerator handler; these cover
+    // internal QML pages, where no WebView2 child has keyboard focus.
+    Shortcut { sequence: "Alt+Left"; onActivated: browser.goBack() }
+    Shortcut { sequence: "Alt+Right"; onActivated: browser.goForward() }
     Shortcut { sequence: "Ctrl+Shift+Delete"; onActivated: browser.handleShortcutKey(Qt.Key_Delete, Qt.ControlModifier | Qt.ShiftModifier) }
     Shortcut { sequence: "Ctrl+O"; onActivated: browser.openLocalFile() }
     Shortcut { sequence: "Ctrl+D"; onActivated: browser.openBookmarkDialog() }

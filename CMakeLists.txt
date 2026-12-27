@@ -46,6 +46,8 @@ set(APP_SOURCES
     src/core/TenderPickerClient.cpp
     src/core/SuggestProvider.h
     src/core/SuggestProvider.cpp
+    src/core/FaviconFetcher.h
+    src/core/FaviconFetcher.cpp
     src/core/route/ProxyConfig.h
     src/core/route/ProxyConfig.cpp
     src/core/download/DownloadProbe.h
@@ -139,6 +141,7 @@ if(BUILD_TESTING)
         src/core/route/LocalStaticServer.h src/core/route/LocalStaticServer.cpp
         src/core/TenderPickerClient.h src/core/TenderPickerClient.cpp
         src/core/SuggestProvider.h src/core/SuggestProvider.cpp
+        src/core/FaviconFetcher.h src/core/FaviconFetcher.cpp
         src/core/route/ProxyConfig.h src/core/route/ProxyConfig.cpp
         src/core/download/DownloadProbe.h src/core/download/DownloadProbe.cpp
         src/core/download/DownloadLanding.h src/core/download/DownloadLanding.cpp
