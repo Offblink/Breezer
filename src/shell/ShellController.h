@@ -411,6 +411,7 @@ public:
     // ---- downloads ----
     Q_INVOKABLE void openDownloadFolder(const QString &path);
     Q_INVOKABLE void openDownloadFile(const QString &path);
+    Q_INVOKABLE bool beginDownloadDrag(const QString &key);
     Q_INVOKABLE void removeDownloadRecord(const QString &key);
     Q_INVOKABLE void clearFinishedDownloads();
     Q_INVOKABLE void pauseDownload(const QString &key);
@@ -886,6 +887,7 @@ private:
     QVector<QVariantMap> m_downloads;
     bool m_transferPanelVisible = false;
     QTimer *m_transferHideTimer = nullptr;
+    bool m_fileDragActive = false;
     int m_downloadStreams = 4;
     int m_downloadConcurrency = 3;
     bool m_downloadSegmented = true;

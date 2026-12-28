@@ -3,7 +3,10 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QBuffer>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QHostAddress>
 #include <QImage>
@@ -21,6 +24,14 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <windows.h>
+#include <ole2.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#undef small
+#undef near
+#undef far
+
 #include "core/BrowserStore.h"
 #include "core/CompatProbe.h"
 #include "core/Crypto.h"
@@ -28,6 +39,8 @@
 #include "core/EdgeImport.h"
 #include "core/FaviconFetcher.h"
 #include "core/FileAccept.h"
+#include "core/FileDragData.h"
+#include "shell/FileDragSource.h"
 #include "core/NavigationRules.h"
 #include "core/Omnibox.h"
 #include "core/ProbeParse.h"
@@ -380,6 +393,8 @@ private slots:
     void filtersSearchEngineDomains();
     void ignoresBlankPopupUrls();
     void fileAcceptHelpers();
+    void fileDragPayloads();
+    void fileDragDataObjectFormats();
     void faviconHighResHelpers();
 };
 
@@ -3142,6 +3157,222 @@ void TestCore::faviconHighResHelpers()
     QVERIFY(fetchedUri.startsWith(QStringLiteral("data:image/png;base64,")));
     QCOMPARE(tb::faviconPixelDimension(fetchedUri), 128);
     server.close();
+}
+
+void TestCore::fileDragPayloads()
+{
+    const QByteArray hdrop = tb::buildDropFilesPayload(
+        QStringList{QStringLiteral("C:/tmp/报告 a.txt"), QStringLiteral("D:\\data\\b.bin")});
+    QVERIFY(hdrop.size() > int(sizeof(DROPFILES)) + 2);
+    DROPFILES header{};
+    memcpy(&header, hdrop.constData(), sizeof(header));
+    QCOMPARE(int(header.pFiles), int(sizeof(DROPFILES)));
+    QCOMPARE(header.fWide, TRUE);
+    QCOMPARE(header.fNC, FALSE);
+
+    QStringList paths;
+    QString current;
+    const int chars = (hdrop.size() - int(sizeof(DROPFILES))) / 2;
+    for (int i = 0; i < chars; ++i) {
+        ushort ch = 0;
+        memcpy(&ch, hdrop.constData() + int(sizeof(DROPFILES)) + i * 2, sizeof(ch));
+        if (ch == 0) {
+            if (!current.isEmpty()) {
+                paths.append(current);
+                current.clear();
+            }
+        } else {
+            current.append(QChar(ch));
+        }
+    }
+    QCOMPARE(paths, QStringList({QStringLiteral("C:\\tmp\\报告 a.txt"),
+                                 QStringLiteral("D:\\data\\b.bin")}));
+    QVERIFY(hdrop.endsWith(QByteArray(2, '\0')));
+
+    tb::FileDragEntry one;
+    one.path = QStringLiteral("C:\\tmp\\报告 a.txt");
+    one.name = QStringLiteral("报告 a.txt");
+    one.size = (quint64(1) << 32) + 5;
+    tb::FileDragEntry two;
+    two.path = QStringLiteral("C:\\tmp\\b.bin");
+    two.name = QStringLiteral("b.bin");
+    two.size = 12345;
+    const QByteArray fgd = tb::buildFileGroupDescriptorPayload({one, two});
+    UINT count = 0;
+    memcpy(&count, fgd.constData(), sizeof(count));
+    QCOMPARE(count, 2u);
+    const int stride = int(sizeof(FILEDESCRIPTORW));
+    QCOMPARE(fgd.size(), int(sizeof(UINT)) + stride * 2);
+    FILEDESCRIPTORW fdOne{};
+    memcpy(&fdOne, fgd.constData() + sizeof(UINT), sizeof(fdOne));
+    QVERIFY((fdOne.dwFlags & FD_FILESIZE) != 0);
+    QVERIFY((fdOne.dwFlags & FD_ATTRIBUTES) != 0);
+    QCOMPARE(fdOne.dwFileAttributes, DWORD(FILE_ATTRIBUTE_NORMAL));
+    QCOMPARE(fdOne.nFileSizeHigh, DWORD(1));
+    QCOMPARE(fdOne.nFileSizeLow, DWORD(5));
+    QCOMPARE(QString::fromWCharArray(fdOne.cFileName), QStringLiteral("报告 a.txt"));
+    FILEDESCRIPTORW fdTwo{};
+    memcpy(&fdTwo, fgd.constData() + sizeof(UINT) + stride, sizeof(fdTwo));
+    QCOMPARE(fdTwo.nFileSizeHigh, DWORD(0));
+    QCOMPARE(fdTwo.nFileSizeLow, DWORD(12345));
+    QCOMPARE(QString::fromWCharArray(fdTwo.cFileName), QStringLiteral("b.bin"));
+}
+
+void TestCore::fileDragDataObjectFormats()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString filePath = dir.filePath(QStringLiteral("拖出 测试.txt"));
+    const QByteArray payload("hello breezer drop payload 0123456789");
+    QFile file(filePath);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(payload), qint64(payload.size()));
+    file.close();
+
+    QVERIFY(tb::createFileDragDataObject(QStringList{}) == nullptr);
+    QVERIFY(tb::createFileDragDataObject(QStringList{dir.filePath("missing.bin")}) == nullptr);
+
+    IDataObject *data = tb::createFileDragDataObject(QStringList{filePath});
+    QVERIFY(data != nullptr);
+
+    auto formatFor = [](CLIPFORMAT cf, DWORD tymed, LONG lindex = -1) {
+        FORMATETC fe{};
+        fe.cfFormat = cf;
+        fe.dwAspect = DVASPECT_CONTENT;
+        fe.lindex = lindex;
+        fe.tymed = tymed;
+        return fe;
+    };
+    const CLIPFORMAT cfEffect =
+        static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"Preferred DropEffect"));
+    const CLIPFORMAT cfFgd =
+        static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"FileGroupDescriptorW"));
+    const CLIPFORMAT cfContents =
+        static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"FileContents"));
+    const CLIPFORMAT cfUnknown =
+        static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"Breezer.NoSuchFormat"));
+
+    FORMATETC unknownFe = formatFor(cfUnknown, TYMED_HGLOBAL);
+    QCOMPARE(data->QueryGetData(&unknownFe), DV_E_FORMATETC);
+
+    // CF_HDROP: shell file list, wide paths, native separators.
+    FORMATETC hdropFe = formatFor(CF_HDROP, TYMED_HGLOBAL);
+    QCOMPARE(data->QueryGetData(&hdropFe), S_OK);
+    STGMEDIUM hdropSt{};
+    QCOMPARE(data->GetData(&hdropFe, &hdropSt), S_OK);
+    QCOMPARE(hdropSt.tymed, TYMED_HGLOBAL);
+    QVERIFY(hdropSt.hGlobal != nullptr);
+    const char *hdropPtr = static_cast<const char *>(GlobalLock(hdropSt.hGlobal));
+    QVERIFY(hdropPtr != nullptr);
+    DROPFILES df{};
+    memcpy(&df, hdropPtr, sizeof(df));
+    QCOMPARE(df.fWide, TRUE);
+    QStringList hdropPaths;
+    QString cur;
+    const wchar_t *w = reinterpret_cast<const wchar_t *>(hdropPtr + df.pFiles);
+    while (w && *w) {
+        int len = 0;
+        while (w[len] != 0)
+            ++len;
+        QString path;
+        path.resize(len);
+        for (int i = 0; i < len; ++i)
+            path[i] = QChar(static_cast<ushort>(w[i]));
+        hdropPaths.append(path);
+        w += len + 1;
+    }
+    const QString expectedNative =
+        QDir::toNativeSeparators(QFileInfo(filePath).absoluteFilePath());
+    QCOMPARE(hdropPaths, QStringList{expectedNative});
+    GlobalUnlock(hdropSt.hGlobal);
+    ReleaseStgMedium(&hdropSt);
+
+    // Preferred DropEffect is COPY, never MOVE.
+    FORMATETC effectFe = formatFor(cfEffect, TYMED_HGLOBAL);
+    STGMEDIUM effectSt{};
+    QCOMPARE(data->GetData(&effectFe, &effectSt), S_OK);
+    const DWORD *effectPtr = static_cast<const DWORD *>(GlobalLock(effectSt.hGlobal));
+    QVERIFY(effectPtr != nullptr);
+    QCOMPARE(*effectPtr, DWORD(DROPEFFECT_COPY));
+    GlobalUnlock(effectSt.hGlobal);
+    ReleaseStgMedium(&effectSt);
+
+    // FileGroupDescriptorW carries name, size and attributes.
+    FORMATETC fgdFe = formatFor(cfFgd, TYMED_HGLOBAL);
+    QCOMPARE(data->QueryGetData(&fgdFe), S_OK);
+    STGMEDIUM fgdSt{};
+    QCOMPARE(data->GetData(&fgdFe, &fgdSt), S_OK);
+    const char *fgdPtr = static_cast<const char *>(GlobalLock(fgdSt.hGlobal));
+    QVERIFY(fgdPtr != nullptr);
+    UINT items = 0;
+    memcpy(&items, fgdPtr, sizeof(items));
+    QCOMPARE(items, 1u);
+    FILEDESCRIPTORW fd{};
+    memcpy(&fd, fgdPtr + sizeof(UINT), sizeof(fd));
+    QVERIFY((fd.dwFlags & FD_FILESIZE) != 0);
+    QCOMPARE((quint64(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow, quint64(payload.size()));
+    QCOMPARE(QString::fromWCharArray(fd.cFileName), QFileInfo(filePath).fileName());
+    GlobalUnlock(fgdSt.hGlobal);
+    ReleaseStgMedium(&fgdSt);
+
+    // FileContents: real bytes through a fresh stream for each GetData call.
+    FORMATETC contentsFe = formatFor(cfContents, TYMED_ISTREAM, 0);
+    QCOMPARE(data->QueryGetData(&contentsFe), S_OK);
+    FORMATETC wrongTymed = formatFor(cfContents, TYMED_HGLOBAL, 0);
+    QCOMPARE(data->QueryGetData(&wrongTymed), DV_E_TYMED);
+    FORMATETC badIndex = formatFor(cfContents, TYMED_ISTREAM, 7);
+    QCOMPARE(data->QueryGetData(&badIndex), DV_E_LINDEX);
+
+    auto readStream = [](IStream *stream, bool *ok) {
+        QByteArray out;
+        char buf[64];
+        *ok = true;
+        for (;;) {
+            ULONG got = 0;
+            const HRESULT hr = stream->Read(buf, sizeof(buf), &got);
+            if (got > 0)
+                out.append(buf, int(got));
+            if (FAILED(hr)) {
+                *ok = false;
+                break;
+            }
+            if (hr == S_FALSE || got == 0)
+                break;
+        }
+        return out;
+    };
+
+    for (int round = 0; round < 2; ++round) {
+        STGMEDIUM contentSt{};
+        QCOMPARE(data->GetData(&contentsFe, &contentSt), S_OK);
+        QCOMPARE(contentSt.tymed, TYMED_ISTREAM);
+        QVERIFY(contentSt.pstm != nullptr);
+        bool ok = false;
+        QCOMPARE(readStream(contentSt.pstm, &ok), payload);
+        QVERIFY(ok);
+        ReleaseStgMedium(&contentSt);
+    }
+
+    STGMEDIUM invalidSt{};
+    QCOMPARE(data->GetData(&badIndex, &invalidSt), DV_E_LINDEX);
+
+    IEnumFORMATETC *enumerator = nullptr;
+    QCOMPARE(data->EnumFormatEtc(DATADIR_GET, &enumerator), S_OK);
+    QVERIFY(enumerator != nullptr);
+    FORMATETC formats[8]{};
+    ULONG fetched = 0;
+    QCOMPARE(enumerator->Next(8, formats, &fetched), S_FALSE);
+    QCOMPARE(int(fetched), 4);
+    QSet<CLIPFORMAT> seen;
+    for (ULONG i = 0; i < fetched; ++i)
+        seen.insert(formats[i].cfFormat);
+    QVERIFY(seen.contains(CF_HDROP));
+    QVERIFY(seen.contains(cfEffect));
+    QVERIFY(seen.contains(cfFgd));
+    QVERIFY(seen.contains(cfContents));
+    enumerator->Release();
+
+    data->Release();
 }
 
 QTEST_MAIN(TestCore)

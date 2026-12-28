@@ -3065,7 +3065,14 @@ WindowShell {
                     radius: Expressive.shapeLgInc
                     color: Expressive.surfaceContainerLow
                     border.width: 1
-                    border.color: Expressive.outlineVariant
+                    border.color: transferDrag.dragging ? Expressive.primary : Expressive.outlineVariant
+
+                    DownloadDragArea {
+                        id: transferDrag
+                        anchors.fill: parent
+                        downloadKey: modelData.key
+                        downloadState: modelData.state
+                    }
 
                     Column {
                         anchors.left: parent.left

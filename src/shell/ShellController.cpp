@@ -16,6 +16,7 @@
 #include "core/SuggestProvider.h"
 #include "core/TenderPickerClient.h"
 #include "engine/WebView2Engine.h"
+#include "shell/FileDragSource.h"
 
 #include <QAbstractNativeEventFilter>
 #include <QClipboard>
@@ -5539,6 +5540,37 @@ void ShellController::openDownloadFile(const QString &path)
         return;
     }
     openDownloadFolder(path);
+}
+
+// Starts an outbound OLE file drag for a completed download. Blocks in
+// DoDragDrop (nested message loop) until the user drops or cancels; QML only
+// calls this once the pointer crossed the drag threshold with the button down.
+bool ShellController::beginDownloadDrag(const QString &key)
+{
+    if (m_fileDragActive || key.isEmpty())
+        return false;
+    const QVariantMap entry = downloadEntry(key);
+    if (entry.isEmpty())
+        return false;
+    if (entry.value(QStringLiteral("state")).toString() != QLatin1String("done")) {
+        showStatus(QStringLiteral("下载完成后才能拖出文件"));
+        return false;
+    }
+    QString path = entry.value(QStringLiteral("path")).toString();
+    if (path.isEmpty())
+        path = entry.value(QStringLiteral("key")).toString();
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile()) {
+        showStatus(QStringLiteral("文件已不存在或被移动"));
+        return false;
+    }
+    if (m_transferHideTimer)
+        m_transferHideTimer->stop();
+    m_fileDragActive = true;
+    const bool accepted = tb::startFileDrag(QStringList{info.absoluteFilePath()});
+    m_fileDragActive = false;
+    scheduleTransferAutoHide();
+    return accepted;
 }
 
 void ShellController::removeDownloadRecord(const QString &key)

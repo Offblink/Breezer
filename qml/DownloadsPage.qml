@@ -115,7 +115,14 @@ Item {
             radius: Expressive.shapeLgInc
             color: Expressive.surfaceContainerLow
             border.width: 1
-            border.color: Expressive.outlineVariant
+            border.color: dlDrag.dragging ? Expressive.primary : Expressive.outlineVariant
+
+            DownloadDragArea {
+                id: dlDrag
+                anchors.fill: parent
+                downloadKey: modelData.key
+                downloadState: modelData.state
+            }
 
             Rectangle {
                 id: dlIcon

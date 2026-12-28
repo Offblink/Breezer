@@ -32,6 +32,8 @@ set(APP_SOURCES
     src/core/EdgeImport.cpp
     src/core/FileAccept.h
     src/core/FileAccept.cpp
+    src/core/FileDragData.h
+    src/core/FileDragData.cpp
     src/core/DefaultBrowser.h
     src/core/DefaultBrowser.cpp
     src/core/route/RouteProbeHelpers.h
@@ -61,6 +63,8 @@ set(APP_SOURCES
     src/engine/BrowserEngine.h
     src/engine/WebView2Engine.h
     src/engine/WebView2Engine.cpp
+    src/shell/FileDragSource.h
+    src/shell/FileDragSource.cpp
     src/shell/ShellController.h
     src/shell/ShellController.cpp
 )
@@ -95,6 +99,7 @@ qt_add_qml_module(Breezer
         qml/NewTabPage.qml
         qml/SettingsPage.qml
         qml/DownloadsPage.qml
+        qml/DownloadDragArea.qml
         qml/RoutingPage.qml
         qml/HistoryPage.qml
         qml/BookmarksPage.qml
@@ -134,6 +139,8 @@ if(BUILD_TESTING)
         src/core/Crypto.h src/core/Crypto.cpp
         src/core/EdgeImport.h src/core/EdgeImport.cpp
         src/core/FileAccept.h src/core/FileAccept.cpp
+        src/core/FileDragData.h src/core/FileDragData.cpp
+        src/shell/FileDragSource.h src/shell/FileDragSource.cpp
         src/core/DefaultBrowser.h src/core/DefaultBrowser.cpp
         src/core/route/RouteProbeHelpers.h src/core/route/RouteProbeHelpers.cpp
         src/core/route/RouteRules.h src/core/route/RouteRules.cpp
@@ -151,6 +158,6 @@ if(BUILD_TESTING)
     target_include_directories(BreezerTests PRIVATE src)
     target_compile_definitions(BreezerTests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
     target_link_libraries(BreezerTests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Test
-                          shell32 advapi32 bcrypt crypt32)
+                          shell32 advapi32 bcrypt crypt32 ole32 shlwapi)
     add_test(NAME BreezerTests COMMAND BreezerTests)
 endif()
