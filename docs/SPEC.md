@@ -288,7 +288,7 @@ Breezer/
 - **DevTools**：`OpenDevToolsWindow()` 打开独立窗口；F12 可开关；`browser.devTools=false` 时禁用快捷键与菜单项（右键“检查”同样禁用）。
 - **查看源代码**：通过 CDP `Page.getResourceContent` 取主文档源码，在 `breezer://view-source?url=...` 内部页展示（等宽、行号、全选/复制）；失败回退对 URL 加 `view-source:` 尝试。
 - **打印**：`ShowPrintUI`（系统打印对话框）；PDF 由 WebView2 内置查看器渲染；打印/保存 PDF 走 WebView2。
-- **右键菜单**：接管 `ContextMenuRequested`，用自绘菜单（独立窗口）；项按上下文：链接（新标签打开 / 新窗口打开 / 复制链接 / 复制地址）、图片（新标签打开图片 / 图片另存为 / 复制图片地址）、选区（剪切/复制/粘贴/全选）、页面（后退/前进/刷新/打印/查看源代码/检查）；编辑命令走 CDP `Input.dispatchKeyEvent` 或页面 `document.execCommand` 双路兜底；菜单项用快捷键文字右对齐。
+- **右键菜单**：接管 `ContextMenuRequested`，用自绘菜单（独立窗口）；项按上下文：链接（新标签打开 / 新窗口打开 / 复制链接 / 复制地址）、图片（新标签打开图片 / 复制图片地址 / 另存到…）、选区（剪切/复制/粘贴/全选）、页面（后退/前进/刷新/打印/查看源代码/检查）；编辑命令走 CDP `Input.dispatchKeyEvent` 或页面 `document.execCommand` 双路兜底；菜单项用快捷键文字右对齐。
 - **外部协议**：`NavigationStarting` 遇到非 `http/https/file/breezer` 且非 `about:` 的 scheme（`mailto:`、`magnet:`、`tel:`、`weixin:` 等）：取消导航 → 弹确认（“在外部应用中打开 xxx？”+ 记住选择）→ `ShellExecuteW`；未记住前每次确认；不允许页面静默拉起未知协议。
 - **权限**：`PermissionRequested`（摄像头、麦克风、位置、通知、剪贴板读取、屏幕共享等）：Tender `Dialog` 弹窗显示 origin、权限名、动作；按钮「阻止 / 仅此一次 / 始终允许」；持久化到 `permissions` 表并调 WebView2 对应 permission state（若 API 支持）；未响应/关闭 = 阻止。屏幕共享若 WebView2 不支持 `getDisplayMedia`，在权限提示中说明并拒绝。
 - **新窗口 / 弹窗**：`NewWindowRequested`：`userInitiated=true` 且 `disposition` 为 foreground-tab/new-window 时，按设置开新标签或新窗口（默认新标签；`window.open` 带 features 时新窗口）；`userInitiated=false` 一律拒绝并在状态区提示“已阻止弹窗”；同页重复弹窗不弹确认。

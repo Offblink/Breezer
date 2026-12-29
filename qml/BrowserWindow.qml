@@ -2076,12 +2076,6 @@ WindowShell {
                 MenuRow {
                     visible: contextMenu.imageUri.length > 0
                     width: ctxCol.width - 12
-                    text: "图片另存为…"
-                    onClicked: browser.contextSaveImage()
-                }
-                MenuRow {
-                    visible: contextMenu.imageUri.length > 0
-                    width: ctxCol.width - 12
                     text: "复制图片地址"
                     onClicked: browser.contextCopyImageUrl()
                 }
@@ -2093,7 +2087,7 @@ WindowShell {
                     onClicked: browser.openImageSaveDialog()
                 }
                 Rectangle {
-                    visible: contextMenu.imageUri.length > 0
+                    visible: contextMenu.imageLinkCandidate
                     width: ctxCol.width - 12
                     height: 1
                     color: Expressive.outlineVariant

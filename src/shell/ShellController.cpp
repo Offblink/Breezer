@@ -3346,24 +3346,6 @@ void ShellController::contextCopyImageUrl()
         QGuiApplication::clipboard()->setText(url);
 }
 
-void ShellController::contextSaveImage()
-{
-    const QString url = m_contextMenuInfo.value(QStringLiteral("imageUri")).toString();
-    closeContextMenu();
-    WebView2Engine *e = activeEngine();
-    if (url.isEmpty() || !e)
-        return;
-    // Build safely: the JSON array's first element is the quoted URL.
-    const QString escapedUrl = QJsonDocument(QJsonArray{url}).toJson(QJsonDocument::Compact);
-    // Strip brackets to get the JSON string literal.
-    const QString quoted = escapedUrl.mid(1, escapedUrl.size() - 2);
-    e->executeScript(QStringLiteral(
-        "(function(){var a=document.createElement('a');a.href=%1;a.download='';"
-        "document.body.appendChild(a);a.click();setTimeout(function(){a.remove();},0);"
-        "return 'ok';})()").arg(quoted),
-        nullptr);
-}
-
 void ShellController::contextEdit(const QString &command)
 {
     closeContextMenu();
@@ -3742,8 +3724,25 @@ void ShellController::openImageSaveDialog()
     if (!pageUri.isEmpty())
         target = QUrl(pageUri).resolved(QUrl(target)).toString();
     const QUrl u(target);
-    if (!u.isValid() || (u.scheme() != QLatin1String("http")
-                         && u.scheme() != QLatin1String("https"))) {
+    const bool httpScheme = u.isValid()
+        && (u.scheme() == QLatin1String("http") || u.scheme() == QLatin1String("https"));
+    if (!httpScheme) {
+        // data:/blob: 图片不在 http 下载通道里，沿用页内 anchor 下载
+        // （交给 WebView2 原生下载拦截写入默认下载目录）。
+        WebView2Engine *e = activeEngine();
+        if (e && u.isValid()
+            && (u.scheme() == QLatin1String("data") || u.scheme() == QLatin1String("blob"))) {
+            const QString escapedUrl =
+                QJsonDocument(QJsonArray{target}).toJson(QJsonDocument::Compact);
+            const QString quoted = escapedUrl.mid(1, escapedUrl.size() - 2);
+            e->executeScript(
+                QStringLiteral("(function(){var a=document.createElement('a');a.href=%1;"
+                               "a.download='';document.body.appendChild(a);a.click();"
+                               "setTimeout(function(){a.remove();},0);return 'ok';})()")
+                    .arg(quoted),
+                nullptr);
+            return;
+        }
         showStatus(QStringLiteral("仅支持另存 http/https 图片链接"));
         return;
     }

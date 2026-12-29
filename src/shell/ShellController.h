@@ -480,7 +480,6 @@ public:
     Q_INVOKABLE void contextCopyLinkText();
     Q_INVOKABLE void contextOpenImageNewTab();
     Q_INVOKABLE void contextCopyImageUrl();
-    Q_INVOKABLE void contextSaveImage();
     Q_INVOKABLE void contextEdit(const QString &command);
     Q_INVOKABLE void contextPrint();
     Q_INVOKABLE void contextViewSource();
