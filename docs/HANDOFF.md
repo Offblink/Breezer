@@ -1410,3 +1410,10 @@ Tender:
   - 兜底持续到 3.06s（nonbg≈205），3.31s 切页面绿色；**无白色帧**（DefaultBackgroundColor 兜底生效）。
 - 两例 RESULT PASS。
 - `dist/Breezer.exe` 已重新打包，SHA256 `d54d97b1842d8d0c87e9cadb42d569f5ae2e02a24353da70d075ac202e0d4e7f`（与 `build/release/Release/Breezer.exe` 一致）。
+
+## 32. 2026-12-29：页面加载慢 → 控制器就绪即显示（不再等首个 NavigationCompleted）
+
+- 现象：国内重 JS 站点尤其慢，整页 `load` 完成前只显示兜底 loading；实测本地慢图页（DCL 59ms / load 3.2s）first-paint 3504ms，页面在 t=74ms 被 `put_IsVisible(false)`，隐藏期间 100ms 定时器被节流到 ~1s；同内核 Edge 对照 first-paint 56ms。
+- 根因：`updateVisibility()` 要求 `webContentShown`，而该标记原先只在首个 `NavigationCompleted` 置 true。
+- 改动：`Tab::webContentShown` → `Tab::engineReady`，在 `BrowserEngine::ready`（WebView2 控制器创建完成）时置 true 并 `updateVisibility()` + `emit activePageChanged()`；`updateVisibility()` / `contentPending()` 改读 `engineReady`；`navigationCompleted` 不再参与显示切换；初始化失败路径不再置该标记。`webLoadingFallback` 保留，仅覆盖控制器尚未就绪的冷启动窗口（底色与 `DefaultBackgroundColor` 一致，无白闪）。
+- 验证：`BreezerTests -platform offscreen` → **54 passed, 0 failed**；同一慢图页 Breezer：first-paint **132ms**（load 3051ms 前），visibilityState 全程 visible，100ms tick 保持 ~100ms。

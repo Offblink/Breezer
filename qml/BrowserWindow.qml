@@ -1189,10 +1189,10 @@ WindowShell {
                 : null
         }
 
-        // Opaque loading fallback for web tabs whose WebView2 content has not
-        // completed its first navigation yet. The engine stays hidden until
-        // then, so this covers the whole cold-start/navigation window and the
-        // transparent content rect never leaks the desktop underneath.
+        // Opaque loading fallback while the tab's WebView2 controller is
+        // still starting (cold start). As soon as the controller is ready the
+        // engine is shown and the page paints progressively; the fallback is
+        // removed at controller-ready, not at NavigationCompleted.
         Rectangle {
             id: webLoadingFallback
             objectName: "webLoadingFallback"

@@ -87,9 +87,9 @@ class ShellController : public QObject
     Q_PROPERTY(QVariantList tabs READ tabs NOTIFY tabsChanged)
     Q_PROPERTY(int activeTabIndex READ activeTabIndex NOTIFY activeTabChanged)
     Q_PROPERTY(QString internalPage READ internalPage NOTIFY activePageChanged)
-    // True while the active tab is a web page whose WebView2 content has not
-    // completed its first navigation yet; QML shows an opaque loading
-    // fallback instead of leaving the content rect empty/transparent.
+    // True while the active tab is a web page whose WebView2 controller is
+    // not ready yet; QML shows an opaque loading fallback instead of leaving
+    // the content rect empty/transparent during cold start.
     Q_PROPERTY(bool contentPending READ contentPending NOTIFY activePageChanged)
     // Chrome state.
     Q_PROPERTY(bool fullScreen READ isFullScreen NOTIFY fullScreenChanged)
@@ -588,9 +588,9 @@ private:
         QVector<HistoryEntry> history;
         int historyIndex = -1;
         bool loading = false;
-        // False until the tab's WebView2 completes its first navigation;
-        // while false the engine stays hidden and QML shows a fallback.
-        bool webContentShown = false;
+        // False until the tab's WebView2 controller is ready; while false the
+        // engine stays hidden and QML shows a fallback.
+        bool engineReady = false;
         bool canGoBack = false;
         bool canGoForward = false;
         qreal zoom = 1.0;

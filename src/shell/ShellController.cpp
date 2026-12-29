@@ -1767,14 +1767,6 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                 Tab *t = tabById(tabId);
                 if (!t)
                     return;
-                const bool firstContent = !t->webContentShown;
-                t->webContentShown = true;
-                if (firstContent) {
-                    if (t == activeTab()) {
-                        updateVisibility();
-                        emit activePageChanged();
-                    }
-                }
                 const int generation = ++t->navGeneration;
                 t->navEvents.append(QStringLiteral("%1:%2:%3")
                                         .arg(ok ? 1 : 0)
@@ -2001,7 +1993,6 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
         t->errorCrashed = false;
         t->errorProxy = false;
         t->loading = false;
-        t->webContentShown = true;
         t->internal = QStringLiteral("error");
         t->title = t->errorTitle;
         emit tabsChanged();
@@ -2012,6 +2003,17 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
             emit titleChanged();
             emit loadingChanged();
             emit errorChanged();
+        }
+    });
+
+    connect(engine, &BrowserEngine::ready, this, [this, tabId]() {
+        Tab *t = tabById(tabId);
+        if (!t)
+            return;
+        t->engineReady = true;
+        if (t == activeTab()) {
+            updateVisibility();
+            emit activePageChanged();
         }
     });
 
@@ -2093,7 +2095,7 @@ void ShellController::updateVisibility()
         Tab &t = m_tabs[i];
         if (!t.engine)
             continue;
-        const bool show = (i == m_activeIndex) && t.internal.isEmpty() && t.webContentShown;
+        const bool show = (i == m_activeIndex) && t.internal.isEmpty() && t.engineReady;
         t.engine->setVisible(show);
     }
 }
@@ -2397,7 +2399,8 @@ void ShellController::warmUpActiveEngine()
         return;
     // create the WebView2 controller (and with it the browser process) ahead
     // of the first navigation. The engine stays hidden while the active tab
-    // is an internal page or until its first NavigationCompleted.
+    // is an internal page; once the controller is ready a web tab is shown
+    // immediately and paints progressively.
     WebView2Engine *engine = ensureEngine(*t);
     if (!engine)
         return;
@@ -7302,7 +7305,7 @@ QString ShellController::internalPage() const
 bool ShellController::contentPending() const
 {
     const Tab *t = activeTab();
-    return t && t->internal.isEmpty() && !t->webContentShown;
+    return t && t->internal.isEmpty() && !t->engineReady;
 }
 
 QVariantList ShellController::tabs() const
