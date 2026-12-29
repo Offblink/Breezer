@@ -493,6 +493,22 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
     QList<QPointer<tb::DownloadProber>> probers;
     int nativePending = 0;
 
+    // WebView2 reports a navigation that a newer navigation superseded, or
+    // that turned into a download, as CONNECTION_ABORTED (9) or UNKNOWN (0)
+    // instead of OPERATION_CANCELED (14). The follow-up NavigationStarting or
+    // DownloadStarting arrives right after, so hold abort-like failures for a
+    // short grace window and let those events cancel them.
+    UINT64 latestNavId = 0;
+    QString latestNavUrl;
+    int navEpoch = 0;
+    bool navInFlight = false;
+    bool pendingAbortFailure = false;
+    int pendingAbortStatus = 0;
+    QString recentDownloadUri;
+    qint64 recentDownloadAtMs = 0;
+    void holdAbortFailure(int status);
+    void cancelHeldAbort(bool emitCanceled);
+
     // M2: suspend (hidden background tabs), find, permissions, audio state.
     bool suspended = false;
     int suspendDelayMs = 300000;
@@ -649,6 +665,41 @@ struct WebView2Engine::Impl : std::enable_shared_from_this<WebView2Engine::Impl>
                              const QString &uri);
     QString uniqueTarget(const QString &fileName) const;
 };
+
+void WebView2Engine::Impl::holdAbortFailure(int status)
+{
+    pendingAbortFailure = true;
+    pendingAbortStatus = status;
+    const int epoch = ++navEpoch;
+    auto self = shared_from_this();
+    QPointer<WebView2Engine> qRef = q;
+    QTimer::singleShot(250, qRef ? static_cast<QObject *>(qRef.data()) : nullptr,
+                       [self, qRef, epoch]() {
+                           if (!qRef || self->closed || !self->pendingAbortFailure
+                               || self->navEpoch != epoch)
+                               return;
+                           self->pendingAbortFailure = false;
+                           self->navInFlight = false;
+                           const int heldStatus = self->pendingAbortStatus;
+                           emit qRef->loadingChanged(false);
+                           emit qRef->navigationCompleted(false, heldStatus, QString());
+                       });
+}
+
+void WebView2Engine::Impl::cancelHeldAbort(bool emitCanceled)
+{
+    if (!pendingAbortFailure)
+        return;
+    pendingAbortFailure = false;
+    ++navEpoch;
+    if (!emitCanceled)
+        return;
+    navInFlight = false;
+    if (q) {
+        emit q->loadingChanged(false);
+        emit q->navigationCompleted(false, 14, QString());
+    }
+}
 
 WebView2Engine::WebView2Engine(WebView2Env *env, QObject *parent)
     : BrowserEngine(parent)
@@ -877,6 +928,15 @@ void WebView2Engine::Impl::wireEvents()
                     LPWSTR uri = nullptr;
                     if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                         const QString url = takeCoString(uri);
+                        UINT64 navId = 0;
+                        args->get_NavigationId(&navId);
+                        self->latestNavId = navId;
+                        self->latestNavUrl = url;
+                        self->navInFlight = true;
+                        // A new navigation supersedes any held abort failure
+                        // from the previous one.
+                        self->cancelHeldAbort(false);
+                        emit self->q->navigationStarted(url);
                         const QString scheme = QUrl(url).scheme().toLower();
                         if (scheme == QLatin1String("breezer")
                             || scheme == QLatin1String("tenderbrowser")) {
@@ -924,10 +984,40 @@ void WebView2Engine::Impl::wireEvents()
                     return S_OK;
                 BOOL ok = FALSE;
                 COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                UINT64 navId = 0;
                 if (args) {
                     args->get_IsSuccess(&ok);
                     args->get_WebErrorStatus(&status);
+                    args->get_NavigationId(&navId);
                 }
+                // Completion for a navigation that a newer one already replaced.
+                if (!ok && navId != 0 && self->latestNavId != 0 && navId != self->latestNavId)
+                    return S_OK;
+                const int statusInt = int(status);
+                if (!ok && tb::isAbortLikeWebError(statusInt)) {
+                    // If a download already started for this navigation's URL,
+                    // the "failure" is just the navigation becoming a download.
+                    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                    if (!self->recentDownloadUri.isEmpty()
+                        && now - self->recentDownloadAtMs <= 1500
+                        && (self->recentDownloadUri == self->latestNavUrl
+                            || QUrl(self->recentDownloadUri) == QUrl(self->latestNavUrl))) {
+                        self->recentDownloadUri.clear();
+                        self->navInFlight = false;
+                        if (self->q) {
+                            emit self->q->loadingChanged(false);
+                            emit self->q->navigationCompleted(false, 14, QString());
+                        }
+                        return S_OK;
+                    }
+                    // WebView2 raises this completion before the follow-up
+                    // NavigationStarting (superseded) or DownloadStarting
+                    // (download). Hold it briefly so those events cancel it.
+                    self->holdAbortFailure(statusInt);
+                    return S_OK;
+                }
+                self->cancelHeldAbort(false);
+                self->navInFlight = false;
                 if (ok)
                     self->redirectHops = 0;
                 // DocumentTitleChanged only fires when the title changes across
@@ -942,7 +1032,7 @@ void WebView2Engine::Impl::wireEvents()
                     }
                 }
                 emit self->q->loadingChanged(false);
-                emit self->q->navigationCompleted(ok != FALSE, int(status), QString());
+                emit self->q->navigationCompleted(ok != FALSE, statusInt, QString());
                 return S_OK;
             }).Get(),
         nullptr);
@@ -1478,10 +1568,23 @@ QString WebView2Engine::Impl::uniqueTarget(const QString &fileName) const
 
 void WebView2Engine::Impl::onDownloadStarting(ICoreWebView2DownloadStartingEventArgs *args)
 {
-    if (!args || !downloadEnabled)
+    if (!args)
         return;
     ComPtr<ICoreWebView2DownloadOperation> op;
     args->get_DownloadOperation(&op);
+    if (op) {
+        LPWSTR uriPtr = nullptr;
+        if (SUCCEEDED(op->get_Uri(&uriPtr)) && uriPtr) {
+            recentDownloadUri = takeCoString(uriPtr);
+            recentDownloadAtMs = QDateTime::currentMSecsSinceEpoch();
+            // A main-frame navigation that became a download reports an
+            // abort-like NavigationCompleted; cancel the held failure before
+            // it can surface as an error page.
+            cancelHeldAbort(true);
+        }
+    }
+    if (!downloadEnabled)
+        return;
     QString uri;
     QString contentDisposition;
     QString mime;

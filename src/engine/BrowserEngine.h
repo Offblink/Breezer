@@ -75,6 +75,7 @@ signals:
     void urlChanged(const QString &url);
     void titleChanged(const QString &title);
     void loadingChanged(bool loading);
+    void navigationStarted(const QString &url);
     void historyChanged(bool canGoBack, bool canGoForward);
     void navigationCompleted(bool success, int webErrorStatus, const QString &error);
     void failed(const QString &message);

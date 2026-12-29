@@ -32,6 +32,11 @@ bool shouldShowErrorPage(int webErrorStatus)
     return webErrorStatus != 14;
 }
 
+bool isAbortLikeWebError(int webErrorStatus)
+{
+    return webErrorStatus == 0 || webErrorStatus == 9;
+}
+
 ErrorInfo errorInfoForStatus(int status)
 {
     ErrorInfo info;

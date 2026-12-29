@@ -634,6 +634,11 @@ void TestCore::classifiesSchemesAndErrors()
     QVERIFY(!tb::shouldShowErrorPage(14));
     QVERIFY(tb::shouldShowErrorPage(13));
     QVERIFY(tb::shouldShowErrorPage(9));
+    // Aborted/superseded navigations arrive as 9 or 0 and must be held briefly.
+    QVERIFY(tb::isAbortLikeWebError(9));
+    QVERIFY(tb::isAbortLikeWebError(0));
+    QVERIFY(!tb::isAbortLikeWebError(14));
+    QVERIFY(!tb::isAbortLikeWebError(13));
     QCOMPARE(tb::errorInfoForStatus(13).title, QStringLiteral("找不到服务器"));
     QVERIFY(tb::errorInfoForStatus(9).proxyHint);
     QCOMPARE(tb::errorInfoForStatus(0).title, QStringLiteral("无法访问此网站"));

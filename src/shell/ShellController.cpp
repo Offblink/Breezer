@@ -1761,6 +1761,14 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                 if (t == activeTab())
                     emit historyChanged();
             });
+    connect(engine, &BrowserEngine::navigationStarted, this, [this, tabId](const QString &) {
+        Tab *t = tabById(tabId);
+        if (!t)
+            return;
+        // A new navigation invalidates any pending status-0 failure timer from
+        // the previous navigation.
+        ++t->navGeneration;
+    });
     connect(engine, &BrowserEngine::navigationCompleted, this,
             [this, tabId](bool ok, int status, const QString &error) {
                 Q_UNUSED(error);

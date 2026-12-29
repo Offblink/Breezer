@@ -1417,3 +1417,17 @@ Tender:
 - 根因：`updateVisibility()` 要求 `webContentShown`，而该标记原先只在首个 `NavigationCompleted` 置 true。
 - 改动：`Tab::webContentShown` → `Tab::engineReady`，在 `BrowserEngine::ready`（WebView2 控制器创建完成）时置 true 并 `updateVisibility()` + `emit activePageChanged()`；`updateVisibility()` / `contentPending()` 改读 `engineReady`；`navigationCompleted` 不再参与显示切换；初始化失败路径不再置该标记。`webLoadingFallback` 保留，仅覆盖控制器尚未就绪的冷启动窗口（底色与 `DefaultBackgroundColor` 一致，无白闪）。
 - 验证：`BreezerTests -platform offscreen` → **54 passed, 0 failed**；同一慢图页 Breezer：first-paint **132ms**（load 3051ms 前），visibilityState 全程 visible，100ms tick 保持 ~100ms。
+
+## 33. 2026-12-30：页面已刷出来随后弹「连接被中断」错误页（假失败）
+
+- 现象：访问网站页面已经渲染，过一会又切到错误页（`连接被中断` 错误码 9，或 `无法访问此网站` 错误码 0）。
+- 根因：WebView2（Runtime 159）把两类非错误的中止导航上报为 `IsSuccess=false` + `CONNECTION_ABORTED(9)`（而不是 `OPERATION_CANCELED(14)`）：① 被新导航顶替的导航（页面 JS 连续跳转、加载中再点/再输入/reload、连续 location 赋值）；② 变成下载的主框架导航（链接、表单、`location.href` 指向 attachment）。`shouldShowErrorPage()` 只过滤 14，且 `NavigationCompleted` 先于后续的 `NavigationStarting` / `DownloadStarting` 到达（实测顺序：`starting id=3` → `completed id=3 ok=0 status=9` → `starting id=4` 或 `downloadStarting`），于是直接 `setErrorForTab(9)`；错误页把 `internal` 置 `error` 后，后面新导航成功也不会清除它。§32 之后控制器在 ready 时即显示，用户因此先看到页面刷出来，再被错误页盖掉。
+- 改动：
+  - `src/core/NavigationRules.{h,cpp}`：`isAbortLikeWebError(status)`（0/9）。
+  - `src/engine/WebView2Engine.cpp`：记录 `latestNavId/latestNavUrl/navEpoch/navInFlight`；`NavigationCompleted` 对 abort 类失败先挂起 250ms（`holdAbortFailure`），期间收到 `NavigationStarting`（顶替）或 `DownloadStarting`（转下载，按 URI 匹配）即取消；取消/转下载统一上报状态 14（`OPERATION_CANCELED`）。旧导航 ID 的迟到完成事件直接忽略。
+  - `BrowserEngine` 新增 `navigationStarted(url)`；`ShellController` 收到后 `++navGeneration`，使前一次导航留下的 status-0 650ms 错误定时器失效。
+  - 单测：`isAbortLikeWebError(9/0)=true`、`(14/13)=false`。
+- 验证：`BreezerTests -platform offscreen` → **54 passed, 0 failed**；本地探针（`--tabs-probe`）：
+  - JS 连续两次跳转（第一次未完成即被第二次顶替）：修复前 `internal=error errorCode=9`，修复后 `internal=""`、停在第二个页面、`navEvents=[1:0 起始页, 1:0 目标页]`。
+  - 页面点击下载链接 / `location.href` 指向 attachment：修复前 `errorCode=9`，修复后 `internal=""`、`loading=false`、`navEvents` 末尾 `0:14`，文件照常落盘（x.bin 1024B）。
+  - 未回归：302、JS 跳转、外链协议（`weixin://`，0:14）、死端口（错误页 0）、立即 RST（错误页 10）。
