@@ -442,6 +442,8 @@ public:
     Q_INVOKABLE void removeTopSite(const QString &host);
     Q_INVOKABLE void clearHistory();
     Q_INVOKABLE QVariantList omniboxSuggestions(const QString &text);
+    Q_INVOKABLE QVariantList searchHistoryRows();
+    Q_INVOKABLE void removeSearchHistoryTerm(const QString &term);
     Q_INVOKABLE void requestOmniboxSuggestions(const QString &text);
     Q_INVOKABLE void openSuggestion(const QString &kind, const QString &url, int tabIndex,
                                     bool newTab, const QString &title = QString());

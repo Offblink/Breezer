@@ -808,6 +808,24 @@ void BrowserStore::addSearchTerm(const QString &term)
     trim.exec();
 }
 
+bool BrowserStore::removeSearchTerm(const QString &term)
+{
+    if (!m_open)
+        return false;
+    const QString trimmed = term.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.isOpen())
+        return false;
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("DELETE FROM search_history WHERE lower(term) = lower(?)"));
+    q.addBindValue(trimmed);
+    if (!q.exec())
+        return false;
+    return q.numRowsAffected() > 0;
+}
+
 void BrowserStore::clearSearchHistory()
 {
     if (!m_open)

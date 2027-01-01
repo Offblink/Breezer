@@ -724,6 +724,12 @@ void TestCore::storesHistoryVisits()
     QCOMPARE(terms[0].term, QStringLiteral("rust"));
     QCOMPARE(terms[0].useCount, 2);
     QCOMPARE(terms[1].term, QStringLiteral("qt"));
+    // Per-term removal is case-insensitive and leaves other terms alone.
+    QVERIFY(!store.removeSearchTerm(QStringLiteral("missing")));
+    QVERIFY(store.removeSearchTerm(QStringLiteral("QT")));
+    terms = store.searchHistory(10);
+    QCOMPARE(terms.size(), 1);
+    QCOMPARE(terms[0].term, QStringLiteral("rust"));
     store.clearSearchHistory();
     QVERIFY(store.searchHistory(10).isEmpty());
     QCOMPARE(rows[0].url, QStringLiteral("https://example.com/d"));

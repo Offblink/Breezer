@@ -4929,6 +4929,31 @@ void ShellController::importCookiesPath(const QString &path)
     showStatus(QStringLiteral("已导入 %1 条 Cookie").arg(cookies.size()));
 }
 
+QVariantList ShellController::searchHistoryRows()
+{
+    QVariantList out;
+    if (!m_store)
+        return out;
+    for (const SearchTerm &t : m_store->searchHistory(20)) {
+        QVariantMap m;
+        m.insert(QStringLiteral("kind"), QStringLiteral("searchhistory"));
+        m.insert(QStringLiteral("title"), t.term);
+        m.insert(QStringLiteral("url"), tb::searchUrl(t.term, m_searchEngine));
+        m.insert(QStringLiteral("subtitle"), QString());
+        m.insert(QStringLiteral("tabIndex"), -1);
+        out.append(m);
+    }
+    return out;
+}
+
+void ShellController::removeSearchHistoryTerm(const QString &term)
+{
+    if (!m_store || term.trimmed().isEmpty())
+        return;
+    if (m_store->removeSearchTerm(term))
+        emit historyStoreChanged();
+}
+
 QVariantList ShellController::omniboxSuggestions(const QString &text)
 {
     QVariantList out;

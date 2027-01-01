@@ -17,6 +17,20 @@ Item {
     property string suggestLastQuery: ""
     property string suggestLastInput: ""
 
+    // Clicking/focusing the empty box opens the stored search history; typing
+    // switches to the local + remote suggestion list. History rows carry a
+    // per-row delete button on the right.
+    function showHistory() {
+        if (!browser)
+            return
+        suggestLastInput = ""
+        suggestLastQuery = ""
+        browser.requestOmniboxSuggestions("")
+        var rows = browser.searchHistoryRows()
+        suggestRows = rows ? rows : []
+        suggestSelected = 0
+        suggestOpen = suggestRows.length > 0 && newTabInput.activeFocus
+    }
     function refreshSuggest(query) {
         if (!browser)
             return
@@ -25,9 +39,7 @@ Item {
         suggestLastInput = trimmed
         suggestLastQuery = trimmed.indexOf("?") === 0 ? trimmed.substring(1).trim() : trimmed
         if (trimmed.length === 0) {
-            suggestRows = []
-            suggestOpen = false
-            browser.requestOmniboxSuggestions("")
+            showHistory()
             return
         }
         suggestRows = browser.omniboxSuggestions(raw)
@@ -191,6 +203,8 @@ Item {
                             browser.warmUpActiveEngine()
                         if (text.trim().length > 0)
                             page.refreshSuggest(text)
+                        else
+                            page.showHistory()
                     } else if (page.suggestOpen || page.suggestRows.length > 0) {
                         page.closeSuggest()
                     }
@@ -276,6 +290,7 @@ Item {
                         width: suggestList.width
                         height: 40
                         radius: Expressive.shapeMd
+                        readonly property bool historyItem: (modelData["kind"] || "") === "searchhistory"
                         color: index === page.suggestSelected
                             ? Expressive.primaryContainer
                             : (suggestMouse.containsMouse ? Expressive.hover : "transparent")
@@ -304,8 +319,8 @@ Item {
                         Text {
                             anchors.left: parent.left
                             anchors.leftMargin: 36
-                            anchors.right: sugSub.left
-                            anchors.rightMargin: 10
+                            anchors.right: parent.historyItem ? parent.right : sugSub.left
+                            anchors.rightMargin: parent.historyItem ? 46 : 10
                             anchors.verticalCenter: parent.verticalCenter
                             text: modelData["title"] || modelData["url"] || ""
                             color: index === page.suggestSelected
@@ -316,6 +331,7 @@ Item {
                         }
                         Text {
                             id: sugSub
+                            visible: !parent.historyItem
                             anchors.right: parent.right
                             anchors.rightMargin: 12
                             anchors.verticalCenter: parent.verticalCenter
@@ -333,6 +349,48 @@ Item {
                                 page.suggestSelected = index
                                 page.activateSuggest()
                             }
+                        }
+                        // Per-row delete button for search history entries.
+                        // Declared after suggestMouse so it consumes the click.
+                        Rectangle {
+                            id: suggestDeleteBtn
+                            objectName: "newTabHistoryDelete"
+                            visible: parent.historyItem
+                            anchors.right: parent.right
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 28
+                            height: 28
+                            radius: Expressive.shapeFull
+                            color: delHover.hovered
+                                ? Expressive.error
+                                : (deleteMouse.containsMouse ? Expressive.surfaceContainerHighest
+                                                             : "transparent")
+                            Text {
+                                anchors.centerIn: parent
+                                text: "\uE8BB"
+                                color: delHover.hovered ? Expressive.contentError
+                                                        : Expressive.contentVariant
+                                font.family: "Segoe MDL2 Assets"
+                                font.pixelSize: 10
+                            }
+                            MouseArea {
+                                id: deleteMouse
+                                anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton
+                                hoverEnabled: true
+                                onPressed: (mouse) => mouse.accepted = true
+                                onClicked: (mouse) => {
+                                    mouse.accepted = true
+                                    browser.removeSearchHistoryTerm(modelData["title"] || "")
+                                    newTabInput.forceActiveFocus()
+                                    if ((newTabInput.text || "").trim().length > 0)
+                                        page.refreshSuggest(newTabInput.text)
+                                    else
+                                        page.showHistory()
+                                }
+                            }
+                            HoverHandler { id: delHover }
                         }
                     }
                 }

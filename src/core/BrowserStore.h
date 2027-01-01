@@ -111,6 +111,7 @@ public:
     // Search history (L2): distinct omnibox search terms with recency/count.
     QList<SearchTerm> searchHistory(int limit = 50) const;
     void addSearchTerm(const QString &term);
+    bool removeSearchTerm(const QString &term);
     void clearSearchHistory();
 
     // Download history (M4): one row per target path, upserted on state change.
