@@ -41,7 +41,13 @@ WindowShell {
     readonly property int barY: showChrome ? chromeHeight : 0
     readonly property bool edgeHover: browser ? browser.contentEdgeHover : false
     onBarAvailableChanged: if (!barAvailable) bookmarksBarRevealed = false
-    onActiveChanged: if (!active) bookmarksBarRevealed = false
+    onActiveChanged: {
+        if (!active) {
+            bookmarksBarRevealed = false
+            tabStrip.hideTabTip()
+        }
+    }
+    onShowChromeChanged: if (!showChrome) tabStrip.hideTabTip()
     onEdgeHoverChanged: {
         if (edgeHover) {
             bookmarksBarRevealed = true
@@ -101,6 +107,7 @@ WindowShell {
     }
 
     function blurChromeInputs(closeMenus) {
+        tabStrip.hideTabTip()
         if (omniboxPopup.open || omniboxPopup.visible)
             omniboxPopup.close(true)
         if (omniboxInput.activeFocus)
@@ -181,6 +188,15 @@ WindowShell {
         }
         while (tabModel.count > desired.length)
             tabModel.remove(tabModel.count - 1)
+        var activeIdx = browser ? browser.activeTabIndex : -1
+        var activeKey = (activeIdx >= 0 && activeIdx < tabModel.count)
+            ? tabModel.get(activeIdx).tabId : ""
+        if (activeKey !== tabStrip.lastActiveKey || tabModel.count !== tabStrip.lastCount) {
+            tabStrip.lastActiveKey = activeKey
+            tabStrip.lastCount = tabModel.count
+            tabStrip.hideTabTip()
+            Qt.callLater(tabStrip.revealActiveTab)
+        }
     }
 
     function reportGeometry() {
@@ -238,14 +254,123 @@ WindowShell {
             property real pressX: 0
             property real dragWidth: 0
 
+            // Adaptive tab sizing + overflow scroll, same recipe as Tender's
+            // taskbar: tabs share the strip width down to 40 (icon-only below
+            // 76, matching Tender's window buttons), then the strip scrolls.
+            readonly property real tabPreferredWidth: 168
+            readonly property real tabMinWidth: 40
+            readonly property real tabSpacing: 2
+            readonly property real tabShare: {
+                var n = tabModel.count
+                if (n <= 0 || tabArea.width <= 0)
+                    return tabPreferredWidth
+                var usable = tabArea.width - Math.max(0, n - 1) * tabSpacing
+                return Math.max(tabMinWidth, Math.floor(usable / n))
+            }
+            readonly property real tabWidth: Math.min(tabPreferredWidth, tabShare)
+            // When tabs overflow, 22px gutters on both sides hold the scroll
+            // arrows and clip the tab viewport, so arrows never cover a tab.
+            readonly property real scrollArrowSlot: 22
+            readonly property bool canScroll: tabList.contentWidth - tabArea.width > 0.5
+            readonly property real viewportWidth: Math.max(0, tabArea.width
+                - (canScroll ? scrollArrowSlot * 2 : 0))
+            property real scrollX: 0
+            readonly property real maxScroll: Math.max(0, tabList.contentWidth - viewportWidth)
+            onMaxScrollChanged: if (scrollX > maxScroll) scrollX = Math.max(0, maxScroll)
+            property string lastActiveKey: ""
+            property int lastCount: -1
+            property string tipText: ""
+            property real tipCenterX: 0
+            property real tipTopY: 0
+            property bool tipVisible: false
+
+            function scrollBy(dx) {
+                hideTabTip()
+                scrollX = Math.max(0, Math.min(maxScroll, scrollX + dx))
+            }
+            function revealActiveTab() {
+                if (dragIndex >= 0 || !win.visible)
+                    return
+                var idx = browser ? browser.activeTabIndex : -1
+                if (idx < 0 || idx >= tabModel.count)
+                    return
+                var item = tabList.itemAtIndex(idx)
+                if (!item) {
+                    revealRetry.restart()
+                    return
+                }
+                var left = item.x
+                var right = left + item.width
+                var vw = viewportWidth
+                if (left < scrollX)
+                    scrollX = Math.max(0, left)
+                else if (right > scrollX + vw)
+                    scrollX = Math.min(maxScroll, right - vw)
+            }
+            function showTabTip(text, item) {
+                if (!text || text.length <= 0 || dragIndex >= 0) {
+                    hideTabTip()
+                    return
+                }
+                var p = item.mapToGlobal(item.width / 2, item.height)
+                tipText = text
+                tipCenterX = p.x
+                tipTopY = p.y
+                if (tipVisible) {
+                    presentTabTip()
+                    return
+                }
+                tipDelay.restart()
+            }
+            function presentTabTip() {
+                if (!tipText || tipText.length <= 0) {
+                    hideTabTip()
+                    return
+                }
+                var maxW = Math.max(48, win.width - 16)
+                var w = Math.max(48, Math.min(Math.ceil(tabTipMetrics.width) + 32, maxW))
+                var h = 32
+                tabTipWindow.width = w
+                tabTipWindow.height = h
+                tabTipWindow.x = Math.round(Math.max(win.x + 8,
+                    Math.min(win.x + win.width - w - 8, tipCenterX - w / 2)))
+                tabTipWindow.y = Math.round(tipTopY + 6)
+                tabTipWindow.visible = true
+                tipVisible = true
+            }
+            function hideTabTip() {
+                tipDelay.stop()
+                if (!tipVisible && !tabTipWindow.visible)
+                    return
+                tipVisible = false
+                tabTipWindow.visible = false
+            }
+
+            Timer {
+                id: tipDelay
+                interval: 300
+                onTriggered: tabStrip.presentTabTip()
+            }
+            Timer {
+                id: revealRetry
+                interval: 20
+                onTriggered: tabStrip.revealActiveTab()
+            }
+
             WheelHandler {
                 acceptedDevices: PointerDevice.Mouse
                 onWheel: (event) => {
-                    if (event.angleDelta.y === 0)
+                    var delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y
+                    if (delta === 0)
                         return
-                    var n = browser ? browser.tabs.length : 0
-                    if (n > 1)
-                        browser.selectTab((browser.activeTabIndex + (event.angleDelta.y < 0 ? 1 : -1) + n) % n)
+                    var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+                    if (tabStrip.canScroll && !ctrl) {
+                        tabStrip.scrollBy(-delta * 0.6)
+                    } else {
+                        var n = browser ? browser.tabs.length : 0
+                        if (n > 1)
+                            browser.selectTab((browser.activeTabIndex + (delta < 0 ? 1 : -1) + n) % n)
+                    }
                 }
             }
 
@@ -265,318 +390,434 @@ WindowShell {
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 clip: true
+                onWidthChanged: Qt.callLater(tabStrip.revealActiveTab)
 
-                ListView {
-                    id: tabList
+                // Clipped tab viewport; inset by the arrow gutters while
+                // overflowing so the arrows never draw over a tab.
+                Item {
+                    id: tabViewport
                     anchors.left: parent.left
+                    anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.topMargin: 4
-                    width: Math.max(tabArea.width, contentWidth)
-                    height: 32
-                    orientation: ListView.Horizontal
-                    spacing: 2
-                    clip: false
-                    interactive: false
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: tabModel
-                    // Same pattern as Tender's taskbar: drag previews shift
-                    // siblings via Behavior on x; drop snaps with empty move
-                    // transitions so nothing bounces, while close/add reflow
-                    // animates through displaced.
-                    move: Transition {}
-                    moveDisplaced: Transition {}
-                    displaced: Transition {
-                        NumberAnimation {
-                            property: "x"
-                            duration: win.reduced ? 1 : 220
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                    add: Transition {
-                        NumberAnimation {
-                            property: "opacity"
-                            from: 0
-                            to: 1
-                            duration: win.reduced ? 1 : 160
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                    remove: Transition {
-                        NumberAnimation {
-                            property: "opacity"
-                            to: 0
-                            duration: win.reduced ? 1 : 140
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                    populate: Transition {
-                        NumberAnimation {
-                            property: "opacity"
-                            from: 0
-                            to: 1
-                            duration: win.reduced ? 1 : 160
-                        }
-                    }
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: tabStrip.canScroll ? tabStrip.scrollArrowSlot : 0
+                    anchors.rightMargin: tabStrip.canScroll ? tabStrip.scrollArrowSlot : 0
+                    clip: true
 
-                    delegate: Item {
-                        id: tabSlot
-                        property int delegateIndex: index
-                        property bool didDrag: false
-                        property bool isDragging: tabStrip.dragIndex === index && tabStrip.dragMoved
-                        property real shift: {
-                            var D = tabStrip.dragIndex
-                            var H = tabStrip.targetIndex
-                            if (D < 0 || H < 0 || index === D)
-                                return 0
-                            var w = tabStrip.dragWidth + tabList.spacing
-                            if (D < H && index > D && index <= H)
-                                return -w
-                            if (D > H && index >= H && index < D)
-                                return w
-                            return 0
-                        }
-                        width: 168
+                    ListView {
+                        id: tabList
+                        x: -tabStrip.scrollX
+                        anchors.top: parent.top
+                        anchors.topMargin: 4
+                        width: Math.max(tabViewport.width, contentWidth)
                         height: 32
-                        z: isDragging ? 20 : 0
-                        opacity: isDragging ? 0.82 : 1.0
-
-                        Rectangle {
-                            id: tabChip
-                            width: tabSlot.width
-                            height: tabSlot.height
-                            x: tabSlot.isDragging
-                                ? (tabStrip.pointerX - tabStrip.dragOffset - tabSlot.x)
-                                : tabSlot.shift
-                            Behavior on x {
-                                enabled: !tabSlot.isDragging && tabStrip.shiftAnim
-                                NumberAnimation {
-                                    duration: win.reduced ? 1 : 180
-                                    easing.type: Easing.OutBack
-                                    easing.overshoot: 1.04
-                                }
+                        orientation: ListView.Horizontal
+                        spacing: 2
+                        clip: false
+                        interactive: false
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: tabModel
+                        // Same pattern as Tender's taskbar: drag previews shift
+                        // siblings via Behavior on x; drop snaps with empty move
+                        // transitions so nothing bounces, while close/add reflow
+                        // animates through displaced.
+                        move: Transition {}
+                        moveDisplaced: Transition {}
+                        displaced: Transition {
+                            NumberAnimation {
+                                property: "x"
+                                duration: win.reduced ? 1 : 220
+                                easing.type: Easing.OutCubic
                             }
-                            radius: Expressive.shapeMd
-                            color: model.active ? Expressive.surfaceContainerHigh
-                                 : (tabMouse.containsMouse ? Expressive.hover : "transparent")
-                            clip: true
-
-                            FaviconBadge {
-                                width: 16
-                                height: 16
-                                size: 16
-                                source: model.favicon || ""
-                                label: model.letter
-                                visible: !model.loading
-                                anchors.left: parent.left
-                                anchors.leftMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
+                        }
+                        add: Transition {
+                            NumberAnimation {
+                                property: "opacity"
+                                from: 0
+                                to: 1
+                                duration: win.reduced ? 1 : 160
+                                easing.type: Easing.OutCubic
                             }
-
-                            // Animated loading ring in place of the favicon while
-                            // the tab is loading (static arc under reduced motion).
-                            Item {
-                                id: tabSpinner
-                                width: 16
-                                height: 16
-                                visible: model.loading
-                                anchors.left: parent.left
-                                anchors.leftMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                z: 5
-
-                                Canvas {
-                                    id: spinnerCanvas
-                                    anchors.fill: parent
-                                    onPaint: {
-                                        var ctx = getContext("2d");
-                                        ctx.clearRect(0, 0, width, height);
-                                        ctx.strokeStyle = Expressive.primary;
-                                        ctx.lineWidth = 2;
-                                        ctx.lineCap = "round";
-                                        ctx.beginPath();
-                                        ctx.arc(width / 2, height / 2, 5.5, 0.3,
-                                                0.3 + Math.PI * 1.45, false);
-                                        ctx.stroke();
-                                    }
-                                }
-                                RotationAnimator {
-                                    target: tabSpinner
-                                    from: 0
-                                    to: 360
-                                    duration: 800
-                                    loops: Animation.Infinite
-                                    running: model.loading && !win.reduced
-                                }
-                                Connections {
-                                    target: Expressive
-                                    function onDarkChanged() { spinnerCanvas.requestPaint() }
-                                    function onAccentChanged() { spinnerCanvas.requestPaint() }
-                                }
+                        }
+                        remove: Transition {
+                            NumberAnimation {
+                                property: "opacity"
+                                to: 0
+                                duration: win.reduced ? 1 : 140
+                                easing.type: Easing.OutCubic
                             }
-
-                            Text {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 34
-                                anchors.right: closeBtn.left
-                                anchors.rightMargin: 4
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: model.title && model.title.length > 0 ? model.title : "新标签页"
-                                color: model.active ? Expressive.content : Expressive.contentVariant
-                                font.family: Expressive.fontFamily
-                                font.pixelSize: 13
-                                font.weight: model.active ? Font.Medium : Font.Normal
-                                elide: Text.ElideRight
+                        }
+                        populate: Transition {
+                            NumberAnimation {
+                                property: "opacity"
+                                from: 0
+                                to: 1
+                                duration: win.reduced ? 1 : 160
                             }
-
+                        }
+    
+                        delegate: Item {
+                            id: tabSlot
+                            property int delegateIndex: index
+                            property bool didDrag: false
+                            property bool isDragging: tabStrip.dragIndex === index && tabStrip.dragMoved
+                            property real shift: {
+                                var D = tabStrip.dragIndex
+                                var H = tabStrip.targetIndex
+                                if (D < 0 || H < 0 || index === D)
+                                    return 0
+                                var w = tabStrip.dragWidth + tabList.spacing
+                                if (D < H && index > D && index <= H)
+                                    return -w
+                                if (D > H && index >= H && index < D)
+                                    return w
+                                return 0
+                            }
+                            readonly property bool iconOnly: width < 76
+                            readonly property bool hovered: tabMouse.containsMouse || closeMouse.containsMouse
+                            readonly property string displayTitle: model.title && model.title.length > 0
+                                ? model.title : "新标签页"
+                            width: tabStrip.tabWidth
+                            height: 32
+                            z: isDragging ? 20 : 0
+                            opacity: isDragging ? 0.82 : 1.0
+    
                             Rectangle {
-                                visible: model.loading
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                height: 2
-                                radius: Expressive.shapeFull
-                                color: Expressive.primary
-                            }
-
-                            MouseArea {
-                                id: tabMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-
-                                function targetAt(localX) {
-                                    var center = localX - tabStrip.dragOffset + tabSlot.width / 2
-                                    var count = 0
-                                    var children = tabList.contentItem.children
-                                    for (var i = 0; i < children.length; ++i) {
-                                        var c = children[i]
-                                        if (c === tabSlot || c.delegateIndex === undefined)
-                                            continue
-                                        if (c.x + c.width / 2 < center)
-                                            count++
-                                    }
-                                    return count
-                                }
-
-                                onPressed: (mouse) => {
-                                    if (mouse.button !== Qt.LeftButton)
-                                        return
-                                    win.blurChromeInputs()
-                                    var p = tabMouse.mapToItem(tabArea, mouse.x, mouse.y)
-                                    tabSlot.didDrag = false
-                                    tabStrip.targetIndex = index
-                                    tabStrip.pointerX = p.x
-                                    tabStrip.pressX = p.x
-                                    tabStrip.dragOffset = p.x - tabSlot.x
-                                    tabStrip.dragWidth = tabSlot.width
-                                    tabStrip.dragMoved = false
-                                    tabStrip.shiftAnim = true
-                                    tabStrip.dragIndex = index
-                                }
-                                onPositionChanged: (mouse) => {
-                                    if (tabStrip.dragIndex !== index
-                                            || (mouse.buttons & Qt.LeftButton) === 0)
-                                        return
-                                    var p = tabMouse.mapToItem(tabArea, mouse.x, mouse.y)
-                                    if (!tabStrip.dragMoved
-                                            && Math.abs(p.x - tabStrip.pressX) > 4)
-                                        tabStrip.dragMoved = true
-                                    if (tabStrip.dragMoved) {
-                                        tabStrip.pointerX = p.x
-                                        tabStrip.targetIndex = targetAt(p.x)
-                                        tabSlot.didDrag = true
+                                id: tabChip
+                                width: tabSlot.width
+                                height: tabSlot.height
+                                x: tabSlot.isDragging
+                                    ? (tabStrip.pointerX - tabStrip.dragOffset - tabSlot.x)
+                                    : tabSlot.shift
+                                Behavior on x {
+                                    enabled: !tabSlot.isDragging && tabStrip.shiftAnim
+                                    NumberAnimation {
+                                        duration: win.reduced ? 1 : 180
+                                        easing.type: Easing.OutBack
+                                        easing.overshoot: 1.04
                                     }
                                 }
-                                onReleased: (mouse) => {
-                                    if (mouse.button !== Qt.LeftButton
-                                            || tabStrip.dragIndex !== index)
-                                        return
-                                    var wasDragging = tabStrip.dragMoved
-                                    var target = tabStrip.targetIndex
-                                    var gp = tabMouse.mapToGlobal(mouse.x, mouse.y)
-                                    var stripBottom = tabStrip.mapToGlobal(0, tabStrip.height).y
-                                    // Cut the Behavior first so clearing dragIndex
-                                    // cannot leave a running OutBack on siblings.
-                                    tabStrip.shiftAnim = false
-                                    tabStrip.dragIndex = -1
-                                    tabStrip.targetIndex = -1
-                                    tabStrip.dragMoved = false
-                                    if (!wasDragging) {
-                                        browser.selectTab(index)
-                                        return
+                                radius: Expressive.shapeMd
+                                color: model.active ? Expressive.surfaceContainerHigh
+                                     : (tabSlot.hovered ? Expressive.hover : "transparent")
+                                clip: true
+    
+                                FaviconBadge {
+                                    width: 16
+                                    height: 16
+                                    size: 16
+                                    source: model.favicon || ""
+                                    label: model.letter
+                                    visible: !model.loading
+                                        && !(tabSlot.iconOnly && tabSlot.hovered)
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: tabSlot.iconOnly
+                                        ? Math.round((tabSlot.width - 16) / 2) : 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+    
+                                // Animated loading ring in place of the favicon while
+                                // the tab is loading (static arc under reduced motion).
+                                Item {
+                                    id: tabSpinner
+                                    width: 16
+                                    height: 16
+                                    visible: model.loading
+                                        && !(tabSlot.iconOnly && tabSlot.hovered)
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: tabSlot.iconOnly
+                                        ? Math.round((tabSlot.width - 16) / 2) : 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    z: 5
+    
+                                    Canvas {
+                                        id: spinnerCanvas
+                                        anchors.fill: parent
+                                        onPaint: {
+                                            var ctx = getContext("2d");
+                                            ctx.clearRect(0, 0, width, height);
+                                            ctx.strokeStyle = Expressive.primary;
+                                            ctx.lineWidth = 2;
+                                            ctx.lineCap = "round";
+                                            ctx.beginPath();
+                                            ctx.arc(width / 2, height / 2, 5.5, 0.3,
+                                                    0.3 + Math.PI * 1.45, false);
+                                            ctx.stroke();
+                                        }
                                     }
-                                    var outside = gp.y > stripBottom + 40 || gp.x < win.x - 4
-                                        || gp.x > win.x + win.width + 4
-                                        || gp.y > win.y + win.height
-                                    if (outside)
-                                        browser.detachTab(index, gp.x, gp.y)
-                                    else if (target >= 0 && target !== index)
-                                        browser.moveTab(index, target)
+                                    RotationAnimator {
+                                        target: tabSpinner
+                                        from: 0
+                                        to: 360
+                                        duration: 800
+                                        loops: Animation.Infinite
+                                        running: model.loading && !win.reduced
+                                    }
+                                    Connections {
+                                        target: Expressive
+                                        function onDarkChanged() { spinnerCanvas.requestPaint() }
+                                        function onAccentChanged() { spinnerCanvas.requestPaint() }
+                                    }
                                 }
-                                onClicked: (mouse) => {
-                                    if (mouse.button === Qt.MiddleButton)
-                                        browser.closeTab(index)
-                                }
-                            }
-
-                            // Declared after tabMouse so it receives clicks on
-                            // top (the old layout had the full-tab MouseArea
-                            // last, which swallowed every close click).
-                            Rectangle {
-                                id: closeBtn
-                                width: 20
-                                height: 20
-                                radius: Expressive.shapeFull
-                                anchors.right: parent.right
-                                anchors.rightMargin: 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: model.active || tabMouse.containsMouse || closeMouse.containsMouse
-                                color: closeMouse.containsMouse ? Expressive.hover : "transparent"
-
+    
                                 Text {
-                                    anchors.centerIn: parent
-                                    text: "\uE8BB"
-                                    color: Expressive.content
-                                    font.family: "Segoe MDL2 Assets"
-                                    font.pixelSize: 10
+                                    visible: !tabSlot.iconOnly
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 34
+                                    anchors.right: closeBtn.left
+                                    anchors.rightMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: tabSlot.displayTitle
+                                    color: model.active ? Expressive.content : Expressive.contentVariant
+                                    font.family: Expressive.fontFamily
+                                    font.pixelSize: 13
+                                    font.weight: model.active ? Font.Medium : Font.Normal
+                                    elide: Text.ElideRight
                                 }
+    
+                                Rectangle {
+                                    visible: model.loading
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.leftMargin: tabSlot.iconOnly ? 6 : 8
+                                    anchors.rightMargin: tabSlot.iconOnly ? 6 : 8
+                                    height: 2
+                                    radius: Expressive.shapeFull
+                                    color: Expressive.primary
+                                }
+    
                                 MouseArea {
-                                    id: closeMouse
+                                    id: tabMouse
                                     anchors.fill: parent
                                     hoverEnabled: true
-                                    onClicked: browser.closeTab(index)
+                                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+    
+                                    function targetAt(localX) {
+                                        var center = localX - tabStrip.dragOffset + tabSlot.width / 2
+                                        var count = 0
+                                        var children = tabList.contentItem.children
+                                        for (var i = 0; i < children.length; ++i) {
+                                            var c = children[i]
+                                            if (c === tabSlot || c.delegateIndex === undefined)
+                                                continue
+                                            if (c.x + c.width / 2 < center)
+                                                count++
+                                        }
+                                        return count
+                                    }
+    
+                                    onEntered: tabStrip.showTabTip(tabSlot.displayTitle, tabSlot)
+                                    onExited: tabStrip.hideTabTip()
+                                    onPressed: (mouse) => {
+                                        if (mouse.button !== Qt.LeftButton)
+                                            return
+                                        win.blurChromeInputs()
+                                        var p = tabMouse.mapToItem(tabList.contentItem, mouse.x, mouse.y)
+                                        tabSlot.didDrag = false
+                                        tabStrip.targetIndex = index
+                                        tabStrip.pointerX = p.x
+                                        tabStrip.pressX = p.x
+                                        tabStrip.dragOffset = p.x - tabSlot.x
+                                        tabStrip.dragWidth = tabSlot.width
+                                        tabStrip.dragMoved = false
+                                        tabStrip.shiftAnim = true
+                                        tabStrip.dragIndex = index
+                                    }
+                                    onPositionChanged: (mouse) => {
+                                        if (tabStrip.dragIndex !== index
+                                                || (mouse.buttons & Qt.LeftButton) === 0)
+                                            return
+                                        var p = tabMouse.mapToItem(tabList.contentItem, mouse.x, mouse.y)
+                                        if (!tabStrip.dragMoved
+                                                && Math.abs(p.x - tabStrip.pressX) > 4)
+                                            tabStrip.dragMoved = true
+                                        if (tabStrip.dragMoved) {
+                                            tabStrip.pointerX = p.x
+                                            tabStrip.targetIndex = targetAt(p.x)
+                                            tabSlot.didDrag = true
+                                        }
+                                    }
+                                    onReleased: (mouse) => {
+                                        if (mouse.button !== Qt.LeftButton
+                                                || tabStrip.dragIndex !== index)
+                                            return
+                                        var wasDragging = tabStrip.dragMoved
+                                        var target = tabStrip.targetIndex
+                                        var gp = tabMouse.mapToGlobal(mouse.x, mouse.y)
+                                        var stripBottom = tabStrip.mapToGlobal(0, tabStrip.height).y
+                                        // Cut the Behavior first so clearing dragIndex
+                                        // cannot leave a running OutBack on siblings.
+                                        tabStrip.shiftAnim = false
+                                        tabStrip.dragIndex = -1
+                                        tabStrip.targetIndex = -1
+                                        tabStrip.dragMoved = false
+                                        if (!wasDragging) {
+                                            browser.selectTab(index)
+                                            return
+                                        }
+                                        var outside = gp.y > stripBottom + 40 || gp.x < win.x - 4
+                                            || gp.x > win.x + win.width + 4
+                                            || gp.y > win.y + win.height
+                                        if (outside)
+                                            browser.detachTab(index, gp.x, gp.y)
+                                        else if (target >= 0 && target !== index)
+                                            browser.moveTab(index, target)
+                                    }
+                                    onClicked: (mouse) => {
+                                        if (mouse.button === Qt.MiddleButton)
+                                            browser.closeTab(index)
+                                    }
+                                }
+    
+                                // Declared after tabMouse so it receives clicks on
+                                // top (the old layout had the full-tab MouseArea
+                                // last, which swallowed every close click).
+                                Rectangle {
+                                    id: closeBtn
+                                    width: 20
+                                    height: 20
+                                    radius: Expressive.shapeFull
+                                    x: tabSlot.iconOnly ? Math.round((tabSlot.width - 20) / 2)
+                                        : tabSlot.width - 20 - 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: tabSlot.iconOnly
+                                        ? tabSlot.hovered
+                                        : (model.active || tabSlot.hovered)
+                                    color: closeMouse.containsMouse ? Expressive.hover : "transparent"
+    
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "\uE8BB"
+                                        color: Expressive.content
+                                        font.family: "Segoe MDL2 Assets"
+                                        font.pixelSize: 10
+                                    }
+                                    MouseArea {
+                                        id: closeMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        onPressed: tabStrip.hideTabTip()
+                                        onClicked: browser.closeTab(index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+    
+                    // Single shared indicator: slides to the active tab's slot
+                    // when the page switches instead of popping in per-delegate.
+                    // The outer layer follows scrollX in content coordinates
+                    // (instant) while the bar itself animates between slots.
+                    Item {
+                        id: activeIndicatorLayer
+                        readonly property var tabs: browser ? browser.tabs : []
+                        readonly property int activeIndex: browser ? browser.activeTabIndex : -1
+                        readonly property bool activeLoading: {
+                            var i = activeIndex
+                            return i >= 0 && i < tabs.length && !!tabs[i].loading
+                        }
+                        visible: activeIndex >= 0 && activeIndex < tabModel.count
+                            && !activeLoading
+                        x: -tabStrip.scrollX
+                        y: 4 + 32 - 3
+                        width: tabList.contentWidth
+                        height: 3
+    
+                        Rectangle {
+                            id: activeTabIndicator
+                            x: Math.max(0, activeIndicatorLayer.activeIndex)
+                                * (tabStrip.tabWidth + tabStrip.tabSpacing) + 8
+                            y: 0
+                            width: Math.max(8, tabStrip.tabWidth - 16)
+                            height: 3
+                            radius: Expressive.shapeFull
+                            color: Expressive.primary
+                            Behavior on x {
+                                enabled: !win.reduced
+                                NumberAnimation {
+                                    duration: 200
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
+                            Behavior on width {
+                                enabled: !win.reduced
+                                NumberAnimation {
+                                    duration: 200
+                                    easing.type: Easing.OutCubic
                                 }
                             }
                         }
                     }
                 }
 
-                // Single shared indicator: slides to the active tab's slot
-                // when the page switches instead of popping in per-delegate.
-                Rectangle {
-                    id: activeTabIndicator
-                    readonly property var tabs: browser ? browser.tabs : []
-                    readonly property int activeIndex: browser ? browser.activeTabIndex : -1
-                    readonly property bool activeLoading: {
-                        var i = activeIndex
-                        return i >= 0 && i < tabs.length && !!tabs[i].loading
-                    }
-                    visible: activeIndex >= 0 && activeIndex < tabModel.count
-                        && !activeLoading
-                    x: Math.max(0, activeIndex) * (168 + 2) + 8
-                    y: 4 + 32 - 3
-                    width: 168 - 16
-                    height: 3
-                    radius: Expressive.shapeFull
-                    color: Expressive.primary
-                    Behavior on x {
-                        enabled: !win.reduced
-                        NumberAnimation {
-                            duration: 200
-                            easing.type: Easing.OutCubic
+                // Subtle edge scroll affordances, only while tabs overflow
+                // (same affordance as Tender's taskbar).
+                Item {
+                    id: scrollLeftButton
+                    visible: tabStrip.canScroll && tabStrip.scrollX > 0.5
+                    x: 0
+                    width: tabStrip.scrollArrowSlot
+                    height: parent.height
+                    z: 40
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 20
+                        height: 28
+                        radius: 10
+                        color: Expressive.withAlpha(Expressive.content,
+                            leftScrollMouse.containsMouse ? 0.18 : 0.08)
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\uE76B"
+                            color: Expressive.content
+                            font.family: "Segoe MDL2 Assets"
+                            font.pixelSize: 10
                         }
+                    }
+
+                    MouseArea {
+                        id: leftScrollMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onPressed: tabStrip.hideTabTip()
+                        onClicked: tabStrip.scrollBy(-Math.max(120, tabStrip.viewportWidth * 0.5))
+                    }
+                }
+
+                Item {
+                    id: scrollRightButton
+                    visible: tabStrip.canScroll && tabStrip.scrollX < tabStrip.maxScroll - 0.5
+                    x: parent.width - width
+                    width: tabStrip.scrollArrowSlot
+                    height: parent.height
+                    z: 40
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 20
+                        height: 28
+                        radius: 10
+                        color: Expressive.withAlpha(Expressive.content,
+                            rightScrollMouse.containsMouse ? 0.18 : 0.08)
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\uE76C"
+                            color: Expressive.content
+                            font.family: "Segoe MDL2 Assets"
+                            font.pixelSize: 10
+                        }
+                    }
+
+                    MouseArea {
+                        id: rightScrollMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onPressed: tabStrip.hideTabTip()
+                        onClicked: tabStrip.scrollBy(Math.max(120, tabStrip.viewportWidth * 0.5))
                     }
                 }
             }
@@ -2725,6 +2966,61 @@ WindowShell {
                         onClicked: browser.respondExternal(false, externalDialog.remember)
                     }
                 }
+            }
+        }
+    }
+
+    // ---- tab title tooltip (below the strip, non-focusable) ----
+    Window {
+        id: tabTipWindow
+        objectName: "tabTipWindow"
+        flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+               | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
+               | Qt.NoDropShadowWindowHint
+        transientParent: win
+        color: "transparent"
+        visible: false
+        x: -10000
+        y: -10000
+        width: 48
+        height: 32
+        onVisibleChanged: if (visible) tabTipPop.start()
+
+        TextMetrics {
+            id: tabTipMetrics
+            font.family: Expressive.fontFamily
+            font.pixelSize: 13
+            text: tabStrip.tipText
+        }
+
+        NumberAnimation {
+            id: tabTipPop
+            target: tabTipCard
+            property: "opacity"
+            from: 0
+            to: 1
+            duration: win.reduced ? 1 : 120
+            easing.type: Easing.OutCubic
+        }
+
+        Rectangle {
+            id: tabTipCard
+            anchors.fill: parent
+            radius: Expressive.shapeSm
+            color: Expressive.surfaceContainerHigh
+            border.width: 1
+            border.color: Expressive.withAlpha(Expressive.content, 0.14)
+
+            Text {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                verticalAlignment: Text.AlignVCenter
+                text: tabStrip.tipText
+                elide: Text.ElideRight
+                color: Expressive.content
+                font.family: Expressive.fontFamily
+                font.pixelSize: 13
             }
         }
     }
