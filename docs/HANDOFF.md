@@ -1451,3 +1451,13 @@ Tender:
   - 修复后本地探针（build exe，隔离 config）：点地址栏后 `GetGUIThreadInfo.hwndFocus` = Qt 顶层窗口；SendInput 键入 `hello` → 地址栏内容 `hello`；Ctrl+A 后输入 `Z` → `Z`；Ctrl+V → `pasted text`；鼠标拖选 → 剪贴板 `d text`；点网页空白后候选栏窗口消失。
   - 右键「跳转到 …」菜单行未做 GUI 实测（用户要求停 E2E），由纯函数单测 + WebView2 `selectedText` 到 `selectedUrl` 的既有菜单链路确认；后续可补一次右键选中 URL 的截图。
   - `dist/Breezer.exe` 已重打包（`tools/package.ps1`，windeployqt 完成），SHA256 `c27b8c9c0fb9ee2381b07317f580c39210fe8d5e40e6246057a30e4d7358b76a`，与 `build/release/Release/Breezer.exe` 一致。
+
+## 35. 2027-01-02：Breezer 运行中从资源管理器打开 HTML / PDF 会替换当前标签页
+
+- 现象：Breezer 已打开且停在某页面时，双击 `.html`（或 `.pdf`）经文件关联启动第二个进程，已打开窗口的当前标签页被该文件替换；预期是新增标签页并切换到新标签（保留原页面）。
+- 根因：`Breezer.html` 与 `Breezer.pdf` 的 ProgID 命令共用 `DefaultBrowser::htmlCommand()` → `"<exe>" --open "%1"`；第二实例把 `--open` 转成 `open-path:` 发给已有实例，`ShellController::handleSecondInstance()` 的 `OpenPath` 分支调用 `openLocalPath()`，而 `openLocalPath()` 走 `openUrl()` 直接导航当前活动标签页。
+- 修复：`ShellController::openLocalPath()` 改为 `newTab(url)`（新增标签并激活；同时覆盖 Ctrl+O 打开本地文件）；`handleSecondInstance()` 在 `OpenPath`（文件存在）与 `NewTab` 后置 `openUrlSeen = true`，避免同一请求带 `--settings` 时再覆盖刚打开的文件标签。HTML 与 PDF 走同一路径，一并修复。
+- 验证：
+  - 单测：`BreezerTests -platform offscreen` → **55 passed, 0 failed**。
+  - GUI 实测（build exe，隔离 `--config-dir` 临时目录 + 本地 HTTP 源站）：首实例打开 `original.html` 后，第二实例 `--open doc.html` → 窗口标题变为 `doc-page — Breezer`，`session.json` 两个标签 `[original.html, .../doc.html]`、`active=1`；再 `--open sample.pdf` → 标题 `sample.pdf — Breezer`，三个标签、`active=2`；再 `--open "sp ace.html"` → 标题 `space-page — Breezer`，四个标签、`active=3`（原标签始终保留）。
+  - 未做：`dist/Breezer.exe` 因当前有用户实例运行占用未重打包；退出该实例后运行 `tools/package.ps1` 即可。

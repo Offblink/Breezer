@@ -6265,8 +6265,11 @@ void ShellController::openLocalPath(const QString &path)
     if (path.isEmpty())
         return;
     const QString url = ensureLocalServerUrl(path);
+    // Opening a local file (Explorer file association forwarded from another
+    // instance, or Ctrl+O) must never replace the page the user is on: add a
+    // tab and switch to it.
     if (!url.isEmpty())
-        openUrl(url);
+        newTab(url);
 }
 
 QString ShellController::resolveLocalUrl(const QString &url, QString *localPath)
@@ -7069,11 +7072,14 @@ void ShellController::handleSecondInstance(const QString &message)
             openUrlSeen = true;
             break;
         case tb::SecondInstanceMessage::OpenPath:
-            if (QFileInfo::exists(m.value))
+            if (QFileInfo::exists(m.value)) {
                 openLocalPath(m.value);
+                openUrlSeen = true;
+            }
             break;
         case tb::SecondInstanceMessage::NewTab:
             newTab(m.value);
+            openUrlSeen = true;
             break;
         case tb::SecondInstanceMessage::NewWindow:
             newWindow(m.value);
