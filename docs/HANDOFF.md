@@ -1432,3 +1432,22 @@ Tender:
   - JS 连续两次跳转（第一次未完成即被第二次顶替）：修复前 `internal=error errorCode=9`，修复后 `internal=""`、停在第二个页面、`navEvents=[1:0 起始页, 1:0 目标页]`。
   - 页面点击下载链接 / `location.href` 指向 attachment：修复前 `errorCode=9`，修复后 `internal=""`、`loading=false`、`navEvents` 末尾 `0:14`，文件照常落盘（x.bin 1024B）。
   - 未回归：302、JS 跳转、外链协议（`weixin://`，0:14）、死端口（错误页 0）、立即 RST（错误页 10）。
+
+## 34. 2027-01-02：选中文字识 URL「跳转到…」+ 地址栏输入失灵 + 点网页空白不收候选栏
+
+- 功能 1：选中文本右键菜单自动识别 URL，新增独立选项「跳转到 <url>」（与「搜索选中内容」分开显示）。
+  - `tb::urlFromSelectedText()`（`src/core/NavigationRules.{h,cpp}`）：纯函数，接受 `http(s)://`、`www.`、裸域名、`localhost:port`、IPv4:port；剥掉首尾引号/括号与句末标点；整段不是 URL 时按空白 token 取第一个 URL；拒绝邮箱、`javascript:`/`mailto:`、版本号（`3.14`）。单测 `extractsSelectedTextUrls`。
+  - `ShellController`：`contextMenuRequested` 时把 `selectedUrl` 写进 `contextMenuInfo`；新增 `Q_INVOKABLE contextOpenSelectedUrl()`（关菜单后 `openUrl`）。
+  - `qml/BrowserWindow.qml` 右键菜单新增 `MenuRow { text: "跳转到 " + selectedUrl; onClicked: browser.contextOpenSelectedUrl() }`。
+- 修复 2a：地址栏（omnibox）不响应 Ctrl+A / 鼠标选择 / 粘贴等。
+  - 根因 1：WebView2 子 HWND 在另一进程，QML chrome 拿到 activeFocusItem 后 Win32 键盘焦点仍在网页子窗口（点击地址栏或 Ctrl+L 后按键仍进了页面）。`ShellController` 连接 `QQuickWindow::activeFocusItemChanged`：聚焦项非 contentItem（即 chrome/dialog 控件）时 `requestActivate()` + `SetFocus(顶层 HWND)`。
+  - 根因 2：QML `TextInput` 默认 `selectByMouse: false`，且未显式处理编辑快捷键。omnibox 加 `selectByMouse: true`，`Keys.onPressed` 显式处理 Ctrl+A/C/X/V（`selectAll/copy/cut/paste`）。
+- 修复 2b：点击 WebView2 页面（含空白处）不收起 omnibox 候选栏，只有点上方 chrome 空白才收起。
+  - 根因：`add_GotFocus` 只在 WebView2 从「失焦」变「聚焦」时触发；omnibox 抢到 QML 焦点时并没有改变 WebView2 的原生焦点，再点页面不会触发 GotFocus。
+  - 修法：注入脚本追加 `pointerdown` capture 监听，`postMessage({type:'pagePointerDown'})`；`WebMessageReceived` 收到后 `emit contentFocused()`（→ `chromeDismissRequested` → `blurChromeInputs`）。`BrowserEngine::contentFocused` 注释同步更新。
+- 验证（GUI E2E 由用户中途叫停，只做到本地探针那一步）：
+  - 单测：`BreezerTests -platform offscreen` 全绿（见本轮实测输出）；`extractsSelectedTextUrls` 通过。
+  - 修复前本地探针：点地址栏后键盘焦点仍在 `Chrome_WidgetWin_1`，键入 ab 进了页面 `<input>`；点页面空白后候选栏窗口仍在。
+  - 修复后本地探针（build exe，隔离 config）：点地址栏后 `GetGUIThreadInfo.hwndFocus` = Qt 顶层窗口；SendInput 键入 `hello` → 地址栏内容 `hello`；Ctrl+A 后输入 `Z` → `Z`；Ctrl+V → `pasted text`；鼠标拖选 → 剪贴板 `d text`；点网页空白后候选栏窗口消失。
+  - 右键「跳转到 …」菜单行未做 GUI 实测（用户要求停 E2E），由纯函数单测 + WebView2 `selectedText` 到 `selectedUrl` 的既有菜单链路确认；后续可补一次右键选中 URL 的截图。
+  - `dist/Breezer.exe` 未重新打包（用户实例正在运行锁定 dist）；`build/release/Release/Breezer.exe` 已更新。

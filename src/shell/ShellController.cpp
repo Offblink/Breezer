@@ -1342,6 +1342,25 @@ bool ShellController::start()
         applyBounds();
         applyWindowRegion();
     });
+    // QML chrome (omnibox, find bar, dialog fields) getting active focus is
+    // not enough for typing: the WebView2 child HWND lives in another process
+    // and keeps Win32 keyboard focus, so keystrokes (typing, Ctrl+A, Ctrl+C)
+    // still land in the page after clicking the omnibox or pressing Ctrl+L.
+    // Pull native focus back to our top-level HWND whenever a chrome item is
+    // the active focus item.
+    connect(m_window, &QQuickWindow::activeFocusItemChanged, this, [this]() {
+        if (!m_window)
+            return;
+        QQuickItem *item = m_window->activeFocusItem();
+        if (!item || item == m_window->contentItem())
+            return;
+        if (HWND hwnd = reinterpret_cast<HWND>(m_window->winId())) {
+            if (!m_window->isActive())
+                m_window->requestActivate();
+            if (GetFocus() != hwnd)
+                SetFocus(hwnd);
+        }
+    });
     connect(m_window, &QWindow::activeChanged, this, [this]() {
         if (!m_window || !m_window->isActive())
             return;
@@ -1853,7 +1872,12 @@ WebView2Engine *ShellController::ensureEngine(Tab &tab)
                     + QPoint(qRound(m_contentLogical.x()), qRound(m_contentLogical.y()));
                 m_contextMenuX = origin.x() + info.value(QStringLiteral("x")).toInt();
                 m_contextMenuY = origin.y() + info.value(QStringLiteral("y")).toInt();
-                m_contextMenuInfo = info.toVariantMap();
+                QJsonObject menuInfo = info;
+                const QString selectedUrl =
+                    tb::urlFromSelectedText(info.value(QStringLiteral("selectedText")).toString());
+                if (!selectedUrl.isEmpty())
+                    menuInfo.insert(QStringLiteral("selectedUrl"), selectedUrl);
+                m_contextMenuInfo = menuInfo.toVariantMap();
                 m_contextMenuVisible = true;
                 emit contextMenuChanged();
             });
@@ -3387,6 +3411,14 @@ void ShellController::contextSearchSelection()
     if (text.isEmpty())
         return;
     openUrl(tb::searchUrl(text, m_searchEngine));
+}
+
+void ShellController::contextOpenSelectedUrl()
+{
+    const QString url = m_contextMenuInfo.value(QStringLiteral("selectedUrl")).toString();
+    closeContextMenu();
+    if (!url.isEmpty())
+        openUrl(url);
 }
 
 void ShellController::contextFillPassword()

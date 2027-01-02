@@ -42,4 +42,12 @@ bool isSafeExternalUrl(const QString &url);
 // (Bilibili's watch-later PIP request arrives as about:blank).
 bool isIgnorablePopupUrl(const QString &url);
 
+// Normalized URL found in selected page text (for the context menu's
+// "跳转到 …" action, separate from "搜索选中内容"). Accepts explicit
+// http(s):// URLs, www.-prefixed hosts, bare domains and localhost/IP[:port]
+// forms; surrounding whitespace and sentence punctuation are ignored. A
+// selection may contain surrounding prose, in which case the first URL token
+// is returned. Returns an empty string when the text has no URL.
+QString urlFromSelectedText(const QString &text);
+
 } // namespace tb

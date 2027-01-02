@@ -1,6 +1,10 @@
 #include "core/NavigationRules.h"
 
+#include <algorithm>
+
+#include <QAbstractSocket>
 #include <QHostAddress>
+#include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
 
@@ -202,6 +206,135 @@ bool isSafeExternalUrl(const QString &url)
         QStringLiteral("data"), QStringLiteral("ms-msdt"), QStringLiteral("search-ms"),
     };
     return !blocked.contains(s);
+}
+
+namespace {
+
+QString cleanUrlCandidate(QString s)
+{
+    static const QString leading = QStringLiteral("([{<\"'「『（《【");
+    static const QString trailing = QStringLiteral(".,;:!?。，；：！？、");
+    while (!s.isEmpty() && leading.contains(s.front()))
+        s.remove(0, 1);
+    while (!s.isEmpty()) {
+        const QChar c = s.back();
+        if (trailing.contains(c)) {
+            s.chop(1);
+        } else if (c == QLatin1Char(')') && s.count(QLatin1Char(')')) > s.count(QLatin1Char('('))) {
+            s.chop(1);
+        } else if (c == QLatin1Char(']') && s.count(QLatin1Char(']')) > s.count(QLatin1Char('['))) {
+            s.chop(1);
+        } else if (c == QLatin1Char('}') && s.count(QLatin1Char('}')) > s.count(QLatin1Char('{'))) {
+            s.chop(1);
+        } else if ((c == QChar(0x300D) || c == QChar(0x300F) || c == QChar(0x300B) || c == QChar(0x3009))) {
+            s.chop(1);
+        } else {
+            break;
+        }
+    }
+    return s;
+}
+
+bool isValidWebUrl(const QString &url)
+{
+    const QUrl u(url, QUrl::StrictMode);
+    if (!u.isValid() || u.host().isEmpty())
+        return false;
+    const QString scheme = u.scheme().toLower();
+    return scheme == QLatin1String("http") || scheme == QLatin1String("https");
+}
+
+QString candidateToUrl(const QString &cand)
+{
+    if (cand.isEmpty() || cand.size() > 2048)
+        return QString();
+    for (const QChar c : cand) {
+        if (c.isSpace() || c.category() == QChar::Other_Control)
+            return QString();
+    }
+    const QString lower = cand.toLower();
+    if (lower.startsWith(QLatin1String("http://")) || lower.startsWith(QLatin1String("https://"))) {
+        return isValidWebUrl(cand) ? cand : QString();
+    }
+    if (lower.startsWith(QLatin1String("www."))) {
+        const QString url = QStringLiteral("https://") + cand;
+        return isValidWebUrl(url) ? url : QString();
+    }
+    // Any other explicit scheme (mailto:, javascript:, data:, ftp:, ...) is
+    // not a browsable URL for this action.
+    static const QRegularExpression schemeRe(QStringLiteral("^[A-Za-z][A-Za-z0-9+.-]*://"));
+    if (schemeRe.match(cand).hasMatch())
+        return QString();
+
+    const int cut = cand.indexOf(QRegularExpression(QStringLiteral("[/?#]")));
+    const QString authority = cut < 0 ? cand : cand.left(cut);
+    if (authority.isEmpty() || authority.contains(QLatin1Char('@')))
+        return QString();
+
+    QString host = authority;
+    QString port;
+    const int colon = authority.lastIndexOf(QLatin1Char(':'));
+    if (colon >= 0) {
+        host = authority.left(colon);
+        port = authority.mid(colon + 1);
+        if (port.isEmpty() || port.size() > 5
+            || !std::all_of(port.begin(), port.end(), [](QChar c) { return c.isDigit(); }))
+            return QString();
+        if (port.toInt() <= 0 || port.toInt() > 65535)
+            return QString();
+    }
+    if (host.isEmpty())
+        return QString();
+
+    static const QRegularExpression ipv4Re(
+        QStringLiteral("^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$"));
+    QHostAddress addr;
+    const bool isIp = ipv4Re.match(host).hasMatch() && addr.setAddress(host)
+        && addr.protocol() == QAbstractSocket::IPv4Protocol;
+    const bool isLocalhost = host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0;
+    bool isDomain = false;
+    if (!isIp && !isLocalhost) {
+        static const QRegularExpression hostRe(
+            QStringLiteral("^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}$"));
+        isDomain = hostRe.match(host).hasMatch();
+        if (!isDomain) {
+            // IDN host: accept when the last label is alphabetic or punycode.
+            static const QRegularExpression idnRe(
+                QStringLiteral("^(?:[^\\s./\\\\]+(?:\\.))+[^\\s./\\\\]{2,}$"));
+            const QString last = host.section(QLatin1Char('.'), -1);
+            isDomain = !host.contains(QLatin1Char(' ')) && idnRe.match(host).hasMatch()
+                && (last.startsWith(QLatin1String("xn--"), Qt::CaseInsensitive)
+                    || last.contains(QRegularExpression(QStringLiteral("^[\\p{L}]{2,}$"))));
+        }
+    }
+    if (!isIp && !isLocalhost && !isDomain)
+        return QString();
+
+    const QString scheme = (isIp || isLocalhost) ? QStringLiteral("http://") : QStringLiteral("https://");
+    const QString url = scheme + cand;
+    return isValidWebUrl(url) ? url : QString();
+}
+
+} // namespace
+
+QString urlFromSelectedText(const QString &text)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 4096)
+        return QString();
+    const QString whole = candidateToUrl(cleanUrlCandidate(trimmed));
+    if (!whole.isEmpty())
+        return whole;
+    // Selection contains prose around a URL: try whitespace-separated tokens.
+    static const QRegularExpression tokenRe(QStringLiteral("\\S+"));
+    auto it = tokenRe.globalMatch(trimmed);
+    while (it.hasNext()) {
+        const QString token = it.next().captured(0);
+        const QString url = candidateToUrl(cleanUrlCandidate(token));
+        if (!url.isEmpty())
+            return url;
+    }
+    return QString();
 }
 
 bool isIgnorablePopupUrl(const QString &url)

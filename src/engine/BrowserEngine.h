@@ -99,8 +99,9 @@ signals:
     void segmentedDownloadRequested(const QJsonObject &job);
     // M5: site favicon as a PNG data URI (empty when the site has none).
     void faviconChanged(const QString &dataUri);
-    // The native WebView2 content received focus (e.g. the user clicked the
-    // page). QML chrome must drop its own focus/popups.
+    // The native WebView2 content received focus or a pointer press (e.g. the
+    // user clicked the page, blank area included). QML chrome must drop its
+    // own focus/popups.
     void contentFocused();
 
     // The page pointer entered/left the left edge strip of the web content

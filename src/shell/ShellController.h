@@ -487,6 +487,7 @@ public:
     Q_INVOKABLE void contextViewSource();
     Q_INVOKABLE void contextOpenInEdge();
     Q_INVOKABLE void contextSearchSelection();
+    Q_INVOKABLE void contextOpenSelectedUrl();
     Q_INVOKABLE void contextFillPassword();
     Q_INVOKABLE void contextBack();
     Q_INVOKABLE void contextForward();

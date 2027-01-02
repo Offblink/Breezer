@@ -352,6 +352,7 @@ private slots:
     void rejectsEscapingPaths();
     void parsesSingleRange();
     void normalizesOmniboxInput();
+    void extractsSelectedTextUrls();
     void mapsInternalPages();
     void storesBookmarksAndZoom();
     void classifiesSchemesAndErrors();
@@ -450,6 +451,35 @@ void TestCore::normalizesOmniboxInput()
     QVERIFY(!tb::searchQueryForInput(QStringLiteral("https://example.com"), QStringLiteral("bing"), &sq));
     QVERIFY(!tb::searchQueryForInput(QStringLiteral("example.com"), QStringLiteral("bing"), &sq));
     QVERIFY(!tb::searchQueryForInput(QStringLiteral("breezer://settings"), QStringLiteral("bing"), &sq));
+}
+
+void TestCore::extractsSelectedTextUrls()
+{
+    QCOMPARE(tb::urlFromSelectedText(QStringLiteral("https://example.com/a?b=1")),
+             QStringLiteral("https://example.com/a?b=1"));
+    QCOMPARE(tb::urlFromSelectedText(QStringLiteral("  http://example.com  ")),
+             QStringLiteral("http://example.com"));
+    QCOMPARE(tb::urlFromSelectedText(QStringLiteral("example.com/path?x=1")),
+             QStringLiteral("https://example.com/path?x=1"));
+    QCOMPARE(tb::urlFromSelectedText(QStringLiteral("www.bilibili.com/video/BV1xx")),
+             QStringLiteral("https://www.bilibili.com/video/BV1xx"));
+    QCOMPARE(tb::urlFromSelectedText(QStringLiteral("localhost:3000/x")),
+             QStringLiteral("http://localhost:3000/x"));
+    QCOMPARE(tb::urlFromSelectedText(QStringLiteral("127.0.0.1:8080")),
+             QStringLiteral("http://127.0.0.1:8080"));
+    QCOMPARE(tb::urlFromSelectedText(QStringLiteral("(https://example.com/x).")),
+             QStringLiteral("https://example.com/x"));
+    QCOMPARE(tb::urlFromSelectedText(QStringLiteral("访问 https://example.com/abc 看看")),
+             QStringLiteral("https://example.com/abc"));
+    // Not URLs: plain words, emails, other schemes, version numbers.
+    QVERIFY(tb::urlFromSelectedText(QStringLiteral("hello world")).isEmpty());
+    QVERIFY(tb::urlFromSelectedText(QStringLiteral("gh react")).isEmpty());
+    QVERIFY(tb::urlFromSelectedText(QStringLiteral("foo@bar.com")).isEmpty());
+    QVERIFY(tb::urlFromSelectedText(QStringLiteral("javascript:alert(1)")).isEmpty());
+    QVERIFY(tb::urlFromSelectedText(QStringLiteral("mailto:a@b.com")).isEmpty());
+    QVERIFY(tb::urlFromSelectedText(QStringLiteral("3.14")).isEmpty());
+    QVERIFY(tb::urlFromSelectedText(QStringLiteral("http://")).isEmpty());
+    QVERIFY(tb::urlFromSelectedText(QString()).isEmpty());
 }
 
 void TestCore::mapsInternalPages()

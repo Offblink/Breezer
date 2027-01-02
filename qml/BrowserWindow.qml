@@ -983,6 +983,7 @@ WindowShell {
                     font.family: Expressive.fontFamily
                     font.pixelSize: 14
                     clip: true
+                    selectByMouse: true
                     text: win.displayUrl(browser ? browser.url : "", false)
                     onAccepted: {
                         var t = text
@@ -1005,6 +1006,29 @@ WindowShell {
                         omniboxDebounce.restart()
                     }
                     Keys.onPressed: (event) => {
+                        if ((event.modifiers & Qt.ControlModifier) !== 0
+                                && !(event.modifiers & Qt.AltModifier)) {
+                            if (event.key === Qt.Key_A) {
+                                selectAll()
+                                event.accepted = true
+                                return
+                            }
+                            if (event.key === Qt.Key_C) {
+                                copy()
+                                event.accepted = true
+                                return
+                            }
+                            if (event.key === Qt.Key_X) {
+                                cut()
+                                event.accepted = true
+                                return
+                            }
+                            if (event.key === Qt.Key_V) {
+                                paste()
+                                event.accepted = true
+                                return
+                            }
+                        }
                         if (event.key === Qt.Key_Down) {
                             if (omniboxPopup.visible) {
                                 omniboxPopup.move(1)
@@ -2169,6 +2193,7 @@ WindowShell {
         property string linkUri: ci["linkUri"] || ""
         property string imageUri: ci["imageUri"] || ""
         property string selectedText: ci["selectedText"] || ""
+        property string selectedUrl: ci["selectedUrl"] || ""
         property bool hasSelection: !!ci["hasSelection"]
         property bool editable: !!ci["editable"]
         property bool canBack: !!ci["canGoBack"]
@@ -2346,6 +2371,13 @@ WindowShell {
                     glyph: "\uE72E"
                     text: "填充已保存的密码"
                     onClicked: browser.contextFillPassword()
+                }
+                MenuRow {
+                    visible: contextMenu.selectedUrl.length > 0
+                    width: ctxCol.width - 12
+                    glyph: "\uE774"
+                    text: "跳转到 " + contextMenu.selectedUrl
+                    onClicked: browser.contextOpenSelectedUrl()
                 }
                 Rectangle {
                     visible: contextMenu.hasSelection || contextMenu.editable

@@ -155,6 +155,17 @@ const wchar_t *kContextMenuDomProbe = LR"JS(
   window.addEventListener('mouseout', function (e) { if (!e.relatedTarget) postEdge(false); }, true);
   window.addEventListener('blur', function () { postEdge(false); });
   window.addEventListener('mousedown', function (e) { trackPointer(e); if (e.button === 2) record(e); }, true);
+  // Any pointer press inside the page (including the blank page area) tells
+  // the host to dismiss QML chrome popups/omnibox suggestions. The WebView2
+  // GotFocus event alone is not reliable here: when the omnibox took QML
+  // focus without native focus changing, clicking the page again never fires
+  // GotFocus.
+  window.addEventListener('pointerdown', function () {
+    try {
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage)
+        window.chrome.webview.postMessage(JSON.stringify({ type: 'pagePointerDown' }));
+    } catch (err) {}
+  }, true);
   window.addEventListener('contextmenu', record, true);
 
   // <input type=file>: intercept the click (including input.click() from a
@@ -863,6 +874,8 @@ void WebView2Engine::Impl::wireEvents()
                         if (type == QLatin1String("edgeHover")) {
                             emit self->q->contentLeftEdgeHoverChanged(
                                 obj.value(QStringLiteral("near")).toBool());
+                        } else if (type == QLatin1String("pagePointerDown")) {
+                            emit self->q->contentFocused();
                         } else if (type == QLatin1String("filePickerRequest")) {
                             const QString id = obj.value(QStringLiteral("id")).toString();
                             const QString accept = obj.value(QStringLiteral("accept")).toString();
