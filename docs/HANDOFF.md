@@ -1450,4 +1450,4 @@ Tender:
   - 修复前本地探针：点地址栏后键盘焦点仍在 `Chrome_WidgetWin_1`，键入 ab 进了页面 `<input>`；点页面空白后候选栏窗口仍在。
   - 修复后本地探针（build exe，隔离 config）：点地址栏后 `GetGUIThreadInfo.hwndFocus` = Qt 顶层窗口；SendInput 键入 `hello` → 地址栏内容 `hello`；Ctrl+A 后输入 `Z` → `Z`；Ctrl+V → `pasted text`；鼠标拖选 → 剪贴板 `d text`；点网页空白后候选栏窗口消失。
   - 右键「跳转到 …」菜单行未做 GUI 实测（用户要求停 E2E），由纯函数单测 + WebView2 `selectedText` 到 `selectedUrl` 的既有菜单链路确认；后续可补一次右键选中 URL 的截图。
-  - `dist/Breezer.exe` 未重新打包（用户实例正在运行锁定 dist）；`build/release/Release/Breezer.exe` 已更新。
+  - `dist/Breezer.exe` 已重打包（`tools/package.ps1`，windeployqt 完成），SHA256 `c27b8c9c0fb9ee2381b07317f580c39210fe8d5e40e6246057a30e4d7358b76a`，与 `build/release/Release/Breezer.exe` 一致。
