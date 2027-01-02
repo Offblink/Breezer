@@ -1460,4 +1460,4 @@ Tender:
 - 验证：
   - 单测：`BreezerTests -platform offscreen` → **55 passed, 0 failed**。
   - GUI 实测（build exe，隔离 `--config-dir` 临时目录 + 本地 HTTP 源站）：首实例打开 `original.html` 后，第二实例 `--open doc.html` → 窗口标题变为 `doc-page — Breezer`，`session.json` 两个标签 `[original.html, .../doc.html]`、`active=1`；再 `--open sample.pdf` → 标题 `sample.pdf — Breezer`，三个标签、`active=2`；再 `--open "sp ace.html"` → 标题 `space-page — Breezer`，四个标签、`active=3`（原标签始终保留）。
-  - 未做：`dist/Breezer.exe` 因当前有用户实例运行占用未重打包；退出该实例后运行 `tools/package.ps1` 即可。
+  - `dist/Breezer.exe` 已重打包（重命名运行中的旧 exe 后 `tools/package.ps1`，windeployqt 完成），SHA256 `d30a1a07b69b22cfa99408bf64884eeb448cadf476bd96b4e9751db4b72410ee`，与 `build/release/Release/Breezer.exe` 一致；dist exe 隔离配置复测 `--open original.html` → `--open doc.html` 得两标签、`active=1`。已强杀旧进程并重新拉起，`session.json`（`clean=false`）自动恢复原 4 个标签。
